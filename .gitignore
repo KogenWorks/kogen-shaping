@@ -3,3 +3,5 @@ node_modules/
 
 # Kogen's local, never-committed state (setup results, readiness evidence, runs).
 .kogen/local/
+
+/testdata/tools/cucumber/.install.lock

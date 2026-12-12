@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/KogenAI/kogen-coordinator/durable"
+	"github.com/KogenAI/kogen-shaping/internal/testcucumber"
 )
 
 // Every Build runs hundreds of git commands, and on macOS /usr/bin/git is the xcode-select
@@ -83,15 +84,8 @@ func resolveTestTools() error {
 		}
 	}
 	os.Setenv("KOGEN_NODE", node)
-	if os.Getenv("KOGEN_CUCUMBER") == "" {
-		if dir, err := filepath.Abs(filepath.Join("..", "testdata", "tools", "cucumber", "node_modules")); err == nil {
-			if st, err := os.Stat(dir); err == nil && st.IsDir() {
-				os.Setenv("KOGEN_CUCUMBER", dir)
-			}
-		}
-	}
-	if os.Getenv("KOGEN_CUCUMBER") == "" {
-		return fmt.Errorf("shape tests need Cucumber: KOGEN_CUCUMBER is unset and testdata/tools/cucumber/node_modules is missing; run npm ci --prefix testdata/tools/cucumber")
+	if err := testcucumber.Resolve(".."); err != nil {
+		return err
 	}
 	if os.Getenv("KOGEN_QUINT") == "" {
 		if path, err := filepath.Abs(filepath.Join("..", "testdata", "tools", "quint", "node_modules", "@informalsystems", "quint", "dist", "src", "cli.js")); err == nil {

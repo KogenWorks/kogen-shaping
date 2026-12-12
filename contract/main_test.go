@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/KogenAI/kogen-coordinator/durable"
+	"github.com/KogenAI/kogen-shaping/internal/testcucumber"
 )
 
 // TestMain prepares the process the way shape's own TestMain does: a git wrapper first on PATH
@@ -81,12 +82,5 @@ func resolveTestTools() error {
 		}
 	}
 	os.Setenv("KOGEN_NODE", node)
-	if os.Getenv("KOGEN_CUCUMBER") == "" {
-		if dir, err := filepath.Abs(filepath.Join("..", "testdata", "tools", "cucumber", "node_modules")); err == nil {
-			if st, err := os.Stat(dir); err == nil && st.IsDir() {
-				os.Setenv("KOGEN_CUCUMBER", dir)
-			}
-		}
-	}
-	return nil
+	return testcucumber.Resolve("..")
 }
