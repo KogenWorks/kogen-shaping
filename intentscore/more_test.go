@@ -2,17 +2,26 @@ package intentscore
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestCoverageAndModel(t *testing.T) {
+	truePath, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatalf("look up true: %v", err)
+	}
+	falsePath, err := exec.LookPath("false")
+	if err != nil {
+		t.Fatalf("look up false: %v", err)
+	}
 	for _, tt := range []struct{ name, intent, feature, model, node, want string }{
 		{"coverage", "## Requirements\n- R1: Something.\n", "Feature: F\n Scenario: Untagged\n  Then result is 0\n", "", "", "requirement-coverage,scenario-coverage"},
 		{"out of scope", "## Requirements\n- R1: Use networking.\n## Out of scope\n- networking\n", "Feature: F\n @R1\n Scenario: Tagged\n  Then result is 0\n", "", "", "out-of-scope-requirement"},
-		{"model failure", "## Requirements\n- R1: Something.\n", "Feature: F\n @R1\n Scenario: Tagged\n  Then result is 0\n", "broken", "/bin/false", "model-typecheck"},
-		{"model success", "## Requirements\n- R1: Something.\n", "Feature: F\n @R1\n Scenario: Tagged\n  Then result is 0\n", "valid", "/bin/true", ""},
+		{"model failure", "## Requirements\n- R1: Something.\n", "Feature: F\n @R1\n Scenario: Tagged\n  Then result is 0\n", "broken", falsePath, "model-typecheck"},
+		{"model success", "## Requirements\n- R1: Something.\n", "Feature: F\n @R1\n Scenario: Tagged\n  Then result is 0\n", "valid", truePath, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
