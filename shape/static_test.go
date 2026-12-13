@@ -18,6 +18,20 @@ import (
 func TestStaticCheckSelection(t *testing.T) {
 	parallel(t)
 	for run, want := range map[string]bool{
+		"sh test/suite.sh":                    true,
+		"  sh test/suite.sh  ":                true,
+		"sh test/suite.sh && go test ./...":   true,
+		"sh  test/suite.sh":                   false,
+		"bash test/suite.sh":                  false,
+		"echo 'sh test/suite.sh'":             false,
+		"sh test/suite.sh --verbose":          false,
+		"sh test/suite.sh.bak":                false,
+		"sh test/suites.sh":                   false,
+		"sh test/other.sh":                    false,
+		"sh test/suite.sh && gofmt -l .":      false,
+		"gofmt -l . && sh test/suite.sh":      false,
+		"sh test/suite.sh; false":             false,
+		"sh test/suite.sh || false":           false,
 		"GOFLAGS=-trimpath go test ./...":     true,
 		"cd app && npm test":                  true,
 		"npm run test":                        true,
@@ -128,6 +142,62 @@ func TestStaticChecksSkipFullValidator(t *testing.T) {
 		t.Errorf("outcome %s", run.Outcome)
 	}
 	if !slices.Contains(progress, "kogen: static check validate-repo not run: it runs the test suite") {
+		t.Errorf("progress %q", progress)
+	}
+}
+
+func TestStaticChecksSkipStandaloneShellSuite(t *testing.T) {
+	parallel(t)
+	const step = "features/steps/fixture_steps.js"
+	const suite = "sh test/suite.sh"
+	privacy := "true kogen-fake-check-" + nonWord.ReplaceAllString(t.Name(), "-")
+	var mu sync.Mutex
+	var ran []string
+	for _, command := range []string{suite, privacy} {
+		fakeStaticChecks.Store(command, func(context.Context) (sys.Result, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			ran = append(ran, command)
+			if command == privacy && len(ran) == 1 {
+				return sys.Result{Status: 1, Output: step + ":3:5: private\n"}, nil
+			}
+			return sys.Result{}, nil
+		})
+		t.Cleanup(func() { fakeStaticChecks.Delete(command) })
+	}
+	f := staticFx(t, "    - name: suite\n      run: '"+suite+"'\n    - name: privacy\n      run: '"+privacy+"'\n")
+	f.write(step, "// BAD\n")
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := f.session()
+	var progress []string
+	head := f.Repo.Head()
+	tree, err := f.Repo.Tree(head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(l string) { progress = append(progress, l) })
+	run, err := g.run(context.Background(), head, tree, "package")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ran) == 0 || slices.ContainsFunc(ran, func(c string) bool { return c != privacy }) {
+		t.Errorf("commands given to seam %q", ran)
+	}
+	if len(run.Checks) != 2 || run.Checks[0].Status != staticNotRun || run.Checks[0].Exit != nil {
+		t.Fatalf("checks %+v", run.Checks)
+	}
+	if c := run.Checks[1]; c.Status != staticAttributable || !slices.Contains(c.Paths, step+":3:5") {
+		t.Errorf("privacy check %+v", c)
+	}
+	if run.Outcome != staticRefused {
+		t.Errorf("outcome %s", run.Outcome)
+	}
+	if !slices.Contains(progress, "kogen: static check suite not run: it runs the test suite") {
 		t.Errorf("progress %q", progress)
 	}
 }

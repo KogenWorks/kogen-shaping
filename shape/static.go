@@ -126,7 +126,9 @@ func writeStaticRecord(root, slug string, run *staticRun) error {
 }
 
 // isTestSuiteCheck reports whether a configured command runs a test suite.
-func isTestSuiteCheck(run string) bool { return testSuiteCheck.MatchString(run) }
+func isTestSuiteCheck(run string) bool {
+	return strings.TrimSpace(run) == "sh test/suite.sh" || testSuiteCheck.MatchString(run)
+}
 
 // staticUnavailableReason is why a finished check says nothing about the files: it timed out, its
 // shell could not find a program (whatever the exit status), or it exited 126 or 127.
