@@ -3,6 +3,7 @@ package intentscore
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -59,6 +60,48 @@ func TestScore(t *testing.T) {
 			}
 			if strings.Join(rules, ",") != strings.Join(tt.rules, ",") {
 				t.Fatalf("got %+v, want %v", misses, tt.rules)
+			}
+		})
+	}
+}
+
+func TestScoreLiteralScope(t *testing.T) {
+	tests := []struct {
+		name, intent string
+		want         []Miss
+	}{
+		{"whole", "## Requirements\n- R1: Keep the UI.\n## Out of scope\n- ui\n", []Miss{{"out-of-scope-requirement", `requirement "R1" mentions "ui"`}}},
+		{"inside words", "## Requirements\n- R1: Require a build_ui and éui.\n## Out of scope\n- ui\n", []Miss{}},
+		{"literal", "## Requirements\n- R1: Use C++.\n## Out of scope\n- c++\n", []Miss{{"out-of-scope-requirement", `requirement "R1" mentions "c++"`}}},
+		{"literal longer", "## Requirements\n- R1: Use abc++.\n## Out of scope\n- c++\n", []Miss{}},
+		{"normalized", "## Requirements\n- R1: Use the   new API.\n## Out of scope\n- New   API: public routes\n", []Miss{{"out-of-scope-requirement", `requirement "R1" mentions "new api"`}}},
+		{"ordering", "## Requirements\n- R1: Keep the UI and API.\n- R2: Use the API.\n## Scope\n- router.ex\n## Out of scope\n- ui\n- api\n", []Miss{{"out-of-scope-requirement", `requirement "R1" mentions "ui"`}, {"out-of-scope-requirement", `requirement "R1" mentions "api"`}, {"out-of-scope-requirement", `requirement "R2" mentions "api"`}, {"scope-path", `scope item "router.ex" names a path`}}},
+		{"extensions", "## Requirements\n- R1: Print output.\n## Scope\n- router.ex\n- runner.exs\n- rank.rs\n- install.sh\n- context.py\n- client.ts\n- app.TS\n- example.extended\n- docs.example\n## Out of scope\n- router.ex\n", []Miss{{"scope-path", `scope item "router.ex" names a path`}, {"scope-path", `scope item "runner.exs" names a path`}, {"scope-path", `scope item "rank.rs" names a path`}, {"scope-path", `scope item "install.sh" names a path`}, {"scope-path", `scope item "context.py" names a path`}, {"scope-path", `scope item "client.ts" names a path`}, {"scope-path", `scope item "app.TS" names a path`}, {"scope-path", `scope item "router.ex" names a path`}, {"scope-overlap", `area "router.ex" is both in and out of scope`}}},
+		{"extension continuation", "## Requirements\n- R1: Print output.\n## Scope\n- example.exé\n- example.ex١\n", []Miss{}},
+		{"empty area", "## Requirements\n- R1: Print output.\n## Out of scope\n- : qualifier\n", []Miss{}},
+		{"unicode digit boundary", "## Requirements\n- R1: Use ١ui and ui٢.\n## Out of scope\n- ui\n", []Miss{}},
+		{"backtick", "## Requirements\n- R1: Print output.\n## Other\nSee `missing.go` and `router.ex`.\n", []Miss{{"missing-path", `path "missing.go" does not exist`}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			dir := filepath.Join(root, ".kogen", "intents", "demo")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{filepath.Join(root, ".kogen", "project.yaml"): "version: 1\ncommands:\n  checks:\n    - name: vet\n      run: 'go vet ./...'\n", filepath.Join(dir, "intent.md"): tc.intent, filepath.Join(dir, "acceptance.feature"): "Feature: Demo\n  @R1 @R2\n  Scenario: Test\n    Then output is 0\n"}
+			for p, s := range files {
+				if err := os.WriteFile(p, []byte(s), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := Score(root, "demo", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("misses: %+v; expected: %+v", got, tc.want)
 			}
 		})
 	}

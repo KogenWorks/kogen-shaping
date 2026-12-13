@@ -28,7 +28,7 @@ type positionedMiss struct {
 var reqRE = regexp.MustCompile(`^R([0-9]+):\s*(.*)$`)
 var headingRE = regexp.MustCompile(`(?i)^##\s+(.+?)\s*$`)
 var spanRE = regexp.MustCompile("`([^`]+)`")
-var extRE = regexp.MustCompile(`(?i)\.(go|js|md|json|yaml|yml|feature|qnt)\b`)
+var extRE = regexp.MustCompile(`(?i)\.(?:(?:go|js|md|json|yaml|yml|feature|qnt)\b|(?:ex|exs|rs|sh|py|ts)(?:$|[^\p{L}\p{N}_]))`)
 var pathExtRE = regexp.MustCompile(`(?i)\.(go|js|md|json|yaml|yml|feature|qnt)$`)
 var pathRE = regexp.MustCompile(`(?i)^[a-z0-9._][^\s*$:]*$`)
 var followRE = regexp.MustCompile(`^[a-z0-9-]+:\s*\S`)
@@ -124,7 +124,10 @@ func Score(root, slug, node, quint string) ([]Miss, error) {
 		}
 	}
 	group = 1
-	outs := []item{}
+	outs := []struct {
+		item    item
+		matcher *regexp.Regexp
+	}{}
 	scopes := map[string]bool{}
 	for _, it := range items {
 		pos = it.pos
@@ -136,13 +139,20 @@ func Score(root, slug, node, quint string) ([]Miss, error) {
 			if it.section == "scope" {
 				scopes[a] = true
 			} else {
-				outs = append(outs, item{text: a, pos: it.pos})
+				var matcher *regexp.Regexp
+				if a != "" {
+					matcher = regexp.MustCompile(`(?i)(^|[^\p{L}\p{Nd}_])` + regexp.QuoteMeta(a) + `($|[^\p{L}\p{Nd}_])`)
+				}
+				outs = append(outs, struct {
+					item    item
+					matcher *regexp.Regexp
+				}{item{text: a, pos: it.pos}, matcher})
 			}
 		}
 	}
 	for _, out := range outs {
-		a := out.text
-		pos = out.pos
+		a := out.item.text
+		pos = out.item.pos
 		if scopes[a] {
 			add("scope-overlap", fmt.Sprintf("area %q is both in and out of scope", a))
 		}
@@ -150,8 +160,8 @@ func Score(root, slug, node, quint string) ([]Miss, error) {
 	for _, r := range requirements {
 		pos = r.pos
 		for _, out := range outs {
-			a := out.text
-			if a != "" && strings.Contains(strings.ToLower(r.text), a) {
+			a := out.item.text
+			if out.matcher != nil && out.matcher.MatchString(norm(r.text)) {
 				add("out-of-scope-requirement", fmt.Sprintf("requirement %q mentions %q", "R"+r.section, a))
 			}
 		}
