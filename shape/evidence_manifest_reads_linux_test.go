@@ -3,6 +3,7 @@ package shape
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,7 +12,7 @@ import (
 // evidenceReadCounter observes bytes returned by reads, including cache hits.
 func evidenceReadCounter(t *testing.T) (int64, int64) {
 	t.Helper()
-	data, err := os.ReadFile("/proc/self/io")
+	data, err := os.ReadFile("/proc/thread-self/io")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +25,7 @@ func evidenceReadCounter(t *testing.T) (int64, int64) {
 			return n, int64(len(data))
 		}
 	}
-	t.Fatal("Linux process read counter rchar is absent")
+	t.Fatal("Linux thread read counter rchar is absent")
 	return 0, 0
 }
 
@@ -49,6 +50,8 @@ func TestVerifyEvidenceManifestLeavesExcessUnread(t *testing.T) {
 			if err := os.Truncate(full, limit*8); err != nil {
 				t.Fatal(err)
 			}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
 			before, snapshotBytes := evidenceReadCounter(t)
 			_, err := verifyEvidenceManifest(root, rel, digest)
 			after, _ := evidenceReadCounter(t)
