@@ -129,7 +129,7 @@ Module._load = function (request, parent, isMain) {
   return load.apply(this, arguments);
 };
 if (typeof Module.registerHooks === 'function') {
-  const standInURL = 'file:///kogen-standin/';
+  const standInURL = 'file:///kogen-standin/module.mjs?';
   Module.registerHooks({
     resolve(specifier, context, next) {
       if (!context.parentURL || !isAcceptanceFile(context.parentURL) || isBuiltin(specifier) || isCucumber(specifier)) return next(specifier, context);
@@ -137,11 +137,11 @@ if (typeof Module.registerHooks === 'function') {
         const resolved = next(specifier, context);
         if (resolved.url.startsWith('node:') || underSteps(resolved.url)) return resolved;
       } catch (e) { /* unresolvable */ }
-      return {url: standInURL + encodeURIComponent(specifier) + '.mjs', shortCircuit: true};
+      return {url: standInURL + encodeURIComponent(specifier), shortCircuit: true};
     },
     load(location, context, next) {
       if (!location.startsWith(standInURL)) return next(location, context);
-      const request = decodeURIComponent(location.slice(standInURL.length, -'.mjs'.length));
+      const request = decodeURIComponent(location.slice(standInURL.length));
       // Only the default export is a stand-in: a named import of it does not link, and the step file does not load.
       return {format: 'module', shortCircuit: true,
         source: 'export default globalThis[Symbol.for("kogen.unpassable.control")].standIn(' + JSON.stringify('module ' + request) + ');'};
@@ -172,6 +172,9 @@ function wrap(owner, name, kind) {
   const label = (owner === fs ? 'fs.' : '') + name;
   const wrapper = function (...args) {
     if (byAcceptance()) {
+      if (kind === 'result' && owner === fs && name === 'realpathSync' && state.pickle === null && args.length === 1 && typeof args[0] === 'string' && (args[0] === cwd || args[0] === realCwd)) {
+        return original.apply(this, args);
+      }
       if (kind === 'result' && owner === fs && name === 'readFileSync' && state.pickle === null && isTreeFile(args[0])) {
         // A fixture the tree already holds, read while the step files load, is data no implementation
         // produces: it is real. Whatever it is compared with in a scenario is still a stand-in.
