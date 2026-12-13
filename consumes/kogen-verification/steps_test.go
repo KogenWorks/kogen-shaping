@@ -2,6 +2,7 @@ package consumes
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,7 +136,8 @@ func TestRunStepScript(t *testing.T) {
 	stdin := filepath.Join(t.TempDir(), "stdin.json")
 	node := filepath.Join(t.TempDir(), "node")
 	script := "#!/bin/sh\ncat > '" + stdin + "'\n" +
-		`printf 'noise\nKOGEN_SELFCHECK_RESULT:{"loads":[{"file":"a.js","error":""}],"defs":[{"file":"%s","pattern":"p","body":"b","used":true}],"steps":[{"text":"t","count":1}]}\n' "$NODE_PATH|$KOGEN_MARK|$(pwd -P)"` + "\n"
+		`prefix=$(sed -n 's/.*"resultPrefix":"\([^"]*\)".*/\1/p' '` + stdin + `')` + "\n" +
+		`printf 'noise\nKOGEN_SELFCHECK_RESULT:{"loads":[]}\n%s{"loads":[{"file":"a.js","error":""}],"defs":[{"file":"%s","pattern":"p","body":"b","used":true}],"steps":[{"text":"t","count":1}]}\n' "$prefix" "$NODE_PATH|$KOGEN_MARK|$(pwd -P)"` + "\n"
 	if err := os.WriteFile(node, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -151,8 +153,16 @@ func TestRunStepScript(t *testing.T) {
 	if len(raw.Loads) != 1 || raw.Loads[0].File != "a.js" || len(raw.Steps) != 1 || raw.Steps[0].Count != 1 {
 		t.Errorf("verify.RunStepScript: loads and steps must come from the result, got %+v", raw)
 	}
-	if got := readFile(t, filepath.Dir(stdin), "stdin.json"); got != `{"files":["a.js"],"texts":["t"]}` {
-		t.Errorf("verify.RunStepScript: the files and texts go to Node as JSON on stdin, got %q", got)
+	var input struct {
+		Files        []string `json:"files"`
+		Texts        []string `json:"texts"`
+		ResultPrefix string   `json:"resultPrefix"`
+	}
+	if err := json.Unmarshal([]byte(readFile(t, filepath.Dir(stdin), "stdin.json")), &input); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(input.Files, []string{"a.js"}) || !slices.Equal(input.Texts, []string{"t"}) || input.ResultPrefix == "" {
+		t.Errorf("verify.RunStepScript: want files, texts and nonempty marker on stdin, got %+v", input)
 	}
 
 	raw, loaded, err = verify.RunStepScript(context.Background(), filepath.Join(root, "no-such-node"), "/c", root, os.Environ(), []string{"a.js", "b.js"}, nil)

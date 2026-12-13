@@ -492,7 +492,7 @@ func TestReadinessFeasibilityObligations(t *testing.T) {
 	_, err = r.Check(context.Background(), s, fixtureSlug)
 	e := sysError(t, err, "intent", "not_ready")
 	if e.Detail != "declared feasibility evidence failed" || !slices.ContainsFunc(e.Lines, func(line string) bool {
-		return strings.HasPrefix(line, "route/support: expected ") && strings.Contains(line, `"output":"changed\n"`)
+		return strings.HasPrefix(line, "actual exit 23: changed (expected exit 23) route/support: expected ") && strings.Contains(line, `"output":"changed\n"`)
 	}) {
 		t.Errorf("verify.Readiness.Check: a declared output that the actual check does not give must refuse, got %q %q", e.Detail, e.Lines)
 	}
