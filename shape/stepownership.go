@@ -93,10 +93,14 @@ func sharedStepCollision(root, slug string, cfg *project.Config) error {
 // loaded for the previous job are forgotten), so a job sees what a process of its own would,
 // while the Cucumber package itself is loaded once for all jobs.
 const bindingScript = `
-const fs = require('fs'), path = require('path');
+const path = require('path');
 const cc = require('@cucumber/cucumber');
 const b = cc.supportCodeLibraryBuilder;
-const inp = JSON.parse(fs.readFileSync(0, 'utf8'));
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { input += chunk; });
+process.stdin.on('end', () => {
+const inp = JSON.parse(input);
 const base = new Set(Object.keys(require.cache));
 inp.jobs.forEach((job, i) => {
   try {
@@ -110,6 +114,7 @@ inp.jobs.forEach((job, i) => {
     process.stdout.write('\nKOGEN_BINDING_RESULT:' + JSON.stringify({ job: i, matches }) + '\n');
   } catch (e) {}
   for (const k of Object.keys(require.cache)) if (!base.has(k)) delete require.cache[k];
+});
 });
 `
 

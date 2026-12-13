@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -240,4 +241,60 @@ func TestBindingCollisionProcessExitLosesOnlyItsPair(t *testing.T) {
 	f.addIntent("ob", "Given('own: step 1', () => {});\n")
 	approveWantError(t, f.check(), "intent", "step_ownership_collision",
 		"Intents fixture and ob have overlapping step bindings in features/steps/fixture_steps.js and features/steps/ob_steps.js", 1)
+}
+
+func TestBindingCompletePipeInput(t *testing.T) {
+	f := newBindingFx(t)
+	var texts, lines []string
+	for i := 0; i < 60; i++ {
+		text := fmt.Sprintf("own: step %d %s", i, strings.Repeat("é", 60))
+		texts = append(texts, text)
+		lines = append(lines, "    Then "+text)
+	}
+	f.write("features/steps/fixture_steps.js", "const { Given } = require('@cucumber/cucumber');\nGiven(/^own: step \\d+ é+$/, () => {});\n")
+	f.write(project.FeaturePath("fixture"), "Feature: fixture\n  Scenario: First\n"+strings.Join(lines, "\n")+"\n")
+	var jobs []bindingJob
+	for i := 1; i <= 60; i++ {
+		slug := fmt.Sprintf("p%02d", i)
+		f.addIntent(slug, fmt.Sprintf("Given('%s: step 1', () => {});\n", slug))
+		jobs = append(jobs, bindingJob{[]string{"features/steps/fixture_steps.js", "features/steps/" + slug + "_steps.js"}, append(append([]string{}, texts...), slug+": step 1")})
+	}
+	node, cucumber := os.Getenv("KOGEN_NODE"), os.Getenv("KOGEN_CUCUMBER")
+	relay := filepath.Join(f.Aux, "relay.js")
+	code := `const {spawn} = require('child_process');
+ const child = spawn(process.execPath, process.argv.slice(2), {stdio: ['pipe', 'inherit', 'inherit']});
+ let chunks = []; process.stdin.on('data', c => chunks.push(c));
+ process.stdin.on('end', () => { const data = Buffer.concat(chunks); const split = data.indexOf(Buffer.from('é')) + 1; child.stdin.write(data.subarray(0, split)); setTimeout(() => child.stdin.end(data.subarray(split)), 100); });
+ child.on('exit', code => process.exit(code));`
+	if err := os.WriteFile(relay, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(f.Aux, "relay.sh")
+	if err := os.WriteFile(wrapper, []byte(fmt.Sprintf("#!/bin/sh\necho run >> '%s'\nexec '%s' '%s' \"$@\"\n", f.log, node, relay)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	direct, err := runBindingProcesses(context.Background(), node, cucumber, f.Root, f.Env, jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunked, err := runBindingProcesses(context.Background(), wrapper, cucumber, f.Root, f.Env, jobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(direct, chunked) {
+		t.Fatal("chunked matches differ from whole input")
+	}
+	for i, result := range chunked {
+		if !result.loaded || len(result.matches[0]) != 1 || len(result.matches[60]) != 1 {
+			t.Fatalf("job %d: got %+v, want loaded matches", i, result)
+		}
+	}
+	f.Env = append(f.Env, "KOGEN_NODE="+wrapper)
+	if err := f.check(); err != nil {
+		t.Fatalf("clean batch: %v", err)
+	}
+	for _, slug := range []string{"p03", "p40"} {
+		f.addIntent(slug, "Given(/^own: step \\d+ é+$/, () => {});\n")
+	}
+	approveWantError(t, f.check(), "intent", "step_ownership_collision", "Intents fixture and p03 have overlapping step bindings in features/steps/fixture_steps.js and features/steps/p03_steps.js", 1)
 }
