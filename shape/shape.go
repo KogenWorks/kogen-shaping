@@ -1091,6 +1091,11 @@ type outcome struct {
 	reason    string
 }
 
+func (sh *shaping) externalUsageLine(rounds int, elapsed time.Duration) string {
+	rounds += sh.decisionRounds + sh.literalRounds + sh.contractRounds + sh.questionRounds
+	return fmt.Sprintf("shape %s/%s %s %d round(s) wall_ms=%d", sh.role.Model, sh.role.Effort, sh.role.Executor, rounds, elapsed.Milliseconds())
+}
+
 func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	sh.started = sh.ev.clock()
 	sh.startedMS = sh.ev.Millis()
@@ -1170,7 +1175,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		var x *extSession
 		res, x, err = sh.converseExternal(ctx, blocks)
 		if x != nil {
-			usageLine = fmt.Sprintf("shape %s/%s %s %d round(s) wall_ms=%d", role.Model, role.Effort, executor.ClaudeCode, x.rounds+sh.decisionRounds+sh.literalRounds+sh.contractRounds+sh.questionRounds, time.Since(t0).Milliseconds())
+			usageLine = sh.externalUsageLine(x.rounds, time.Since(t0))
 		}
 		if err != nil {
 			return 0, err

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-executor/executor"
@@ -229,6 +230,16 @@ func shapeAbsent(t *testing.T, f *shpFx) {
 			t.Fatalf("%s was published", p)
 		}
 	}
+}
+
+func TestExternalShapeUsageReportsConfiguredExecutor(t *testing.T) {
+	parallel(t)
+	sh := shaping{
+		role:           project.Role{Executor: "antigravity", Model: "gemini", Effort: "low"},
+		decisionRounds: 1, literalRounds: 2, contractRounds: 3, questionRounds: 4,
+	}
+	shpEq(t, "usage line", sh.externalUsageLine(5, 37*time.Millisecond),
+		"shape gemini/low antigravity 15 round(s) wall_ms=37")
 }
 
 // TestClaudeLineupShapeSubmission: a Claude Code shaper's final structured result is the existing
