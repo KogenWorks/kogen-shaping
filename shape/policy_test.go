@@ -162,3 +162,17 @@ func TestRenderedAcceptanceStepBudgetGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestRealEntryPointGuidance(t *testing.T) {
+	for name, instructions := range map[string]string{
+		"shape":  ShaperInstructions(),
+		"refine": refineInstructions(),
+		"revise": (&refine{revision: &shapeRevision{}}).instructions(),
+	} {
+		for _, part := range []string{"never recreate the entry page", "removing the real link or control", "report the missing prerequisite"} {
+			if strings.Count(instructions, part) != 1 {
+				t.Errorf("%s needs one copy of %q", name, part)
+			}
+		}
+	}
+}
