@@ -459,15 +459,8 @@ func contextBlocks(p promptInput) ([]any, error) {
 	}
 
 	var b strings.Builder
-	knowledge, err := os.ReadFile(filepath.Join(p.root, ".kogen/local/knowledge/shape.md"))
-	if err != nil && !os.IsNotExist(err) {
+	if err := appendShapeKnowledge(&b, p.root, p.knowledgeDigest); err != nil {
 		return nil, err
-	}
-	if err == nil {
-		if p.knowledgeDigest != nil {
-			*p.knowledgeDigest = ContentHash(knowledge)
-		}
-		b.WriteString("# Knowledge for the Shape phase\n\n" + string(knowledge) + "\n\n")
 	}
 	b.WriteString("# Request\n\n" + p.state.Request + "\n\n")
 	if names := requestScenarioNames(p.state.Request); len(names) > 0 {
@@ -531,4 +524,18 @@ func contextBlocks(p promptInput) ([]any, error) {
 	b.WriteString("Approval freezes this baseline. It is not an exception or authorization to change a protected path. Inspect the implementation edits required to deliver the requested outcome; do not infer a conflict by scanning request prose. If a required protected edit cannot be avoided without changing the requested outcome, submit the exclusive `blocked` report with actual protected paths and a reason. Never submit a ready package conditional on a protected-edit approval mechanism: no such override exists.\n\n")
 	b.WriteString("Full contract inclusions: exact request, Q&A, README, testing rules and protection/automatic baseline are authoritative and are not clipped.\n")
 	return provider.ContractBlocks(b.String(), p.selected), nil
+}
+
+func appendShapeKnowledge(b *strings.Builder, root string, digest *string) error {
+	knowledge, err := os.ReadFile(filepath.Join(root, ".kogen/local/knowledge/shape.md"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err == nil {
+		if digest != nil {
+			*digest = ContentHash(knowledge)
+		}
+		b.WriteString("# Knowledge for the Shape phase\n\n" + string(knowledge) + "\n\n")
+	}
+	return nil
 }

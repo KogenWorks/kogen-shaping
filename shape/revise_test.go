@@ -15,6 +15,7 @@ import (
 
 func TestShapeRevisionNoOpKeepsExactApproval(t *testing.T) {
 	f := newRefFx(t, refOpts{approved: true, source: true}, refSubmit("same", refFeaturePath, shpFeature))
+	f.write(".kogen/local/knowledge/shape.md", "Keep the approved navy wordmark.")
 	before, source, index := f.pkg(), receiptOf(f), f.index()
 	f.newSession()
 	exit, err := Shape(context.Background(), f.S, ShapeInput{
@@ -24,6 +25,7 @@ func TestShapeRevisionNoOpKeepsExactApproval(t *testing.T) {
 	if exit != 0 || err != nil {
 		t.Fatalf("revision: exit %d, err %v", exit, err)
 	}
+	shpContains(t, "native revision knowledge", shpBody(f.Prov.requests()[0]), "Keep the approved navy wordmark.")
 	refEqual(t, "package", f.pkg(), before)
 	refText(t, "source", receiptOf(f), source)
 	refText(t, "index", f.index(), index)

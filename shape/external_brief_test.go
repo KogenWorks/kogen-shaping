@@ -62,6 +62,7 @@ func TestExternalShapeRoundsStateElapsedTimeAndTarget(t *testing.T) {
 func TestExternalRefineBriefCarriesGuidanceAndTime(t *testing.T) {
 	parallel(t)
 	f := newRefFx(t, refOpts{approved: true, external: true})
+	f.write(".kogen/local/knowledge/shape.md", "Keep the approved navy wordmark.")
 	clock := &shpClock{t: time.Unix(1_800_000_000, 0)}
 	bad := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/model.qnt", "content": "module m {}\n"}}}
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
@@ -78,6 +79,7 @@ func TestExternalRefineBriefCarriesGuidanceAndTime(t *testing.T) {
 	if len(x.starts) == 0 || len(x.inputs) < 2 {
 		t.Fatalf("starts %d, rounds %d", len(x.starts), len(x.inputs))
 	}
+	shpContains(t, "external revision knowledge", x.starts[0].Brief.Stable, "Keep the approved navy wordmark.")
 	for _, part := range externalGuidanceParts {
 		shpContains(t, "stable brief", x.starts[0].Brief.Stable, part)
 	}

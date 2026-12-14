@@ -825,6 +825,9 @@ func (r *refine) context(inputs *[]inputEntry) ([]any, error) {
 	same := func(s string) string { return s }
 
 	var b strings.Builder
+	if err := appendShapeKnowledge(&b, r.root, nil); err != nil {
+		return nil, err
+	}
 	b.WriteString("Full contract inclusions: original Intent prose, Gherkin and declared model preserve exact authority, irrespective of excerpt budget.\n\n")
 	b.WriteString(project.SourceMessage(r.source) + "\n\n")
 	b.WriteString("# Correction requested\n" + r.in.Request + "\n")
