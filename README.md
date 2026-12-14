@@ -124,3 +124,18 @@ For inquiries, contact contact@kogen.dev.
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+### Continuing external Shape questions
+
+Run the same Shape command with the same checkout and slug, supplying the
+numbered answers as its input. Partial answers stay local. When the executor
+supports saved questions, Kogen asks it to reopen the original conversation
+and sends the completed answer once. The private checkpoint under
+`.kogen/local/shaping/<slug>/` binds the question, route, checkout, evidence,
+instructions and Shape knowledge. Keep this directory out of Git.
+
+An unavailable conversation, changed guidance or incompatible executor stops
+the continuation. If an interruption leaves delivery of the answer uncertain,
+inspect the retained state before starting a separate Intent. Kogen cannot
+safely send the same answer again. This capability is specific to the question
+boundary and does not enable general Build checkpoint resumption.

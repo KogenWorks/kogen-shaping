@@ -392,9 +392,10 @@ type promptInput struct {
 	ledger  *decisionLedger
 	current digestOf
 	// evidence is the verified evidence manifest bound to the run; nil without one.
-	evidence *evidenceAttachment
-	head     string
-	inputs   *[]inputEntry
+	evidence        *evidenceAttachment
+	head            string
+	inputs          *[]inputEntry
+	knowledgeDigest *string
 }
 
 // roundsText is the shaper's earlier questions and the caller's answers, one `Round <k>:` block
@@ -463,6 +464,9 @@ func contextBlocks(p promptInput) ([]any, error) {
 		return nil, err
 	}
 	if err == nil {
+		if p.knowledgeDigest != nil {
+			*p.knowledgeDigest = ContentHash(knowledge)
+		}
 		b.WriteString("# Knowledge for the Shape phase\n\n" + string(knowledge) + "\n\n")
 	}
 	b.WriteString("# Request\n\n" + p.state.Request + "\n\n")

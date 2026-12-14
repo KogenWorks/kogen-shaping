@@ -844,6 +844,7 @@ func (sh *shaping) recordReadyRun() error {
 
 // shaping is one run of the shaper conversation.
 type shaping struct {
+	pendingExternal  *externalQuestion
 	transcript       []any // native conversation at the pending question boundary
 	unpassableResult *completedUnpassable
 	// controlRun and controlBound are seams for tests: the runner of the unpassable control command
@@ -1133,7 +1134,8 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	if sh.ext == nil && len(st.Rounds) == 0 {
 		capture = &pinned
 	}
-	blocks, err := contextBlocks(promptInput{root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence,
+	var knowledgeDigest string
+	blocks, err := contextBlocks(promptInput{knowledgeDigest: &knowledgeDigest, root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence,
 		head: nav["revision"].(map[string]any)["head"].(string), inputs: capture})
 	if err != nil {
 		return 0, err
@@ -1173,7 +1175,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	var usageLine string
 	if sh.ext != nil {
 		var x *extSession
-		res, x, err = sh.converseExternal(ctx, blocks)
+		res, x, err = sh.converseExternal(ctx, blocks, st, knowledgeDigest)
 		if x != nil {
 			usageLine = sh.externalUsageLine(x.rounds, time.Since(t0))
 		}
@@ -1563,14 +1565,24 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 	}
 }
 
-// converseExternal is the external shaper's conversation: one fresh read-only session; each
+// converseExternal uses the read-only session that owns this question, or starts a new
+// session for an initial request. Each
 // final structured result is the existing `submit` payload, routed through the same submission
 // rules, and Kogen's actual feedback returns to the same session, previewed on stderr before
 // the next round is announced. Invalid submissions in a row end it like the native shaper.
-func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome, *extSession, error) {
+func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state, knowledgeDigest string) (outcome, *extSession, error) {
 	sh.externalReads = make(map[string]bool)
 	stable := sh.withRules(ShaperInstructions()) + "\n\n" + externalBriefMinutes(sh.budgetValue()) + "\n\n" + blocksText(blocks)
-	x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
+	guidance := ContentHash([]byte(sh.withRules(ShaperInstructions()) + "\x00" + knowledgeDigest))
+	ex := sh.ext
+	if st.Checkpoint != nil {
+		saved := st.Checkpoint.External
+		if saved == nil || saved.Guidance != guidance {
+			return outcome{}, nil, questionCustody("guidance_changed", "the saved Shape instructions or knowledge changed")
+		}
+		ex = questionExecutor{sh.ext, saved}
+	}
+	x, err := startExternal(ctx, ex, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
 		filepath.Join(sh.ev.Dir, "executor-shape"), sh.slug, sh.role, stable, budgetLineMinutes(sh.budgetValue(), sh.chargedTime()), shaperSubmitSchema(), sh.ev, sh.evidence,
 		func(e map[string]any) {
 			if p := externalReadPath(sh.root, e); p != "" {
@@ -1590,6 +1602,16 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 	defer func() { sh.ev.Record(x.summary()) }()
 	feedback := ""
 	feedbackText := ""
+	if st.Checkpoint != nil {
+		// A process failure after the send cannot distinguish a lost request from
+		// a lost reply. Refuse a second submission in either case.
+		st.Checkpoint.External.Dispatched = true
+		if err := saveState(sh.stateDir, st); err != nil {
+			return outcome{}, x, err
+		}
+		feedback = completeAnswer(st.Rounds[len(st.Rounds)-1])
+		sh.s.Progress("kogen: continuing the saved external Shape conversation with the completed answers")
+	}
 	repeats := readinessRepeats{}
 	for {
 		if feedback != "" {
@@ -1635,7 +1657,12 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any) (outcome,
 				text += readinessRepeatNotice(n)
 			}
 		case outPrecheck, outQuestionRefused:
-		case outBlocked, outQuestions, outReady:
+		case outQuestions:
+			if err := sh.saveExternalQuestion(x, guidance); err != nil {
+				return outcome{}, x, err
+			}
+			return out, x, nil
+		case outBlocked, outReady:
 			return out, x, nil
 		}
 		revision, err := CurrentRevision(sh.repo)

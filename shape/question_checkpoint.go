@@ -23,6 +23,7 @@ type questionCheckpoint struct {
 	Route    string
 	Digest   string
 	Memory   questionMemory
+	External *externalQuestion `json:",omitempty"`
 	// EvidenceManifest and EvidenceManifestSHA256 bind the staged evidence manifest the
 	// questions were shaped with (empty when none was bound).
 	EvidenceManifest       string `json:",omitempty"`
@@ -99,7 +100,7 @@ func (sh *shaping) captureQuestionCheckpoint(st *state) error {
 		memory.ProbeOutputs[id] = questionProbe{x.path, x.hash, x.bytes}
 	}
 	st.Checkpoint = &questionCheckpoint{Version: 1, Slug: sh.slug, Round: len(st.Rounds),
-		Checkout: checkout.ID, Origin: origin, Package: hash, Route: questionRoute(sh.s, sh.role), Memory: memory}
+		Checkout: checkout.ID, Origin: origin, Package: hash, Route: questionRoute(sh.s, sh.role), Memory: memory, External: sh.pendingExternal}
 	if sh.evidence != nil {
 		st.Checkpoint.EvidenceManifest = sh.evidence.relPath
 		st.Checkpoint.EvidenceManifestSHA256 = sh.evidence.sha256
@@ -154,11 +155,18 @@ func (st *state) validateQuestionCheckpoint(s *sys.Session, root, slug string, c
 	if b.Checkout != checkout.ID || b.Origin != origin || b.Package != hash {
 		return questionCustody("checkout_changed", "the checkout or Intent package changed since the questions were saved")
 	}
-	if role.External() {
+	if role.External() && b.External == nil {
 		return sys.Fail("shape", "question_custody_external_unresumable",
 			fmt.Sprintf("the %s Shape executor cannot reopen the saved conversation across invocations. Keep this checkpoint and use a new Intent slug if you need to start a fresh conversation.", role.Executor), 1)
 	}
-	if len(st.Transcript) == 0 {
+	if b.External != nil {
+		if !role.External() || !json.Valid(b.External.Data) || len(b.External.Guidance) != 64 {
+			return questionCustody("invalid", "invalid external question state")
+		}
+		if b.External.Dispatched {
+			return sys.Fail("shape", "question_custody_answer_dispatched", "the previous answer may already have reached the external executor. Keep the checkpoint and inspect the previous result before starting a new Intent", 1)
+		}
+	} else if len(st.Transcript) == 0 {
 		return questionCustody("missing", "pending questions have no saved transcript")
 	}
 	base := filepath.Join(root, ".kogen/local/shaping", slug)
