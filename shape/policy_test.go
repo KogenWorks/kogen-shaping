@@ -169,7 +169,7 @@ func TestRealEntryPointGuidance(t *testing.T) {
 		"refine": refineInstructions(),
 		"revise": (&refine{revision: &shapeRevision{}}).instructions(),
 	} {
-		for _, part := range []string{"never recreate the entry page", "removing the real link or control", "report the missing prerequisite"} {
+		for _, part := range []string{"never recreate the entry page", "removing the real link or control", "report the missing prerequisite", "wait for the target control", "networkidle"} {
 			if strings.Count(instructions, part) != 1 {
 				t.Errorf("%s needs one copy of %q", name, part)
 			}
