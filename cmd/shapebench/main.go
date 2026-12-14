@@ -1,8 +1,9 @@
 // shapebench replays recorded requests through the Shape stage only (shape.Shape, never
 // kogen intent build) against a pinned project checkout and writes one JSON line per request:
-// outcome, rounds, provider requests, wall time and the refusal gates hit. It compiles
-// against any kogen-shaping commit whose shape.ShapeInput has Project, Slug, Request, so the
-// same patch measures an old and a new commit.
+// outcome, rounds, provider requests, wall time and the refusal gates hit.
+// provider_requests and --max-calls count native model requests or external executor
+// rounds, including helpers. The budget is polled. Concurrent rounds may exceed it,
+// and an external round can contain several model requests.
 //
 //	shapebench --project <checkout> [--commit <rev>] --out <dir> [--cap 15m] [--max-calls N] [--label L] request.md...
 //
@@ -31,6 +32,7 @@ import (
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-executor/executor/antigravity"
 	"github.com/KogenAI/kogen-executor/executor/claudecode"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
@@ -64,7 +66,7 @@ type Config struct {
 	Out      string
 	Label    string
 	Cap      time.Duration
-	MaxCalls int // provider requests for the whole series; 0 is unlimited
+	MaxCalls int // native requests or external rounds including helpers for the whole series; 0 is unlimited
 	Requests []string
 	Shaper   Shaper
 	Poll     time.Duration
@@ -93,7 +95,7 @@ func git(dir string, args ...string) error {
 }
 
 // Run shapes every request in turn and appends a Result per request to <Out>/results.ndjson.
-// It stops starting new requests once MaxCalls provider requests are spent.
+// It stops starting new requests once the series reaches MaxCalls.
 func Run(ctx context.Context, cfg Config) ([]Result, error) {
 	if cfg.Shaper == nil {
 		cfg.Shaper = shape.Shape
@@ -162,7 +164,7 @@ func runOne(ctx context.Context, cfg Config, reqPath string, remaining int) (Res
 	var overBudget atomic.Bool
 	done := make(chan struct{})
 	if remaining > 0 {
-		go func() { // stop this request when the series' provider-request budget is spent
+		go func() { // stop this request when the series budget is spent
 			t := time.NewTicker(cfg.Poll)
 			defer t.Stop()
 			for {
@@ -238,8 +240,9 @@ type evSummary struct {
 	last          string
 }
 
-// parseEvents reads a shaping's events.ndjson: provider_call events are the provider
-// requests, submission_refused events carry the attempt (round) and the gate refused.
+// Count native requests and external rounds, including helper sessions. Claude Code
+// emits starts (sometimes without an executor name) as well as terminal events.
+// Antigravity emits a terminal round. Its failure diagnostic is not another call.
 func parseEvents(path string) evSummary {
 	sum := evSummary{gates: map[string]int{}}
 	f, err := os.Open(path)
@@ -252,14 +255,23 @@ func parseEvents(path string) evSummary {
 		line, err := r.ReadBytes('\n')
 		if len(line) > 0 {
 			var e struct {
-				Event   string  `json:"event"`
-				Gate    string  `json:"gate"`
-				Attempt float64 `json:"attempt"`
+				Event    string  `json:"event"`
+				Executor string  `json:"executor"`
+				Gate     string  `json:"gate"`
+				Attempt  float64 `json:"attempt"`
 			}
 			if json.Unmarshal(line, &e) == nil {
 				switch e.Event {
-				case "provider_call", "executor_round_started":
-					sum.calls++ // a native model request, or one Claude Code round of the shaper
+				case "provider_call":
+					sum.calls++
+				case "executor_round_started":
+					if e.Executor == "" || e.Executor == executor.ClaudeCode {
+						sum.calls++
+					}
+				case "executor_round":
+					if e.Executor == executor.Antigravity {
+						sum.calls++
+					}
 				case "submission_refused":
 					sum.gates[e.Gate]++
 					sum.order = append(sum.order, e.Gate)
@@ -293,9 +305,11 @@ func GateList(g map[string]int) string {
 	return strings.Join(names, ",")
 }
 
-// externalExecutor is kogen's own wiring of the claude-code executor (cli/engine.go): the pinned
-// runtime under $HOME/.kogen/claude-code on the saved token, with this binary as its hook.
+// Match the CLI's external routes. Only Claude Code uses this binary as a hook.
 func externalExecutor(role project.Role) (executor.Executor, error) {
+	if role.Executor == project.ExecutorAntigravity {
+		return antigravity.New(), nil
+	}
 	if role.Executor != project.ExecutorClaudeCode {
 		return nil, executor.Fail(executor.ReasonUnavailable, "executor "+role.Executor+" is not available in shapebench")
 	}
@@ -318,7 +332,7 @@ func main() {
 	out := fs.String("out", "", "output directory for results.ndjson and per-request events")
 	label := fs.String("label", "", "label stored in every result (for example the kogen-shaping commit)")
 	capd := fs.Duration("cap", 15*time.Minute, "wall-time cap per request")
-	maxCalls := fs.Int("max-calls", 0, "provider requests for the whole series; 0 is unlimited")
+	maxCalls := fs.Int("max-calls", 0, "native requests or external rounds including helpers for the whole series; 0 is unlimited")
 	if err := fs.Parse(os.Args[1:]); err != nil || *project == "" || *out == "" || fs.NArg() == 0 {
 		fmt.Fprintln(os.Stderr, "usage: shapebench --project <checkout> [--commit rev] --out <dir> [--label L] [--cap 15m] [--max-calls N] request.md...")
 		os.Exit(2)
