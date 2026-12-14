@@ -424,6 +424,20 @@ Then('step process', function () {
 	}
 }
 
+func TestUnpassableHookFailureNeedsMatchingBeforeAll(t *testing.T) {
+	const report = `{"hook":{"id":"before","type":"BEFORE_TEST_RUN"}}
+{"hook":{"id":"after","type":"AFTER_TEST_RUN"}}
+{"testRunHookStarted":{"id":"one","hookId":"before"}}
+{"testRunHookStarted":{"id":"two","hookId":"after"}}
+{"testRunHookFinished":{"testRunHookStartedId":"one","result":{"status":"PASSED"}}}
+{"testRunHookFinished":{"testRunHookStartedId":"two","result":{"status":"FAILED"}}}
+{"testRunHookFinished":{"testRunHookStartedId":"unknown","result":{"status":"FAILED"}}}`
+	run, reason := readControl([]byte(report), nil, "")
+	if reason != "" || len(run.cases) != 0 {
+		t.Fatalf("unrelated failure misreported as a BeforeAll failure: %q", reason)
+	}
+}
+
 func TestUnpassableControlSkipped(t *testing.T) {
 	stub := []controlProbe{{name: "stub", body: "throw new Error('stub');"}}
 	t.Run("Node is unavailable", func(t *testing.T) {
@@ -453,6 +467,26 @@ func TestUnpassableControlSkipped(t *testing.T) {
 		_, reason, err := sh.unpassableControl(context.Background(), ready)
 		if err != nil || !strings.HasPrefix(reason, "the control run wrote no report") {
 			t.Fatalf("reason %q, err %v", reason, err)
+		}
+	})
+	t.Run("BeforeAll fails before any scenario", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "started")
+		header := fmt.Sprintf(`require('@cucumber/cucumber').BeforeAll(function () {
+  const build = require('node:child_process').spawnSync('touch', [%q]);
+  if (build.status !== 0) throw new Error("build failed " + build.status);
+});
+`, marker)
+		f, sh, ready, _ := unpassableFixture(t, header, stub, nil)
+		if err := sh.unpassableGate(context.Background(), ready); err != nil {
+			t.Fatal(err)
+		}
+		checks := shpNamed(f.events(), "unpassable_check")
+		want := "stand-in step check: BeforeAll failed at features/steps/is_even_steps.js:4 (TypeError); no scenarios started"
+		if len(checks) != 1 || checks[0]["skipped"] != want || checks[0]["status"] != "skipped" || len(checks[0]["steps"].([]any)) != 0 {
+			t.Fatalf("want %q with no step judgments, got %v", want, checks)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatal("BeforeAll ran a real process")
 		}
 	})
 	t.Run("unused load read and unrelated failure", func(t *testing.T) {

@@ -88,6 +88,18 @@ ids and revisions) to `.kogen/local/shaping/<slug>/events.ndjson`. A refused or 
 before any model call with `rules/refused: <reason>` or `rules/unavailable: <reason>` and a `studio_rules_refused`
 event. Without the file nothing changes. Rules never override approval, checks or protected paths.
 
+## Reading Shape controls
+
+The summary line `Wrong-implementation control` reports the optional stand-in
+step check. If Cucumber's `BeforeAll` fails before any scenario starts, Shape
+reports the hook location when available. A skipped check judged no steps.
+
+Authored `controls.json` runs have a separate result. In
+`.kogen/local/shaping/<slug>/events.ndjson`, look for `wrong_implementation_check`
+with `package` equal to `passed.json`'s `package_sha256` in the same directory.
+Check its result, run count and individual controls. An earlier candidate's
+result says nothing about the published package.
+
 ## Reading Shape usage
 
 In `events.ndjson`, `usage_totals.known` sums the reported counters for native

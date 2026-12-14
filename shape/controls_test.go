@@ -785,6 +785,7 @@ func TestWrongImplementationCheckRecordsAndSkips(t *testing.T) {
 			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
 		}
 		events := shpNamed(f.events(), "wrong_implementation_check")
+		shpContains(t, "authored controls", f.Stderr.String(), "kogen: controls.json passed (runs: 3, wrong implementations tested: 2)")
 		if len(events) != 1 || events[0]["package"] != "h1" || events[0]["result"] != "clean" || events[0]["runs"] != float64(3) || len(events[0]["problems"].([]any)) != 0 {
 			t.Fatalf("events = %v", events)
 		}
