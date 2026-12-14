@@ -22,6 +22,9 @@ import (
 // with its own Node and Cucumber, so a broken step file comes back as feedback instead of
 // wasting a readiness run or a Build.
 
+// Match a literal path and the same components passed separately to path.join.
+var privateSnapshotPath = regexp.MustCompile(`\.kogen(?:[/\\]|["']\s*,\s*["'])local(?:[/\\]|["']\s*,\s*["'])knowledge-snapshots(?:[/\\]|["']\s*,\s*["'])knowledge-[a-f0-9]{32}\b`)
+
 const selfcheckHeadline = "Step self-check failed; nothing was published. Fix the step files and resubmit."
 
 // selfcheckScenarioFeedback identifies unbound steps at their feature locations, so the
@@ -150,6 +153,17 @@ func (sh *shaping) stepSelfcheck(ctx context.Context) (string, error) {
 				if it, refused := stepLimitItem(d); refused {
 					items = append(items, it)
 				}
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(sh.root, ".kogen/local/knowledge/shape.md")); err == nil {
+		for _, path := range intent.StepFiles() {
+			body, err := os.ReadFile(filepath.Join(sh.root, path))
+			if err != nil {
+				return "", err
+			}
+			if privateSnapshotPath.Match(body) {
+				items = append(items, verify.StepItem{Check: "portability", File: path, Target: path, Detail: "Private knowledge snapshots are absent in a clean checkout. Check the delivered file against its approved SHA-256 instead of reading a local snapshot."})
 			}
 		}
 	}

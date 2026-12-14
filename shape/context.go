@@ -535,6 +535,7 @@ func appendShapeKnowledge(b *strings.Builder, root string, digest *string) error
 		if digest != nil {
 			*digest = ContentHash(knowledge)
 		}
+		b.WriteString("Acceptance steps must run in a clean checkout without private knowledge files. Verify delivered assets by their approved SHA-256. Never read a job snapshot from a step.\n\n")
 		b.WriteString("# Knowledge for the Shape phase\n\n" + string(knowledge) + "\n\n")
 	}
 	return nil
