@@ -1492,6 +1492,9 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 		event["time_cap_seconds"], event["planned_runs"] = plan.seconds, plan.runs
 	}
 	sh.ev.Record(event)
+	if result == "clean" && started > 0 {
+		sh.progress(fmt.Sprintf("kogen: controls.json passed (runs: %d, wrong implementations tested: %d)", started, len(controls)))
+	}
 	return confirmed, nil
 }
 

@@ -243,6 +243,27 @@ func judgeUnpassable(ready *verify.Ready, ctl *controlRun) (steps []unpassableSt
 // ---- the Cucumber Messages report of the control run ----
 
 type reportMessage struct {
+	Hook *struct {
+		ID              string `json:"id"`
+		Type            string `json:"type"`
+		SourceReference struct {
+			URI      string     `json:"uri"`
+			Location reportLine `json:"location"`
+		} `json:"sourceReference"`
+	} `json:"hook"`
+	TestRunHookStarted *struct {
+		ID     string `json:"id"`
+		HookID string `json:"hookId"`
+	} `json:"testRunHookStarted"`
+	TestRunHookFinished *struct {
+		StartedID string `json:"testRunHookStartedId"`
+		Result    struct {
+			Status    string `json:"status"`
+			Exception struct {
+				Type string `json:"type"`
+			} `json:"exception"`
+		} `json:"result"`
+	} `json:"testRunHookFinished"`
 	GherkinDocument *struct {
 		Feature *struct {
 			Children []reportChild `json:"children"`
@@ -392,6 +413,38 @@ func standInUses(log []byte) (through map[string]map[string]bool, used map[strin
 	return through, used
 }
 
+// A failed BeforeAll can leave a complete set of pickles but no executed
+// scenarios. Match the hook by id, not by output text or by the first scenario.
+// Keep user hook messages and stack traces out of the operator summary.
+func beforeAllFailure(msgs []reportMessage) string {
+	hooks := map[string]string{}
+	started := map[string]string{}
+	for _, m := range msgs {
+		if h := m.Hook; h != nil && h.ID != "" && h.Type == "BEFORE_TEST_RUN" {
+			ref := h.SourceReference
+			where := "BeforeAll failed"
+			if ref.URI != "" && ref.Location.Line > 0 {
+				where += fmt.Sprintf(" at %s:%d", ref.URI, ref.Location.Line)
+			}
+			hooks[h.ID] = where
+		}
+		if h := m.TestRunHookStarted; h != nil && h.ID != "" {
+			started[h.ID] = h.HookID
+		}
+	}
+	for _, m := range msgs {
+		if h := m.TestRunHookFinished; h != nil && h.Result.Status == "FAILED" {
+			if where := hooks[started[h.StartedID]]; where != "" {
+				if kind := h.Result.Exception.Type; kind != "" {
+					where += " (" + kind + ")"
+				}
+				return "stand-in step check: " + excerpt(where) + "; no scenarios started"
+			}
+		}
+	}
+	return ""
+}
+
 // readControl reads the Cucumber Messages report and the use log of the control run, rooted at
 // root; a non-empty reason means the report cannot be read.
 func readControl(report, log []byte, root string) (*controlRun, string) {
@@ -446,6 +499,11 @@ func readControl(report, log []byte, root string) (*controlRun, string) {
 				results[f.TestCaseStartedID] = map[string]*reportMessage{}
 			}
 			results[f.TestCaseStartedID][f.TestStepID] = m
+		}
+	}
+	if len(startedOrder) == 0 {
+		if reason := beforeAllFailure(msgs); reason != "" {
+			return nil, reason
 		}
 	}
 	through, anyUse := standInUses(log)
