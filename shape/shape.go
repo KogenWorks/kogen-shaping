@@ -43,6 +43,7 @@ type ShapeInput struct {
 	Slug            string // valid by the caller (3 to 48 lowercase letters, digits and dashes)
 	Revise          string // optional full SHA-256 of the existing ready package
 	Request         string // the request or the answers: never empty
+	DispatchRequest string // optional original task bound to managed knowledge, unchanged across answers
 	RequestRevision string // optional opaque revision of Request (ignored for answers)
 	RequestPath     string // the absolute path it was read from; empty for standard input
 	// Tools are Kogen's own Node, Quint and Cucumber. When zero they come from InstallRoot.
@@ -134,6 +135,22 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		}
 		if _, err := readLedger(stateDir); err != nil {
 			return 0, questionCustody("invalid", "the saved decision ledger cannot be read: "+err.Error())
+		}
+	}
+	// A retry can supply either the original request or answers. Only the
+	// validated checkpoint distinguishes them. Revision has its own hash gate.
+	if in.DispatchRequest != "" {
+		expected, actual := in.DispatchRequest, in.Request
+		if st != nil {
+			protected, err := project.Protected(root, cfg)
+			if err != nil {
+				return 0, err
+			}
+			expected, _ = repairProtectedDemands(expected, protected)
+			actual = st.Request
+		}
+		if expected != actual {
+			return 0, sys.Fail("knowledge", "request_changed", "this knowledge job belongs to another request. Restore the original request or dispatch a new job", 3)
 		}
 	}
 	// The evidence attachment is verified after the checkout is located and before provider
