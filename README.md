@@ -88,6 +88,18 @@ ids and revisions) to `.kogen/local/shaping/<slug>/events.ndjson`. A refused or 
 before any model call with `rules/refused: <reason>` or `rules/unavailable: <reason>` and a `studio_rules_refused`
 event. Without the file nothing changes. Rules never override approval, checks or protected paths.
 
+## Reading Shape usage
+
+In `events.ndjson`, `usage_totals.known` sums the reported counters for native
+calls and external rounds, including helper sessions and failed rounds.
+Check `unknown_calls` before comparing totals. Missing counters can leave a
+partial sum. The counters overlap and do not establish a charge.
+
+`session_end` counts native `provider_calls` and external `executor_rounds`
+separately. One round may involve several model requests. For a breakdown,
+read `provider_call` and `executor_round` events once. The main session's
+`executor_summary` overlaps those events and excludes helpers.
+
 ## Testing
 
 Run `make check` before finishing a change.

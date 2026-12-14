@@ -242,21 +242,27 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 		}
 		err = x.afterRound(before, res)
 	})
-	if err != nil {
-		return res, err
-	}
-	if rerr != nil {
-		return res, rerr
-	}
+	// Retain measured work even when the protocol or checkout check
+	// rejects this round. Neither a failed claim nor its output is accepted.
 	h := res.Handle
+	if h.Executor == "" {
+		h = x.sess.Handle()
+	}
+	ending := string(res.Ending)
+	if err != nil || rerr != nil {
+		ending = "failed"
+	}
 	x.record(map[string]any{
 		"event": "executor_round", "role": executor.RoleShape, "round": x.rounds, "executor": h.Executor,
-		"session_id": h.SessionID, "version": h.Version, "ending": string(res.Ending), "usage": res.Usage,
+		"session_id": h.SessionID, "version": h.Version, "ending": ending, "usage": res.Usage,
 		"session": filepath.Base(x.dir), "started_ms": started, "wall_ms": ended - started, "model_ms": nullable(model),
 	})
 	x.usage = sumUsage(x.usage, res.Usage, !x.usageSeen)
 	x.usageSeen = true
-	return res, nil
+	if err != nil {
+		return res, err
+	}
+	return res, rerr
 }
 
 // afterRound compares the Git execution state, then the checkout, raw index and HEAD, with what
@@ -355,7 +361,7 @@ func sumUsage(u, r executor.Usage, first bool) executor.Usage {
 		s := *a + *b
 		return &s
 	}
-	out := executor.Usage{Input: add(u.Input, r.Input), Cached: add(u.Cached, r.Cached), Output: add(u.Output, r.Output),
+	out := executor.Usage{Input: add(u.Input, r.Input), Cached: add(u.Cached, r.Cached), CacheWrite: add(u.CacheWrite, r.CacheWrite), Output: add(u.Output, r.Output),
 		Reasoning: add(u.Reasoning, r.Reasoning), State: r.State, Source: r.Source, Model: r.Model}
 	if first {
 		out = r

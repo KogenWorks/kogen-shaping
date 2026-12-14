@@ -176,7 +176,8 @@ func (s *shapeSession) Round(_ context.Context, in executor.Input) (executor.Rou
 	}
 	res, err := fn(s.n, s.task.Root)
 	if err != nil {
-		return executor.RoundResult{}, err
+		res.Handle = s.Handle()
+		return res, err
 	}
 	if res.Ending == "" {
 		res.Ending = executor.EndFinish

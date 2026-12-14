@@ -432,3 +432,49 @@ func TestShapeTimeSplitsChecksByGate(t *testing.T) {
 		t.Fatalf("progress lacks %q:\n%s", want, f.Stderr.String())
 	}
 }
+
+func TestExecutorUsageIncludesHelpersOnce(t *testing.T) {
+	parallel(t)
+	ev, _, dir := newTestEvidence(t)
+	ev.Record(map[string]any{"event": "provider_call", "usage": map[string]any{"input": 7, "output": 1}})
+	for _, row := range []struct {
+		event, session string
+		tokens         int
+	}{
+		{"executor_round", "main", 183489}, {"executor_round", "helper", 510384}, {"executor_summary", "main", 183489},
+	} {
+		ev.Record(map[string]any{"event": row.event, "session": row.session, "usage": map[string]any{"state": "complete", "input": row.tokens, "cached": 0, "output": 2, "reasoning": 0, "cache_write": nil}})
+	}
+	ev.Record(map[string]any{"event": "executor_round", "usage": map[string]any{"state": "unknown", "input": nil}})
+	if err := ev.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	events := readEvents(t, dir)
+	totals := shpNamed(events, "usage_totals")[0]
+	known := totals["known"].(map[string]any)
+	shpEq(t, "input", known["input"], any(float64(693880)))
+	shpEq(t, "output", known["output"], any(float64(5)))
+	shpEq(t, "unknown", totals["unknown_calls"], any(float64(1)))
+	end := shpNamed(events, "session_end")[0]
+	shpEq(t, "native calls", end["provider_calls"], any(float64(1)))
+	shpEq(t, "external rounds", end["executor_rounds"], any(float64(3)))
+}
+func TestExecutorFailureRetainsReportedUsage(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.useExternalShape()
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){func(int, string) (executor.RoundResult, error) {
+		n := 31421
+		return executor.RoundResult{Usage: executor.Usage{Input: &n, State: executor.UsagePartial, Source: executor.UsageHarness}}, executor.Fail(executor.ReasonProtocol, "no structured_output")
+	}}}
+	_, err := f.shapeWith(x, "Add calc.is_even(n).")
+	if err == nil {
+		t.Fatal("failure accepted")
+	}
+	events := f.events()
+	shpEq(t, "failed round", len(shpNamed(events, "executor_round")), 1)
+	totals := shpNamed(events, "usage_totals")[0]
+	shpEq(t, "input", totals["known"].(map[string]any)["input"], any(float64(31421)))
+	shpEq(t, "unknown", totals["unknown_calls"], any(float64(1)))
+	shapeAbsent(t, f)
+}

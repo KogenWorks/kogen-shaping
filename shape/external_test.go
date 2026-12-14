@@ -40,3 +40,16 @@ func TestOwnModelMSIsPerRound(t *testing.T) {
 		t.Fatal("an unknown model time became known")
 	}
 }
+
+func TestSumUsageCacheWritesRequireBothReports(t *testing.T) {
+	parallel(t)
+	a, b := 3, 4
+	u := executor.Usage{CacheWrite: &a}
+	both := sumUsage(u, executor.Usage{CacheWrite: &b}, false)
+	if both.CacheWrite == nil || *both.CacheWrite != 7 {
+		t.Fatal("missing cache writes")
+	}
+	if sumUsage(u, executor.Usage{}, false).CacheWrite != nil {
+		t.Fatal("unreported writes treated as zero")
+	}
+}

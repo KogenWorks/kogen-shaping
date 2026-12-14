@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
 	"github.com/KogenAI/kogen-verification/verify"
@@ -582,11 +583,17 @@ func (e *Evidence) Finish() error {
 	if err != nil {
 		return err
 	}
+	// Only leaf events carry incremental usage. Session summaries and
+	// adapter lifecycle events overlap them. A round can contain many API calls.
 	var calls []map[string]any
+	externalRounds := 0
 	probes := 0
 	for _, ev := range events {
 		switch ev["event"] {
-		case "provider_call":
+		case "provider_call", "executor_round":
+			if ev["event"] == "executor_round" {
+				externalRounds++
+			}
 			calls = append(calls, ev)
 		case "probe_result":
 			probes++
@@ -609,6 +616,14 @@ func (e *Evidence) Finish() error {
 	unknownCalls := 0
 	for _, c := range calls {
 		usage, _ := c["usage"].(map[string]any)
+		if c["event"] == "executor_round" {
+			// Optional fields such as cache_write may be absent even for a
+			// complete harness report. Respect the executor's completeness flag.
+			if usage["state"] != executor.UsageComplete {
+				unknownCalls++
+			}
+			continue
+		}
 		for _, v := range usage {
 			if v == nil {
 				unknownCalls++
@@ -679,7 +694,7 @@ func (e *Evidence) Finish() error {
 		e.mu.Unlock()
 	}
 	e.Record(map[string]any{
-		"event": "session_end", "elapsed_ms": elapsed, "provider_calls": len(calls), "probe_count": probes,
+		"event": "session_end", "elapsed_ms": elapsed, "provider_calls": len(calls) - externalRounds, "executor_rounds": externalRounds, "probe_count": probes,
 		"setup_executions": e.Counted("setup"), "acceptance_executions": e.Counted("acceptance"),
 		"model_executions": e.Counted("quint"),
 	})
