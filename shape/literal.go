@@ -12,10 +12,8 @@ import (
 	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
-	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
-	"github.com/KogenAI/kogen-loop/tools"
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
@@ -397,7 +395,9 @@ func (sh *shaping) literalCheck(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	input := literalInput(sh.slug, sh.request, sh.rounds, files)
-	var args map[string]any
+	var items []literalItem
+	goal := answerGoal{tool: SubmitLiteralCheckTool, invalid: literalInvalid, parse: func(args map[string]any) error { var err error; items, err = parseLiteralCheck(args); return err }}
+
 	sh.literalChecks++
 	if sh.ext != nil {
 		x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
@@ -408,17 +408,12 @@ func (sh *shaping) literalCheck(ctx context.Context) ([]string, error) {
 		defer x.close()
 		sh.progress("kogen: checking the required literals")
 		started := time.Now()
-		res, err := x.round(ctx, "")
+		err = goal.external(ctx, x)
+
 		sh.bareProgress(fmt.Sprintf("kogen: literal check finished (%d s)", int64(time.Since(started)/time.Second)))
 		sh.literalRounds += x.rounds
 		if err != nil {
 			return nil, err
-		}
-		if res.Ending != executor.EndFinish {
-			return nil, literalInvalid("the session ended without a result")
-		}
-		if args, err = submissionArgs(res.Structured); err != nil {
-			return nil, literalInvalid("not a JSON object")
 		}
 	} else {
 		sh.progress("kogen: checking the required literals")
@@ -432,27 +427,24 @@ func (sh *shaping) literalCheck(ctx context.Context) ([]string, error) {
 			Input: []any{map[string]any{"role": "user", "content": input}}, Tools: []any{literalToolDef()},
 			Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
 		}, cacheID)
-		call := sh.ev.BeginCall("shape", "", revision.Map(), "literal check", sh.role).Sized(sh.client, req)
-		t0 := time.Now()
-		resp, err := sh.client.Respond(ctx, sh.s, req, call)
-		call.End(resp, err)
-		if err != nil {
-			if e, ok := sys.AsError(err); ok && e.Class == "provider" {
-				return nil, sh.providerFailed(e)
+		err = goal.native(ctx, req, func(req provider.Request) (*provider.Response, error) {
+			call := sh.ev.BeginCall("shape", "", revision.Map(), "literal check", sh.role).Sized(sh.client, req)
+			t0 := time.Now()
+			resp, err := sh.client.Respond(ctx, sh.s, req, call)
+			call.End(resp, err)
+			if err != nil {
+				if e, ok := sys.AsError(err); ok && e.Class == "provider" {
+					return nil, sh.providerFailed(e)
+				}
+				return nil, err
 			}
+			sh.progress(fmt.Sprintf("kogen: literal check response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
+			sh.literalUsage = sh.literalUsage.Add(resp.Usage)
+			return resp, nil
+		})
+		if err != nil {
 			return nil, err
 		}
-		sh.progress(fmt.Sprintf("kogen: literal check response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
-		sh.literalUsage = sh.literalUsage.Add(resp.Usage)
-		calls := tools.Calls(resp.Items)
-		if len(calls) != 1 || calls[0].Name != SubmitLiteralCheckTool {
-			return nil, literalInvalid("expected one " + SubmitLiteralCheckTool + " call")
-		}
-		args = calls[0].Args()
-	}
-	items, err := parseLiteralCheck(args)
-	if err != nil {
-		return nil, err
 	}
 	items = withRequestLiterals(sh.request, items)
 	home := sh.s.Getenv("HOME")

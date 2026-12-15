@@ -286,7 +286,7 @@ func (w *window) prepare(p windowPrep, input []any) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if before.Fits {
+	if before.Fits && before.RenderedBytes <= tools.InputBudgetBytes {
 		return input, nil
 	}
 	archive, snapshot, err := w.archive(p.root, input)
@@ -310,7 +310,7 @@ func (w *window) prepare(p windowPrep, input []any) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !after.Fits || after.RenderedBytes >= before.RenderedBytes {
+	if !after.Fits || after.RenderedBytes > tools.InputBudgetBytes || after.RenderedBytes >= before.RenderedBytes {
 		p.ev.Record(map[string]any{
 			"event": "working_context_stop", "owner": w.owner, "measured_bytes": before.RenderedBytes,
 			"mandatory_bytes": base.RenderedBytes, "input_budget_bytes": tools.InputBudgetBytes,

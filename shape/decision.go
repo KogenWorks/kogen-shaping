@@ -10,10 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
-	"github.com/KogenAI/kogen-loop/tools"
 )
 
 // SubmitDecisionCheckTool is the one tool of the decision check call.
@@ -596,26 +594,14 @@ func (sh *shaping) decisionCheckWithEvidence(ctx context.Context, intent, eviden
 	// The model's answer for a byte-identical input is reused within this run: no new model or
 	// executor call. Everything computed from the answer still runs per submission.
 	key := ContentHash([]byte(input))
-	args, reused := sh.decisionAnswers.get(key)
+	items, reused := sh.decisionAnswers.get(key)
 	if !reused {
 		var err error
-		if args, err = sh.askDecisionCheck(ctx, input); err != nil {
+		items, err = sh.askDecisionCheck(ctx, input)
+		if err != nil {
 			return nil, err
 		}
-	}
-	if problems := requestContradictions(args, sh.request); len(problems) > 0 {
-		var files []string
-		for p := range sh.originals {
-			files = append(files, p)
-		}
-		return nil, requestContradictionDiagnostic(sh.root, sh.slug, problems, files)
-	}
-	items, err := parseDecisionCheck(args)
-	if err != nil {
-		return nil, err
-	}
-	if !reused {
-		sh.decisionAnswers.put(key, args)
+		sh.decisionAnswers.put(key, items)
 	}
 	locked := map[string]bool{}
 	if sh.ledger != nil {
@@ -757,10 +743,18 @@ func (c *ownerChoice) question() map[string]any {
 	return map[string]any{"question": text, "kind": "product", "options": options}
 }
 
-// askDecisionCheck gives the decision check's input to the model, or to the external executor, and
-// returns the arguments of its answer.
-func (sh *shaping) askDecisionCheck(ctx context.Context, input string) (map[string]any, error) {
-	var args map[string]any
+func (sh *shaping) askDecisionCheck(ctx context.Context, input string) ([]decisionItem, error) {
+	var items []decisionItem
+	var problems []string
+	goal := answerGoal{tool: SubmitDecisionCheckTool, invalid: decisionInvalid, parse: func(args map[string]any) error {
+		problems = requestContradictions(args, sh.request)
+		if len(problems) > 0 {
+			return nil
+		}
+		var err error
+		items, err = parseDecisionCheck(args)
+		return err
+	}}
 	sh.decisionChecks++
 	if sh.ext != nil {
 		x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
@@ -771,17 +765,12 @@ func (sh *shaping) askDecisionCheck(ctx context.Context, input string) (map[stri
 		defer x.close()
 		sh.progress("kogen: checking the stated decisions")
 		started := time.Now()
-		res, err := x.round(ctx, "")
+		err = goal.external(ctx, x)
+
 		sh.bareProgress(fmt.Sprintf("kogen: decision check finished (%d s)", int64(time.Since(started)/time.Second)))
 		sh.decisionRounds += x.rounds
 		if err != nil {
 			return nil, err
-		}
-		if res.Ending != executor.EndFinish {
-			return nil, decisionInvalid("the session ended without a result")
-		}
-		if args, err = submissionArgs(res.Structured); err != nil {
-			return nil, decisionInvalid("not a JSON object")
 		}
 	} else {
 		sh.progress("kogen: checking the stated decisions")
@@ -795,47 +784,55 @@ func (sh *shaping) askDecisionCheck(ctx context.Context, input string) (map[stri
 			Input: []any{map[string]any{"role": "user", "content": input}}, Tools: []any{decisionToolDef()},
 			Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
 		}, cacheID)
-		call := sh.ev.BeginCall("shape", "", revision.Map(), "decision check", sh.role).Sized(sh.client, req)
-		t0 := time.Now()
-		resp, err := sh.client.Respond(ctx, sh.s, req, call)
-		call.End(resp, err)
-		if err != nil {
-			if e, ok := sys.AsError(err); ok && e.Class == "provider" {
-				return nil, sh.providerFailed(e)
+		err = goal.native(ctx, req, func(req provider.Request) (*provider.Response, error) {
+			call := sh.ev.BeginCall("shape", "", revision.Map(), "decision check", sh.role).Sized(sh.client, req)
+			t0 := time.Now()
+			resp, err := sh.client.Respond(ctx, sh.s, req, call)
+			call.End(resp, err)
+			if err != nil {
+				if e, ok := sys.AsError(err); ok && e.Class == "provider" {
+					return nil, sh.providerFailed(e)
+				}
+				return nil, err
 			}
+			sh.progress(fmt.Sprintf("kogen: decision check response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
+			sh.decisionUsage = sh.decisionUsage.Add(resp.Usage)
+			return resp, nil
+		})
+		if err != nil {
 			return nil, err
 		}
-		sh.progress(fmt.Sprintf("kogen: decision check response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
-		sh.decisionUsage = sh.decisionUsage.Add(resp.Usage)
-		calls := tools.Calls(resp.Items)
-		if len(calls) != 1 || calls[0].Name != SubmitDecisionCheckTool {
-			return nil, decisionInvalid("expected one " + SubmitDecisionCheckTool + " call")
-		}
-		args = calls[0].Args()
 	}
-	return args, nil
+	if len(problems) > 0 {
+		var files []string
+		for p := range sh.originals {
+			files = append(files, p)
+		}
+		return nil, requestContradictionDiagnostic(sh.root, sh.slug, problems, files)
+	}
+	return items, nil
 }
 
 // decisionAnswerCache remembers the model's answer to each decision-check input of one Shape run.
 type decisionAnswerCache struct {
 	mu      sync.Mutex
-	answers map[string]map[string]any
+	answers map[string][]decisionItem
 }
 
-func (c *decisionAnswerCache) get(key string) (map[string]any, bool) {
+func (c *decisionAnswerCache) get(key string) ([]decisionItem, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	args, ok := c.answers[key]
-	return args, ok
+	items, ok := c.answers[key]
+	return slices.Clone(items), ok
 }
 
-func (c *decisionAnswerCache) put(key string, args map[string]any) {
+func (c *decisionAnswerCache) put(key string, items []decisionItem) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.answers == nil {
-		c.answers = map[string]map[string]any{}
+		c.answers = map[string][]decisionItem{}
 	}
-	c.answers[key] = args
+	c.answers[key] = slices.Clone(items)
 }
 
 // markedStatement reports whether every occurrence of the statement in intent.md (compared

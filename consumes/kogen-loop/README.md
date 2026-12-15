@@ -8,9 +8,13 @@ breaks something here, kogen-shaping breaks with it.
 ## What it pins
 
 Only what kogen-shaping's own code (`shape/*.go`, `cmd/kogen-shape/main.go`) uses of
-`github.com/KogenAI/kogen-loop/provider`, `github.com/KogenAI/kogen-loop/sys` and
+`github.com/KogenAI/kogen-loop/loop`, `github.com/KogenAI/kogen-loop/provider`,
+`github.com/KogenAI/kogen-loop/sys` and
 `github.com/KogenAI/kogen-loop/tools`, and nothing else:
 
+- [Shape’s goal tests](../../shape/goal_test.go) exercise `loop.GoalLoop.Run` through the
+  provider requester and hooks. A rejected answer receives the failure detail. An unchanged
+  answer stops without another validation. A correction must pass the same check.
 - Compile-time pins with their types written out (`var _ func(...) ... = pkg.Name`, and one
   pointer-returning function per struct, so a field's type is pinned too) fix the signature of
   every function and method, the type of every field and the interface `provider.Observer`.
@@ -29,8 +33,8 @@ Only what kogen-shaping's own code (`shape/*.go`, `cmd/kogen-shape/main.go`) use
   plain text is printed; `Cut` keeps whole lines in its head when the text has them and its marker
   then also counts the lines omitted; `Repo` reads NUL-separated `git ls-files -z` and
   `git grep -z -n` output and filters the matches with the pattern itself),
-  `tools.Measure` against the inclusive `tools.InputBudgetBytes` (equal to
-  `provider.InputBudgetBytes`), `tools.OutputReserveTokens`, `tools.Tools.Run` with `Root`,
+  `tools.Measure` against the inclusive `provider.RequestInputBytes` for the role,
+  Shape’s own `tools.InputBudgetBytes` ceiling (equal to `provider.InputBudgetBytes`), `tools.OutputReserveTokens`, `tools.Tools.Run` with `Root`,
   `Enabled`, `Repo`, `Session`, `Probe` and `Documentation`, and `tools.ReadEvent` and
   `tools.Deliver` for a PNG written in a temporary directory.
 - Uses that cannot run offline are pinned by signature and by the offline outcome kogen-shaping

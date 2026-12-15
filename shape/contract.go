@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -777,36 +778,17 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	if err != nil {
 		return contractConfirmed{}, err
 	}
-	var findings []contractFinding
-	var envFindings []contractEnvFinding
-	var props []propertyReport
-	var audit auditReport
 	sh.reviewProps = nil
-	if why == "" {
-		var rest map[string]any
-		if raw, exists := args["required_controls"]; exists {
-			var dropped []string
-			sh.requiredControls, dropped = parseRequiredControls(raw, source.request, project.IntentMDPath(sh.slug), string(intentBytes))
-			if len(dropped) > 0 {
-				sh.ev.Record(map[string]any{"event": "required_controls_dropped", "package": hash, "reasons": dropped})
-			}
-			copyArgs := make(map[string]any, len(args))
-			for k, v := range args {
-				if k != "required_controls" {
-					copyArgs[k] = v
-				}
-			}
-			args = copyArgs
-		}
-		if rest, audit, why = auditPayload(args); why == "" {
-			findings, envFindings, props, why = parseContractReviewProperties(rest)
-		}
-		if why != "" {
-			why = "invalid " + SubmitContractReviewTool + " payload: " + why
-		}
-	}
 	if why != "" {
 		return incomplete(why, 0, 0, nil, nil)
+	}
+	findings, envFindings, props, audit := args.findings, args.environment, args.properties, args.audit
+	if raw, exists := args.raw["required_controls"]; exists {
+		var dropped []string
+		sh.requiredControls, dropped = parseRequiredControls(raw, source.request, project.IntentMDPath(sh.slug), string(intentBytes))
+		if len(dropped) > 0 {
+			sh.ev.Record(map[string]any{"event": "required_controls_dropped", "package": hash, "reasons": dropped})
+		}
 	}
 	sh.reviewProps = props
 	audited = sh.auditConfirmed(ev, scenarios, audit, questions)
@@ -946,17 +928,12 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	if err != nil {
 		return contractConfirmed{}, err
 	}
-	var verdicts []contractVerdict
-	if why == "" {
-		if verdicts, why = parseContractConfirmation(args); why != "" {
-			why = "invalid " + SubmitContractConfirmationTool + " payload: " + why
-		}
-	}
 	if why != "" {
 		out, err := incomplete(why, total, sent, items, envItems)
 		recordProperties()
 		return out, err
 	}
+	verdicts := args.verdicts
 	lines := applyVerdicts(items, envItems, verdicts)
 	lines.addAudit(audited)
 	lines.properties = append(applyPropertyVerdicts(props, problems, sent+1, verdicts), slices.Concat(repair.refusals, baselineRefusals)...)
@@ -970,17 +947,52 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	return lines, nil
 }
 
-// contractCall makes the review ("review") or the confirmation ("confirmation"): one fresh
-// read-only conversation or session. It returns the arguments of the submit call, or why the
-// call ended incomplete.
-func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[string]any, string, error) {
+type contractAnswer struct {
+	raw         map[string]any
+	findings    []contractFinding
+	environment []contractEnvFinding
+	properties  []propertyReport
+	audit       auditReport
+	verdicts    []contractVerdict
+}
+
+func (a *contractAnswer) parse(kind string, args map[string]any) error {
+	a.raw = args
+	var why string
+	if kind == "confirmation" {
+		a.verdicts, why = parseContractConfirmation(args)
+		if why != "" {
+			return errors.New("invalid " + SubmitContractConfirmationTool + " payload: " + why)
+		}
+	} else {
+		var rest map[string]any
+		rest, a.audit, why = auditPayload(args)
+		if why == "" {
+			delete(rest, "required_controls")
+			a.findings, a.environment, a.properties, why = parseContractReviewProperties(rest)
+		}
+		if why != "" {
+			return errors.New("invalid " + SubmitContractReviewTool + " payload: " + why)
+		}
+	}
+	return nil
+}
+
+func (sh *shaping) contractCall(ctx context.Context, kind, input string) (*contractAnswer, string, error) {
 	instructions, submit, schema, def, doing := contractReviewInstructions, SubmitContractReviewTool, contractReviewSchema(), contractReviewToolDef(), "kogen: checking the contract"
 	if kind == "confirmation" {
 		instructions, submit, schema, def, doing = contractConfirmationInstructions, SubmitContractConfirmationTool, contractConfirmationSchema(), contractConfirmationToolDef(), "kogen: confirming contract findings"
 	}
 	instructions = sh.withRules(instructions)
+	var answer contractAnswer
+	goal := answerGoal{tool: submit, invalid: errors.New, parse: func(args map[string]any) error { return answer.parse(kind, args) }}
+
 	if sh.ext != nil {
-		return sh.contractExternal(ctx, kind, instructions+"\n\n"+input, schema)
+		why, err := sh.contractExternal(ctx, kind, instructions+"\n\n"+input, schema, &goal)
+		if err != nil || why != "" {
+			return nil, why, err
+		}
+		return &answer, "", nil
 	}
 	sh.progress(doing)
 	revision, err := CurrentRevision(sh.repo)
@@ -992,7 +1004,15 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 	tl := sh.agentTools(ctx, contractReadOnly())
 	conversation := []any{map[string]any{"role": "user", "content": input}}
 	used := 0
-	for requests := 0; requests < contractRequestBound; requests++ {
+	requests := 0
+	var why string
+	request := func(ctx context.Context, _ []any) (*provider.Response, []any, error) {
+		if requests == contractRequestBound {
+			if why == "" {
+				why = fmt.Sprintf("the %d request bound was reached", contractRequestBound)
+			}
+			return nil, nil, stopped
+		}
 		offer := defs
 		if requests == contractRequestBound-1 {
 			// The final permitted request offers only the submit tool: a read here would have
@@ -1005,9 +1025,10 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 			Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
 		}, cacheID)
 		if m, err := tools.Measure(sh.client.Body(req), req.Role); err != nil {
-			return nil, "", err
-		} else if !m.Fits {
-			return nil, fmt.Sprintf("a request of %d bytes is above the %d-byte ceiling", m.RenderedBytes, provider.InputBudgetBytes), nil
+			return nil, nil, err
+		} else if !m.Fits || m.RenderedBytes > provider.InputBudgetBytes {
+			why = fmt.Sprintf("a request of %d bytes is above the %d-byte ceiling", m.RenderedBytes, provider.InputBudgetBytes)
+			return nil, nil, stopped
 		}
 		call := sh.ev.BeginCall("shape", "", revision.Map(), "contract "+kind, sh.role).Sized(sh.client, req)
 		t0 := time.Now()
@@ -1015,48 +1036,74 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (map[st
 		call.End(resp, err)
 		if err != nil {
 			if e, ok := sys.AsError(err); ok && e.Class == "provider" {
-				return nil, "", sh.providerFailed(e)
+				return nil, nil, sh.providerFailed(e)
 			}
-			return nil, "", err
+			return nil, nil, err
 		}
 		sh.progress(fmt.Sprintf("kogen: contract %s response %s wall_ms=%d", kind, resp.Usage.Line(), time.Since(t0).Milliseconds()))
 		sh.contractUsage = sh.contractUsage.Add(resp.Usage)
+		requests++
+		return resp, conversation, nil
+	}
+	err = runGoal(ctx, conversation, request, func(ctx context.Context, resp *provider.Response) (string, error) {
 		calls := tools.Calls(resp.Items)
+		why = ""
 		if len(calls) == 0 {
-			return nil, "the answer called no tool", nil
-		}
-		if slices.ContainsFunc(calls, func(c tools.Call) bool { return c.Name == submit }) {
+			why = "the answer called no tool"
+		} else if slices.ContainsFunc(calls, func(c tools.Call) bool { return c.Name == submit }) {
 			if len(calls) != 1 {
-				return nil, "the answer called other tools besides " + submit, nil
+				why = "the answer called other tools besides " + submit
+			} else {
+				why, err = goal.check(calls[0].Args())
+				if err != nil {
+					why = err.Error()
+					return "", stopped
+				}
+				if why == "" {
+					return "", nil
+				}
 			}
-			return calls[0].Args(), "", nil
 		}
-		if requests == contractRequestBound-1 {
-			// A read on the final request is not executed; the review ends incomplete below.
-			break
+		if why != "" {
+			conversation = append(conversation, tools.Replay(resp.Items)...)
+			for _, c := range calls {
+				conversation = append(conversation, toolOutput(c, why))
+			}
+			conversation = append(conversation, map[string]any{"role": "user", "content": why})
+			return why, nil
+		}
+		if requests == contractRequestBound {
+			why = fmt.Sprintf("the %d request bound was reached", contractRequestBound)
+			return "", stopped
 		}
 		conversation = append(conversation, tools.Replay(resp.Items)...)
 		for _, c := range calls {
 			if used >= contractToolBound {
-				return nil, fmt.Sprintf("the %d read-only tool call bound was reached", contractToolBound), nil
+				why = fmt.Sprintf("the %d read-only tool call bound was reached", contractToolBound)
+				return "", stopped
 			}
 			if err := interrupted(ctx, sh.s); err != nil {
-				return nil, "", err
+				return "", err
 			}
 			out, err := sh.runChecked(tl, c.Name, c.Args())
 			if err != nil {
-				return nil, "", err
+				return "", err
 			}
 			used++
 			conversation = append(conversation, toolOutput(c, out))
 		}
+		return "Call " + submit + " with the result.", nil
+	})
+	if err == stopped {
+		return nil, why, nil
 	}
-	return nil, fmt.Sprintf("the %d request bound was reached", contractRequestBound), nil
+	if err != nil {
+		return nil, "", err
+	}
+	return &answer, "", nil
 }
 
-// contractExternal is one fresh read-only external session that answers the call with its
-// structured result.
-func (sh *shaping) contractExternal(ctx context.Context, kind, task string, schema map[string]any) (map[string]any, string, error) {
+func (sh *shaping) contractExternal(ctx context.Context, kind, task string, schema map[string]any, goal *answerGoal) (string, error) {
 	folder := "executor-contract-review"
 	if kind == "confirmation" {
 		folder = "executor-contract-confirm"
@@ -1065,25 +1112,18 @@ func (sh *shaping) contractExternal(ctx context.Context, kind, task string, sche
 	x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
 		fmt.Sprintf("%s/%s-%d", sh.ev.Dir, folder, sh.contractSessions[kind]), sh.slug, sh.role, task, "", mustJSON(schema), sh.ev, sh.evidence, nil)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
 	defer x.close()
-	res, err := x.round(ctx, "")
+	err = goal.external(ctx, x)
 	sh.contractRounds += x.rounds
 	if e, ok := sys.AsError(err); ok && e.Class == "executor" && e.Reason == executor.ReasonProtocol {
-		return nil, "the session ended without a result", nil
+		return "the session ended without a result", nil
 	}
-	if err != nil {
-		return nil, "", err
+	if err != nil && err == goal.failure {
+		return goal.failure.Error(), nil
 	}
-	if res.Ending != executor.EndFinish {
-		return nil, "the session ended without a result", nil
-	}
-	args, err := submissionArgs(res.Structured)
-	if err != nil {
-		return nil, "the result is not a JSON object", nil
-	}
-	return args, "", nil
+	return "", err
 }
 
 // ---- the record approval reads ----

@@ -11,10 +11,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
-	"github.com/KogenAI/kogen-loop/tools"
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
@@ -204,21 +202,43 @@ func (sh *shaping) exampleCheck(ctx context.Context) ([]string, error) {
 		return nil, nil
 	}
 	input := literalInput(sh.slug, sh.request, sh.rounds, files)
-	var args map[string]any
+	var list []any
+	var problems []string
+	goal := answerGoal{tool: exampleTool, invalid: func(why string) error { return sys.Fail("shape", "example_check_invalid", why, 1) }, parse: func(args map[string]any) error {
+		var ok bool
+		list, ok = args["items"].([]any)
+		if !ok {
+			return sys.Fail("shape", "example_check_invalid", "invalid example check items", 1)
+		}
+		problems = nil
+		for _, raw := range list {
+			m, ok := raw.(map[string]any)
+			if !ok {
+				return sys.Fail("shape", "example_check_invalid", "invalid example check item", 1)
+			}
+			for _, k := range []string{"scenario", "expected", "derived", "verdict", "why"} {
+				if _, ok := m[k].(string); !ok {
+					return sys.Fail("shape", "example_check_invalid", "invalid example check item", 1)
+				}
+			}
+			if !slices.Contains([]string{"follows", "contradicts", "unsupported"}, m["verdict"].(string)) {
+				return sys.Fail("shape", "example_check_invalid", "invalid example verdict", 1)
+			}
+			m["verdict"] = exampleVerdict(m["expected"].(string), m["derived"].(string), m["verdict"].(string))
+			if m["verdict"] == "contradicts" {
+				problems = append(problems, exampleContradictionLine(m["scenario"].(string), m["expected"].(string), m["derived"].(string), m["why"].(string)))
+			}
+		}
+		return nil
+	}}
+
 	if sh.ext != nil {
 		x, e := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"), fmt.Sprintf("%s/executor-example-%d", sh.ev.Dir, sh.submissions), sh.slug, sh.role, exampleInstructions+"\n\n"+input, "", mustJSON(exampleSchema()), sh.ev, sh.evidence, nil)
 		if e != nil {
 			return nil, e
 		}
 		defer x.close()
-		res, e := x.round(ctx, "")
-		if e != nil {
-			return nil, e
-		}
-		if res.Ending != executor.EndFinish {
-			return nil, sys.Fail("shape", "example_check_invalid", "example check ended without a result", 1)
-		}
-		args, e = submissionArgs(res.Structured)
+		e = goal.external(ctx, x)
 		if e != nil {
 			return nil, e
 		}
@@ -228,42 +248,20 @@ func (sh *shaping) exampleCheck(ctx context.Context) ([]string, error) {
 			return nil, e
 		}
 		req := conversationRequest(provider.Request{Role: ProviderRole(sh.role), Instructions: exampleInstructions, Input: []any{map[string]any{"role": "user", "content": input}}, Tools: []any{map[string]any{"type": "function", "name": exampleTool, "strict": true, "description": "Submit the example check.", "parameters": exampleSchema()}}, Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug}}, startConversation(sh.ev, "example-check"))
-		call := sh.ev.BeginCall("shape", "", revision.Map(), "example check", sh.role).Sized(sh.client, req)
-		resp, e := sh.client.Respond(ctx, sh.s, req, call)
-		call.End(resp, e)
+		e = goal.native(ctx, req, func(req provider.Request) (*provider.Response, error) {
+			call := sh.ev.BeginCall("shape", "", revision.Map(), "example check", sh.role).Sized(sh.client, req)
+			resp, e := sh.client.Respond(ctx, sh.s, req, call)
+			call.End(resp, e)
+			if e != nil {
+				if p, ok := sys.AsError(e); ok && p.Class == "provider" {
+					return nil, sh.providerFailed(p)
+				}
+				return nil, e
+			}
+			return resp, nil
+		})
 		if e != nil {
-			if p, ok := sys.AsError(e); ok && p.Class == "provider" {
-				return nil, sh.providerFailed(p)
-			}
 			return nil, e
-		}
-		calls := tools.Calls(resp.Items)
-		if len(calls) != 1 || calls[0].Name != exampleTool {
-			return nil, sys.Fail("shape", "example_check_invalid", "expected one example check result", 1)
-		}
-		args = calls[0].Args()
-	}
-	list, ok := args["items"].([]any)
-	if !ok {
-		return nil, sys.Fail("shape", "example_check_invalid", "invalid example check items", 1)
-	}
-	var problems []string
-	for _, raw := range list {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			return nil, sys.Fail("shape", "example_check_invalid", "invalid example check item", 1)
-		}
-		for _, k := range []string{"scenario", "expected", "derived", "verdict", "why"} {
-			if _, ok := m[k].(string); !ok {
-				return nil, sys.Fail("shape", "example_check_invalid", "invalid example check item", 1)
-			}
-		}
-		if !slices.Contains([]string{"follows", "contradicts", "unsupported"}, m["verdict"].(string)) {
-			return nil, sys.Fail("shape", "example_check_invalid", "invalid example verdict", 1)
-		}
-		m["verdict"] = exampleVerdict(m["expected"].(string), m["derived"].(string), m["verdict"].(string))
-		if m["verdict"] == "contradicts" {
-			problems = append(problems, exampleContradictionLine(m["scenario"].(string), m["expected"].(string), m["derived"].(string), m["why"].(string)))
 		}
 	}
 	home := sh.s.Getenv("HOME")

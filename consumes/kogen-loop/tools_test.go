@@ -124,8 +124,8 @@ func TestInputBudgetBytes(t *testing.T) {
 		t.Errorf("tools.InputBudgetBytes = %d, want provider.InputBudgetBytes (%d)", tools.InputBudgetBytes, provider.InputBudgetBytes)
 	}
 	m, err := tools.Measure(map[string]any{})
-	if err != nil || m.InputBudgetBytes != tools.InputBudgetBytes {
-		t.Errorf("tools.InputBudgetBytes: Measure budgets %+v, %v, want %d", m, err, tools.InputBudgetBytes)
+	if err != nil || m.InputBudgetBytes != provider.DefaultInputBudgetBytes {
+		t.Errorf("tools.InputBudgetBytes: Measure budgets %+v, %v, want %d", m, err, provider.DefaultInputBudgetBytes)
 	}
 }
 
@@ -337,10 +337,10 @@ func TestMeasure(t *testing.T) {
 		extra int
 		fits  bool
 	}{{-1, true}, {0, true}, {1, false}} {
-		n := tools.InputBudgetBytes - 8 + tc.extra
+		n := provider.RequestInputBytes(role) - 8 + tc.extra
 		got, err := tools.Measure(map[string]any{"x": strings.Repeat("a", n)}, role)
 		if err != nil || got.RenderedBytes != n+8 || got.Fits != tc.fits {
-			t.Errorf("tools.Measurement.Fits: %d bytes against the budget of %d gave %+v, %v, want Fits=%v", n+8, tools.InputBudgetBytes, got, err, tc.fits)
+			t.Errorf("tools.Measurement.Fits: %d bytes against the budget of %d gave %+v, %v, want Fits=%v", n+8, provider.RequestInputBytes(role), got, err, tc.fits)
 		}
 	}
 	if _, err := tools.Measure(map[string]any{"f": make(chan int)}); err == nil {
@@ -353,7 +353,7 @@ func TestMeasure(t *testing.T) {
 	if err != nil || sent.RenderedBytes < len("inst")+len("hi") || !sent.Fits {
 		t.Errorf("tools.Measure: the body of a small request measured %+v, %v", sent, err)
 	}
-	req.Input = []any{map[string]any{"role": "user", "content": strings.Repeat("a", tools.InputBudgetBytes)}}
+	req.Input = []any{map[string]any{"role": "user", "content": strings.Repeat("a", provider.RequestInputBytes(role))}}
 	if sent, err := tools.Measure(c.Body(req), req.Role); err != nil || sent.Fits {
 		t.Errorf("tools.Measurement.Fits: a request of %d bytes must not fit, got %+v, %v", sent.RenderedBytes, sent, err)
 	}
@@ -417,8 +417,8 @@ func TestToolsRepo(t *testing.T) {
 		t.Errorf("tools.Tools.Repo: search_text gave %+v, %v after %v", out, err, git.runs)
 	}
 	git.result = tools.GitResult{Status: 1}
-	if out, _ := tl.Run(tools.SearchTextTool, map[string]any{"pattern": "absent"}); out.Text != "(no matches)" {
-		t.Errorf("tools.Tools.Repo: search_text without a match gave %q, want (no matches)", out.Text)
+	if out, _ := tl.Run(tools.SearchTextTool, map[string]any{"pattern": "absent"}); out.Text != "(no matches for absent)" {
+		t.Errorf("tools.Tools.Repo: search_text without a match gave %q, want (no matches for absent)", out.Text)
 	}
 	git.result = tools.GitResult{}
 	if out, _ := tl.Run(tools.ListFilesTool, map[string]any{}); out.Text != "(no files)" {

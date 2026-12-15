@@ -919,47 +919,47 @@ func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks
 	}
 	defer x.close()
 	defer func() { r.ev.Record(x.summary()) }()
-	feedback := ""
-	for {
+	var result refineOutcome
+	err = x.runGoal(ctx, "", func(feedback string) (string, error) {
 		if err := interrupted(ctx, r.s); err != nil {
-			return nil, nil, err
+			return "", err
 		}
 		if err := r.freeze(); err != nil {
-			return nil, nil, err
+			return "", err
 		}
 		r.s.Progress("kogen: refining " + r.slug + " " + role.Model + "/" + role.Effort + " (external round " + fmt.Sprint(x.rounds+1) + ")")
 		if feedback != "" {
 			feedback = budgetLine(r.ev.clock().Sub(begun)) + "\n\n" + feedback
 		}
-		res, err := x.round(ctx, feedback)
-		if err != nil {
-			return nil, nil, err
-		}
+		return feedback, nil
+	}, func(res executor.RoundResult) (string, error) {
 		if res.Ending != executor.EndFinish {
-			return nil, nil, executor.Fail(executor.ReasonProtocol, "the refiner ended its round without a submission")
+			return "", executor.Fail(executor.ReasonProtocol, "the refiner ended its round without a submission")
 		}
 		args, err := submissionArgs(res.Structured)
 		if err != nil {
-			return nil, nil, err
+			return "", err
 		}
 		text, out, err := r.submit(ctx, args)
 		if err != nil {
-			return nil, nil, err
+			return "", err
 		}
 		switch out.kind {
 		case refineReady:
-			return out.files, out.ready, nil
+			result = out
+			return "", nil
 		case refineConstrained:
-			return nil, nil, refineConstraint(out.reason)
+			return "", refineConstraint(out.reason)
 		case refineInvalid:
 			if r.countRefusal(out) {
 				e := sys.Fail("shape", "refinement_invalid", fmt.Sprintf("no valid ready correction after %d submissions; the original draft is preserved", submissionRetryLimit), 1)
 				e.Lines = strings.Split(out.diagnostic, "\n")
-				return nil, nil, e
+				return "", e
 			}
 		}
-		feedback = text
-	}
+		return text, nil
+	})
+	return result.files, result.ready, err
 }
 
 // converse runs the conversation until a ready complete candidate, an unsupported
@@ -968,15 +968,17 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 	var usage provider.Usage
 	turns := newTurns("refine")
 	defer turns.counts(r.ev)
-	for {
+	var started time.Time
+	var result refineOutcome
+	request := func(ctx context.Context, _ []any) (*provider.Response, []any, error) {
 		if err := interrupted(ctx, r.s); err != nil {
-			return nil, nil, usage, err
+			return nil, nil, err
 		}
 		if err := r.freeze(); err != nil {
-			return nil, nil, usage, err
+			return nil, nil, err
 		}
 		r.s.Progress("kogen: refining " + r.slug + " " + role.Model + "/" + role.Effort)
-		started := time.Now()
+		started = time.Now()
 
 		var manifest []any
 		for _, p := range sortedKeys(r.originals) {
@@ -990,7 +992,7 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 			if submitted, ok := r.proposed[p]; ok {
 				b, err := os.ReadFile(filepath.Join(r.scratch, p))
 				if err != nil {
-					return nil, nil, usage, err
+					return nil, nil, err
 				}
 				entry["proposed"] = map[string]any{
 					"sha256": ContentHash(b), "source": filepath.Join(r.scratch, p), "submitted_sha256": ContentHash([]byte(submitted)),
@@ -1010,12 +1012,12 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 		}
 		enc, err := project.EncodeJSON(manifest)
 		if err != nil {
-			return nil, nil, usage, err
+			return nil, nil, err
 		}
 		input = append(input, map[string]any{"role": "user", "content": "Cumulative proposal/original manifest: " + string(enc)})
 		event, err := selectionEvent(input, manifest, r.measure)
 		if err != nil {
-			return nil, nil, usage, err
+			return nil, nil, err
 		}
 		r.ev.Record(event)
 
@@ -1041,7 +1043,7 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 			},
 		}, input)
 		if err != nil {
-			return nil, nil, usage, err
+			return nil, nil, err
 		}
 		req.Input = input
 		turns.announce(req, role, r.ev)
@@ -1049,8 +1051,12 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 		resp, err := r.client.Respond(dispatch.context(ctx), r.s, req, call)
 		call.End(resp, err)
 		if err != nil {
-			return nil, nil, usage, err
+			return nil, nil, err
 		}
+		return resp, input, nil
+	}
+	err := runGoal(ctx, input, request, func(ctx context.Context, resp *provider.Response) (string, error) {
+		unmet := turns.reminder
 		r.s.Progress(fmt.Sprintf("kogen: refinement response %s wall_ms=%d", resp.Usage.Line(), time.Since(started).Milliseconds()))
 		usage = usage.Add(resp.Usage)
 		replay := tools.Replay(resp.Items)
@@ -1058,13 +1064,13 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 		toolFree := turns.answered(len(calls))
 
 		var outputs []any
-		var result refineOutcome
+		result = refineOutcome{}
 		for _, c := range calls {
 			if err := interrupted(ctx, r.s); err != nil {
-				return nil, nil, usage, err
+				return "", err
 			}
 			if err := r.window.validate(r.root); err != nil {
-				return nil, nil, usage, err
+				return "", err
 			}
 			switch {
 			case result.kind != refineNone:
@@ -1072,14 +1078,15 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 			case c.Name == SubmitRefinementTool:
 				text, out, err := r.submit(ctx, c.Args())
 				if err != nil {
-					return nil, nil, usage, err
+					return "", err
 				}
 				result = out
+				unmet = text
 				outputs = append(outputs, toolOutput(c, text))
 			default:
 				out, err := r.runTool(ctx, c)
 				if err != nil {
-					return nil, nil, usage, err
+					return "", err
 				}
 				if c.Name == tools.DocumentationTool {
 					row := r.ev.RetainDocumentation(c.Args(), out.Text)
@@ -1096,12 +1103,12 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 
 		switch result.kind {
 		case refineReady:
-			return result.files, result.ready, usage, nil
+			return "", nil
 		case refineObservations:
 			r.ev.NextAttempt()
-			continue
+			return unmet, nil
 		case refineConstrained:
-			return nil, nil, usage, refineConstraint(result.reason)
+			return "", refineConstraint(result.reason)
 		}
 		if result.kind == refineInvalid {
 			turns.invalid++
@@ -1110,18 +1117,20 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 				e := sys.Fail("shape", "refinement_invalid",
 					fmt.Sprintf("no valid ready correction after %d submissions; the original draft is preserved", submissionRetryLimit), 1)
 				e.Lines = strings.Split(result.diagnostic, "\n")
-				return nil, nil, usage, e
+				return "", e
 			}
 		}
 		if toolFree {
 			r.ev.NextAttempt()
 			if turns.exhausted() {
-				return nil, nil, usage, sys.Fail("shape", "refinement_invalid",
+				return "", sys.Fail("shape", "refinement_invalid",
 					fmt.Sprintf("the refiner answered without calling any tool %d times (no-tool limit); no correction was submitted and the original draft is preserved", noToolLimit), 1)
 			}
 			input = append(input, map[string]any{"role": "user", "content": turns.reminder})
 		}
-	}
+		return unmet, nil
+	})
+	return result.files, result.ready, usage, err
 }
 
 // runTool runs one of the read-only tools or the probe in the scratch checkout.

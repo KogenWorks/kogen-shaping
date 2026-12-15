@@ -779,8 +779,20 @@ func TestContractCheckReadOnlyToolRoundsAndIncompleteReviews(t *testing.T) {
 			if err != nil || exit != 0 {
 				t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 			}
-			if n := len(f.Prov.contractRequests()); n != c.requests {
-				t.Fatalf("%d contract requests, want %d", n, c.requests)
+			requests := f.Prov.contractRequests()
+			if c.requests < contractRequestBound-1 {
+				if len(requests) != c.requests+1 {
+					t.Fatalf("%d requests, want a repair turn after %d", len(requests), c.requests)
+				}
+				feedback, _ := json.Marshal(requests[c.requests]["input"])
+				shpContains(t, "repair feedback", string(feedback), c.reason)
+				if reviews := ccReviews(f); len(reviews) != 1 || reviews[0]["result"] == "incomplete" {
+					t.Fatalf("corrected review %v", reviews)
+				}
+				return
+			}
+			if len(requests) != c.requests {
+				t.Fatalf("%d requests, want %d", len(requests), c.requests)
 			}
 			if got := strings.Join(ccKinds(f), ","); !strings.HasPrefix(got, "shaper,review") || !strings.HasSuffix(got, ",shaper") {
 				t.Fatalf("requests %s", got)

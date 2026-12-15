@@ -1384,21 +1384,23 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 	noToolStreak := 0
 	var last lastSubmission
 	var lastAnswer string
-	for {
+	var t0 time.Time
+	var result outcome
+	request := func(ctx context.Context, _ []any) (*provider.Response, []any, error) {
 		sh.s.Progress(fmt.Sprintf("kogen: shaping (request %d, %d s)", sh.requests+1, sh.elapsed()))
-		t0 := time.Now()
+		t0 = time.Now()
 
 		revision, err := CurrentRevision(sh.repo)
 		if err != nil {
-			return outcome{}, usage, err
+			return nil, nil, err
 		}
 		manifest, err := sh.writeManifest(revision)
 		if err != nil {
-			return outcome{}, usage, err
+			return nil, nil, err
 		}
 		enc, err := project.EncodeJSON(manifest)
 		if err != nil {
-			return outcome{}, usage, err
+			return nil, nil, err
 		}
 		if !resume {
 			input = append(input, map[string]any{"role": "user", "content": "Cumulative proposal manifest: " + string(enc)},
@@ -1406,7 +1408,7 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 		}
 		event, err := selectionEvent(input, manifest, sh.measure)
 		if err != nil {
-			return outcome{}, usage, err
+			return nil, nil, err
 		}
 		sh.ev.Record(event)
 
@@ -1420,10 +1422,10 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 			// Do not compact it into a new handoff before it has reached the model.
 			size, err := tools.Measure(sh.client.Body(req), req.Role)
 			if err != nil {
-				return outcome{}, usage, err
+				return nil, nil, err
 			}
-			if !size.Fits {
-				return outcome{}, usage, sys.Fail("shape", "question_custody_too_large",
+			if !size.Fits || size.RenderedBytes > tools.InputBudgetBytes {
+				return nil, nil, sys.Fail("shape", "question_custody_too_large",
 					"the saved transcript and complete answer exceed the model input limit. Keep the checkpoint and use a new Intent slug if you need to start a fresh conversation.", 1)
 			}
 			resume = false
@@ -1445,7 +1447,7 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 			},
 		}, input)
 		if err != nil {
-			return outcome{}, usage, err
+			return nil, nil, err
 		}
 		req.Input = input
 		turns.announce(req, sh.role, sh.ev)
@@ -1459,8 +1461,12 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 			return r, err
 		})
 		if err != nil {
-			return outcome{}, usage, err
+			return nil, nil, err
 		}
+		return resp, input, nil
+	}
+	err := runGoal(ctx, input, request, func(ctx context.Context, resp *provider.Response) (string, error) {
+		unmet := turns.reminder
 		sh.progress(fmt.Sprintf("kogen: shape response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
 		usage = usage.Add(resp.Usage)
 		calls := tools.Calls(resp.Items)
@@ -1475,12 +1481,12 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 		}
 
 		var outputs []any
-		var result outcome
+		result = outcome{}
 		for i := 0; i < len(calls); {
 			c := calls[i]
 			i++
 			if err := sh.window.validate(sh.root); err != nil {
-				return outcome{}, usage, err
+				return "", err
 			}
 			if result.kind != outNone {
 				outputs = append(outputs, toolOutput(c, "ignored: only one submit counts per response"))
@@ -1492,7 +1498,7 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 				var answers []tools.Output
 				err := sh.toolSpan(func() (err error) { answers, err = sh.runReadGroup(ctx, group); return })
 				if err != nil {
-					return outcome{}, usage, err
+					return "", err
 				}
 				for k, a := range answers {
 					outputs = append(outputs, toolOutput(group[k], a))
@@ -1504,29 +1510,32 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 				var text string
 				err := sh.toolSpan(func() (err error) { text, err = sh.proposeFiles(c.Args()); return })
 				if err != nil {
-					return outcome{}, usage, err
+					return "", err
 				}
+				unmet = text
 				outputs = append(outputs, toolOutput(c, text))
 			case c.Name == CheckPackageTool:
 				var text string
 				err := sh.toolSpan(func() (err error) { text, err = sh.checkPackage(c.Args()); return })
 				if err != nil {
-					return outcome{}, usage, err
+					return "", err
 				}
+				unmet = text
 				outputs = append(outputs, toolOutput(c, text))
 			case c.Name == SubmitTool:
 				sh.priorInvalid = sh.retry.consecutive
 				text, r, err := sh.submit(ctx, c.Args())
 				if err != nil {
-					return outcome{}, usage, err
+					return "", err
 				}
 				result = r
+				unmet = text
 				outputs = append(outputs, toolOutput(c, text))
 			default:
 				var out tools.Output
 				err := sh.toolSpan(func() (err error) { out, err = sh.runTool(ctx, c); return })
 				if err != nil {
-					return outcome{}, usage, err
+					return "", err
 				}
 				sh.noteTool(c.Name, out)
 				if c.Name == tools.DocumentationTool {
@@ -1551,7 +1560,7 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 		case result.kind == outInvalid:
 			turns.invalid++
 			if sh.retryStopped {
-				return result, usage, nil
+				return "", stopped
 			}
 			sinceSubmit = 0
 			last = lastSubmission{kind: outInvalid, attempt: sh.submissions, gate: sh.lastGate, problems: sh.lastRefusal,
@@ -1565,21 +1574,30 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 			if result.kind == outQuestions {
 				sh.transcript = slices.Clone(input)
 			}
-			return result, usage, nil
+			if result.kind != outReady {
+				return "", stopped
+			}
+			return "", nil
 		case toolFree:
 			if shapeAnswerLimit(sinceSubmit) {
-				return noToolStop(last, lastAnswer), usage, nil
+				result = noToolStop(last, lastAnswer)
+				return "", stopped
 			}
 			sh.ev.NextAttempt()
 			if sinceSubmit == 1 && last.repairable() {
 				turns.recover()
 				sh.ev.Record(last.recoveryEvent(sh.requests + 1))
 				input = append(input, map[string]any{"role": "user", "content": last.recoveryMessage()})
-				continue
+				return last.recoveryMessage(), nil
 			}
 			input = append(input, map[string]any{"role": "user", "content": turns.reminder})
 		}
+		return unmet, nil
+	})
+	if err == stopped {
+		err = nil
 	}
+	return result, usage, err
 }
 
 // converseExternal uses the read-only session that owns this question, or starts a new
@@ -1630,7 +1648,8 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		sh.s.Progress("kogen: continuing the saved external Shape conversation with the completed answers")
 	}
 	repeats := readinessRepeats{}
-	for {
+	var result outcome
+	err = x.runGoal(ctx, feedback, func(feedback string) (string, error) {
 		if feedback != "" {
 			for _, line := range roundFeedbackLines(x.rounds, feedbackText) {
 				sh.s.Progress(line)
@@ -1639,64 +1658,73 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		}
 		sh.s.Progress(fmt.Sprintf("kogen: shaping (external round %d, %d s)", x.rounds+1, sh.elapsed()))
 		clear(sh.externalReads)
-		res, err := x.round(ctx, feedback)
-		if e, ok := sys.AsError(err); ok && e.Reason == "executor_round_limit" && sh.passed != nil {
-			out, err := sh.handOver(outcome{})
-			return out, x, err
-		}
-		if err != nil {
-			return outcome{}, x, err
-		}
+		return feedback, nil
+	}, func(res executor.RoundResult) (string, error) {
 		if res.Ending != executor.EndFinish {
-			return outcome{}, x, executor.Fail(executor.ReasonProtocol, "the shaper ended its round without a submission")
+			return "", executor.Fail(executor.ReasonProtocol, "the shaper ended its round without a submission")
 		}
 		args, err := submissionArgs(res.Structured)
 		if err != nil {
-			return outcome{}, x, err
+			return "", err
 		}
 		sh.priorInvalid = sh.retry.consecutive
 		text, out, err := sh.submit(ctx, args)
 		if err != nil {
-			return outcome{}, x, err
+			return "", err
 		}
 		switch out.kind {
 		case outInvalid:
 			if sh.retryStopped {
-				return out, x, nil
+				result = out
+				return "", stopped
 			}
 		case outObservations:
 			x.grantAcknowledgment()
 			switch n := repeats.note(text); {
 			case n >= readinessRepeatLimit:
 				sh.ev.Record(map[string]any{"event": "readiness_repeat", "attempt": sh.submissions, "count": n, "path": sh.lastObservationsPath})
-				return readinessRepeatStop(sh.submissions, n, sh.lastObservationsPath), x, nil
+				result = readinessRepeatStop(sh.submissions, n, sh.lastObservationsPath)
+				return "", stopped
 			case n == 2:
 				text += readinessRepeatNotice(n)
 			}
 		case outPrecheck, outQuestionRefused:
 		case outQuestions:
 			if err := sh.saveExternalQuestion(x, guidance); err != nil {
-				return outcome{}, x, err
+				return "", err
 			}
-			return out, x, nil
-		case outBlocked, outReady:
-			return out, x, nil
+			result = out
+			return "", stopped
+		case outReady:
+			result = out
+			return "", nil
+		case outBlocked:
+			result = out
+			return "", stopped
 		}
 		revision, err := CurrentRevision(sh.repo)
 		if err != nil {
-			return outcome{}, x, err
+			return "", err
 		}
 		manifest, err := sh.writeManifest(revision)
 		if err != nil {
-			return outcome{}, x, err
+			return "", err
 		}
 		enc, err := project.EncodeJSON(manifest)
 		if err != nil {
-			return outcome{}, x, err
+			return "", err
 		}
 		feedbackText = text
-		feedback = text + "\n\nCumulative proposal manifest: " + string(enc)
+		return text + "\n\nCumulative proposal manifest: " + string(enc), nil
+	})
+	if e, ok := sys.AsError(err); ok && e.Reason == "executor_round_limit" && sh.passed != nil {
+		out, err := sh.handOver(outcome{})
+		return out, x, err
 	}
+	if err == stopped {
+		err = nil
+	}
+	return result, x, err
 }
 
 func nonNilStrings(s []string) []string {

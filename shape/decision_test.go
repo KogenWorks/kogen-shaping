@@ -268,8 +268,6 @@ func TestExternalShapeDecisionCheck(t *testing.T) {
 	}
 }
 
-// TestNativeShapeDecisionCheckInvalidAnswer: a native answer that is not exactly one valid
-// submit_decision_check call fails Shape and publishes nothing.
 func TestNativeShapeDecisionCheckInvalidAnswer(t *testing.T) {
 	parallel(t)
 	for name, answer := range map[string]shpStep{
@@ -295,7 +293,7 @@ func TestNativeShapeDecisionCheckInvalidAnswer(t *testing.T) {
 			if f.exists(".kogen/local/provenance/is-even/current.json") {
 				t.Fatal("the Intent was published")
 			}
-			if n := len(f.Prov.decisionRequests()); n != 1 {
+			if n := len(f.Prov.decisionRequests()); n != 2 {
 				t.Fatalf("%d decision check requests", n)
 			}
 		})

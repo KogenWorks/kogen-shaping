@@ -437,7 +437,7 @@ func TestShapeQuestionCheckInvalidAnswers(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			parallel(t)
-			f := newShpFx(t, shpSubmit("q1", ask), c.step)
+			f := newShpFx(t, shpSubmit("q1", ask), c.step, c.step)
 			exit, err := f.shape("Add calc.is_even(n).")
 			shpWantError(t, err, "shape", "question_check_invalid", "", 1)
 			shpEq(t, "message", err.Error(), "shape/question_check_invalid: the question check answer is not a valid submit_question_check payload ("+c.why+"); nothing was asked")
@@ -504,7 +504,7 @@ func TestExternalShapeQuestionCheck(t *testing.T) {
 			parallel(t)
 			f := newShpFx(t)
 			f.useExternalShape()
-			x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(ask), tc.round}}
+			x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(ask), tc.round, tc.round}}
 			exit, err := f.shapeWith(x, "Add calc.is_even(n).")
 			shpWantError(t, err, "shape", "question_check_invalid", "", 1)
 			shpEq(t, "message", err.Error(), "shape/question_check_invalid: the question check answer is not a valid submit_question_check payload ("+tc.why+"); nothing was asked")

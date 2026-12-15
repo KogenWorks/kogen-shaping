@@ -12,10 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
-	"github.com/KogenAI/kogen-loop/tools"
 )
 
 // SubmitQuestionCheckTool is the one tool of the question check call.
@@ -183,7 +181,13 @@ func (sh *shaping) questionClassify(ctx context.Context, questions []map[string]
 	if cited != "" {
 		input += "\n\n# Cited evidence\n\n" + cited
 	}
-	var args map[string]any
+	var items []questionItem
+	goal := answerGoal{tool: SubmitQuestionCheckTool, invalid: questionInvalid, parse: func(args map[string]any) error {
+		var err error
+		items, err = parseQuestionCheck(args, len(questions))
+		return err
+	}}
+
 	sh.questionChecks++
 	if sh.ext != nil {
 		x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
@@ -192,16 +196,11 @@ func (sh *shaping) questionClassify(ctx context.Context, questions []map[string]
 			return nil, nil, err
 		}
 		defer x.close()
-		res, err := x.round(ctx, "")
+		err = goal.external(ctx, x)
+
 		sh.questionRounds += x.rounds
 		if err != nil {
 			return nil, nil, err
-		}
-		if res.Ending != executor.EndFinish {
-			return nil, nil, questionInvalid("the session ended without a result")
-		}
-		if args, err = submissionArgs(res.Structured); err != nil {
-			return nil, nil, questionInvalid("not a JSON object")
 		}
 	} else {
 		sh.progress("kogen: checking the questions")
@@ -215,26 +214,26 @@ func (sh *shaping) questionClassify(ctx context.Context, questions []map[string]
 			Input: []any{map[string]any{"role": "user", "content": input}}, Tools: []any{questionToolDef()},
 			Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
 		}, cacheID)
-		call := sh.ev.BeginCall("shape", "", revision.Map(), "question check", sh.role).Sized(sh.client, req)
-		t0 := time.Now()
-		resp, err := sh.client.Respond(ctx, sh.s, req, call)
-		call.End(resp, err)
-		if err != nil {
-			if e, ok := sys.AsError(err); ok && e.Class == "provider" {
-				return nil, nil, sh.providerFailed(e)
+		err = goal.native(ctx, req, func(req provider.Request) (*provider.Response, error) {
+			call := sh.ev.BeginCall("shape", "", revision.Map(), "question check", sh.role).Sized(sh.client, req)
+			t0 := time.Now()
+			resp, err := sh.client.Respond(ctx, sh.s, req, call)
+			call.End(resp, err)
+			if err != nil {
+				if e, ok := sys.AsError(err); ok && e.Class == "provider" {
+					return nil, sh.providerFailed(e)
+				}
+				return nil, err
 			}
+			sh.progress(fmt.Sprintf("kogen: question check response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
+			sh.questionUsage = sh.questionUsage.Add(resp.Usage)
+			return resp, nil
+		})
+		if err != nil {
 			return nil, nil, err
 		}
-		sh.progress(fmt.Sprintf("kogen: question check response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
-		sh.questionUsage = sh.questionUsage.Add(resp.Usage)
-		calls := tools.Calls(resp.Items)
-		if len(calls) != 1 || calls[0].Name != SubmitQuestionCheckTool {
-			return nil, nil, questionInvalid("expected one " + SubmitQuestionCheckTool + " call")
-		}
-		args = calls[0].Args()
 	}
-	items, err := parseQuestionCheck(args, len(questions))
-	return items, shown, err
+	return items, shown, nil
 }
 
 // citedEvidence is the "# Cited evidence" blocks of the questions' (evidence: ...) items, ""

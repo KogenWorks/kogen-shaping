@@ -17,6 +17,9 @@ func evidenceReadOutput(data []byte, path string, args map[string]any) tools.Out
 	if msg != "" {
 		return tools.Output{Text: msg}
 	}
+	if hasStart && start < 1 {
+		return tools.Output{Text: "error: start_line must be at least 1, got " + strconv.FormatInt(start, 10)}
+	}
 	end, hasEnd, msg := evidenceLineArg(args, "end_line")
 	if msg != "" {
 		return tools.Output{Text: msg}
@@ -27,6 +30,9 @@ func evidenceReadOutput(data []byte, path string, args map[string]any) tools.Out
 	}
 	if slices.Contains(data, 0) || !utf8.Valid(data) {
 		return tools.Output{Text: path + ": binary file, " + strconv.Itoa(len(data)) + " bytes (contains a NUL byte or is not valid UTF-8); content not shown"}
+	}
+	if len(data) == 0 {
+		return tools.Output{Text: tools.EmptyFileText}
 	}
 	lines := strings.Split(string(data), "\n")
 	if lines[len(lines)-1] == "" {
@@ -49,6 +55,9 @@ func evidenceReadOutput(data []byte, path string, args map[string]any) tools.Out
 			b.WriteByte('\n')
 		}
 		b.WriteString(strconv.FormatInt(n, 10) + "\t" + line)
+	}
+	if hasEnd && end > int64(len(lines)) {
+		b.WriteString("\n(end_line " + strconv.FormatInt(end, 10) + " is past the end of " + path + "; line count: " + strconv.Itoa(len(lines)) + ")")
 	}
 	return tools.Output{Text: b.String()}
 }

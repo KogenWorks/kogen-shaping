@@ -176,7 +176,7 @@ func TestRoleRoutesBody(t *testing.T) {
 		t.Errorf("provider.Role.Provider: anthropic body %v is not a Messages body", anthropic)
 	}
 	compatible := c.Body(req(provider.Role{Provider: "openai-compatible", Model: "local", BaseURL: "http://127.0.0.1:1"}))
-	if msgs, _ := compatible["messages"].([]any); len(msgs) != 2 || compatible["model"] != "local" || compatible["stream"] != false {
+	if msgs, _ := compatible["messages"].([]any); len(msgs) != 2 || compatible["model"] != "local" || compatible["stream"] != true {
 		t.Errorf("provider.Role.BaseURL: openai-compatible body %v is not a Chat Completions body", compatible)
 	}
 }
