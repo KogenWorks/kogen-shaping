@@ -1,4 +1,5 @@
 'use strict';
+if (require.main !== module) return;
 const {spawn} = require('node:child_process');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const child = spawn(process.execPath, process.argv.slice(2), {stdio: ['pipe', 'inherit', 'inherit']});

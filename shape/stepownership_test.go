@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -241,6 +242,20 @@ func TestBindingCollisionProcessExitLosesOnlyItsPair(t *testing.T) {
 	f.addIntent("ob", "Given('own: step 1', () => {});\n")
 	approveWantError(t, f.check(), "intent", "step_ownership_collision",
 		"Intents fixture and ob have overlapping step bindings in features/steps/fixture_steps.js and features/steps/ob_steps.js", 1)
+}
+
+func TestBindingRelayImportDoesNotStartAChild(t *testing.T) {
+	node := os.Getenv("KOGEN_NODE")
+	if node == "" {
+		t.Skip("set KOGEN_NODE to run the relay import check")
+	}
+	const probe = `
+require('node:child_process').spawn = () => { throw Error('relay started on import'); };
+require('../features/steps/shape-approval-complete-pipe-input__driver/relay.js');
+`
+	if out, err := exec.Command(node, "-e", probe).CombinedOutput(); err != nil {
+		t.Fatalf("relay import: %v: %s", err, out)
+	}
 }
 
 func TestBindingCompletePipeInput(t *testing.T) {
