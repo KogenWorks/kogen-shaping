@@ -1648,6 +1648,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		sh.s.Progress("kogen: continuing the saved external Shape conversation with the completed answers")
 	}
 	repeats := readinessRepeats{}
+	proofSizeNoted := map[string]bool{}
 	var result outcome
 	err = x.runGoal(ctx, feedback, func(feedback string) (string, error) {
 		if feedback != "" {
@@ -1696,6 +1697,15 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 			result = out
 			return "", stopped
 		case outReady:
+			if x.rounds < x.max {
+				if key := sh.mergedPackage(); !proofSizeNoted[key] {
+					if finding := sh.proofProportionFinding(); finding != "" {
+						proofSizeNoted[key] = true
+						text = finding
+						break
+					}
+				}
+			}
 			result = out
 			return "", nil
 		case outBlocked:

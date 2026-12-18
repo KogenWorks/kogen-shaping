@@ -148,6 +148,22 @@ func TestShaperPolicyConstantsForFixedValues(t *testing.T) {
 	}
 }
 
+func TestShaperPolicyProofProportionGuidance(t *testing.T) {
+	text := ShaperInstructions()
+	for _, want := range []string{
+		"Size the proof to the change.",
+		"fewest scenarios",
+		"signal to cut, not to extend",
+		"hand-written driver program",
+		"## Proof size",
+		"Do not copy into intent.md what the request, the repository or the acceptance already hold.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("proof proportion guidance missing %q", want)
+		}
+	}
+}
+
 func TestRenderedAcceptanceStepBudgetGuidance(t *testing.T) {
 	text := ShaperInstructions()
 	for _, want := range []string{
