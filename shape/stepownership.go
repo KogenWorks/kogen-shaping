@@ -115,6 +115,7 @@ inp.jobs.forEach((job, i) => {
   } catch (e) {}
   for (const k of Object.keys(require.cache)) if (!base.has(k)) delete require.cache[k];
 });
+process.stdout.write('', () => process.exit(0));
 });
 `
 

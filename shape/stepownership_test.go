@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-verification/verify"
@@ -297,4 +298,18 @@ func TestBindingCompletePipeInput(t *testing.T) {
 		f.addIntent(slug, "Given(/^own: step \\d+ é+$/, () => {});\n")
 	}
 	approveWantError(t, f.check(), "intent", "step_ownership_collision", "Intents fixture and p03 have overlapping step bindings in features/steps/fixture_steps.js and features/steps/p03_steps.js", 1)
+}
+
+func TestBindingProcessExitsWhenStepFileLeavesHandleOpen(t *testing.T) {
+	node, cucumber := os.Getenv("KOGEN_NODE"), os.Getenv("KOGEN_CUCUMBER")
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "leaky.js"), []byte("setInterval(() => {}, 1000);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := runBindingProcesses(ctx, node, cucumber, root, os.Environ(), []bindingJob{{[]string{"leaky.js"}, []string{"x"}}})
+	if err != nil || len(res) != 1 || !res[0].loaded {
+		t.Fatalf("the binding scan did not return its result before the deadline: %+v, %v", res, err)
+	}
 }
