@@ -174,12 +174,14 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	if err != nil {
 		return 0, err
 	}
+	approveRequest := ""
 	if source != nil {
 		r := &refine{root: root, slug: slug, source: source}
 		bound, err := r.contractReviewSource()
 		if err != nil {
 			return 0, err
 		}
+		approveRequest = bound.request
 		problems, err := boundaryProblemsAt(root, slug, bound.request)
 		if err != nil {
 			return 0, err
@@ -191,6 +193,17 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 			}
 			e := sys.Fail("intent", "not_ready", detail, 1)
 			e.Lines = problems
+			return 0, e
+		}
+	}
+	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil {
+		histProblems, err := protectedHistoryProblems(root, slug, string(intentBytes), approveRequest)
+		if err != nil {
+			return 0, err
+		}
+		if len(histProblems) > 0 {
+			e := sys.Fail("intent", "protected_changes", strings.Join(histProblems, "\n"), 1)
+			e.Lines = histProblems
 			return 0, e
 		}
 	}

@@ -1,0 +1,39 @@
+# Respect Build protected history in Shape
+
+Slug: shape-respect-protected-history
+Model: not applicable — deterministic protected-history validation, blocked-path authorization, approval gating and shaper policy guidance; no multi-step state machine
+Acceptance:
+- .kogen/intents/shape-respect-protected-history/acceptance.feature
+- features/steps/shape-respect-protected-history__steps.js
+- features/steps/shape-respect-protected-history__harness.js
+
+Make Shape and approval respect Build a70bf6c3 so Shape never approves historical edits or unexpressed historical deletions that Build cannot legally land. For requests explicitly removing historical coverage, inspect actual files and express only authorized whole deletions as standalone sentences such as "This change retires <exact repository-relative path>." in approved prose. Never infer authority to discard unrelated or valid coverage. Where satisfying the request requires editing a protected file or dropping retained coverage, surface the concrete conflict before approval, naming the file and requirement. Keep ordinary requests working. Out of scope: altering Build, weakening checks, or retiring actual history in this repository.
+
+## Decisions
+- Protected historical files consist of every file under another Intent's .kogen/intents/<other-slug>/ directory and every path listed under another Intent's Acceptance section; validateBlocked accepts them as protected paths so Shape can surface protected-history conflicts before approval. (decision: D1, round 1) (constraint: Ordinary single-Intent repositories without other Intents keep the exact existing protected baseline order) (constraint: Unprotected ordinary source files remain rejected by validateBlocked) (evidence: shape/shape.go; shape/refine.go; shape/stepownership.go) (source: request)
+- Acceptance drives offline Shape and Approve fixtures through a Go-overlay harness in package shape using newShpFx and Approve, and judges recorded observations. (decision: D2, round 1) (constraint: The overlay test file path never exists in the repository) (constraint: Step definition bodies never obtain an exit code through go run, npm run or npx) (evidence: shape/helper_test.go; shape/approve_test.go; shape/policy_golden_test.go) (source: request)
+- Both Shape deterministic package checks and Approve enforce Build a70bf6c3 protected-history rules before approval: whole deletions of existing historical files require standalone sentences such as "This change retires <exact repository-relative path>." in approved prose, edits to protected historical files are refused naming the file and conflicting requirement, and retiring a historical file whose coverage mixes retired and retained behavior or conflicts with a preservation requirement is refused before approval. (evidence: shape/checkpackage.go; shape/checkorder.go; shape/approve.go) (source: request)
+- Never infer authority to discard unrelated or valid coverage; where satisfying the request requires editing a protected file or dropping retained coverage, surface the concrete conflict before approval naming the file and requirement. (source: request)
+- The shaper instructions in `shape/prompts/shaper.md` and `# Protection contract` in `shape/context.go` state the protected-history rules, standalone retirement sentence form, non-inference of authority to discard unrelated or valid coverage, and conflict-surfacing via `blocked`; the prompt and policy goldens (`shape/testdata/prompts_golden.json`, `shape/testdata/shaper_policy_golden.json`, and `shape/testdata/force_ordinary_golden.json`) are regenerated with `go test ./shape -update`. (evidence: shape/prompts/shaper.md; shape/context.go; shape/policy_test.go; shape/policy_golden_test.go; shape/testdata/prompts_golden.json; shape/testdata/shaper_policy_golden.json; shape/testdata/force_ordinary_golden.json) (source: request)
+- Ordinary requests that do not edit or delete historical files continue to shape and approve normally, including when committed historical Intents exist in the repository. (evidence: shape/shape.go; shape/approve.go) (source: request)
+- Do not alter Build, weaken checks, or retire actual history in this repository. (source: request)
+
+## Proof size
+A Go-overlay harness in `shape-respect-protected-history__harness.js` is used because no existing step can drive offline scripted Shape and Approve fixtures in temporary Git repositories with committed historical Intents.
+
+## Source comparison
+- Addressed: Historical failure context on `fe843181` — Context `6ad4bb04` and `46e37b4f` (`"candidate/history_changed: the Build changed approved historical files"` after deletions without explicit retirement sentences), Canon `38046288` and Doctor `68141eeb` (mixed historical acceptance files changed despite requests to preserve them), and Setup `4d0bef6a` (editing protected historical step files to remove Merge) — retained as motivating context and reproduced with offline fixtures in `acceptance.feature`.
+- Addressed: Build `a70bf6c3` compliance in Shape and approval — standalone retirement sentences such as `"This change retires <exact repository-relative path>."` for authorized whole deletions, actual-file inspection, refusal of unexpressed deletions, refusal of forbidden edits, refusal of unauthorized retirement of mixed coverage, and surfacing concrete conflicts before approval naming the file and requirement — enforced in `shape/prompts/shaper.md`, `shape/context.go`, `shape/shape.go`, `shape/checkpackage.go`, `shape/approve.go`, and verified by Scenarios 1 through 4.
+- Addressed: Unaffected ordinary requests and offline fixtures for explicit deletion, mixed coverage, forbidden edit and unaffected normal work — verified by Scenarios 2 through 5.
+- Addressed: Boundaries — do not alter Build, weaken checks, or retire actual history here — preserved in Decisions and verified by keeping all fixtures offline in temporary repositories and running existing configured checks unchanged.
+
+## Tests
+- Shaper instructions and protection contract state Build protected-history retirement and conflict-surfacing rules: unit tests on `ShaperInstructions()` and `contextBlocks` plus regenerated prompt and policy goldens (unit)
+- Protected historical file discovery and validation for standalone retirement sentences, unexpressed deletions, mixed-coverage preservation conflicts, forbidden edits and unaffected ordinary prose: table-driven unit tests in `shape/` (unit)
+- Blocked report acceptance for historical Intent and step files alongside continued rejection of unprotected source paths, and refusal in both Shape and Approve before approval: integration tests using `newShpFx` and `Approve` in `shape/` (integration)
+- End-to-end offline fixtures for explicit deletion, mixed coverage, forbidden edit and unaffected normal work: acceptance feature via `shape-respect-protected-history__harness.js` and `shape-respect-protected-history__steps.js` (scenario)
+- Existing configured checks and policy goldens remain green without weakening checks or retiring actual history: `go-test` configured check (existing)
+
+## Feasibility
+- Observer control verified outside the checkout with Node: `good` exited 0 with `accepted\n` and `bad` exited 1 with `rejected\n`.
+- evidence: {"id":"history-observer","kind":"observer","inputs":["features/steps/shape-respect-protected-history__steps.js","features/steps/shape-respect-protected-history__harness.js",".kogen/intents/shape-respect-protected-history/acceptance.feature"],"observers":["features/steps/shape-respect-protected-history__steps.js"],"checks":[{"name":"good","command":"\"$KOGEN_NODE\" features/steps/shape-respect-protected-history__steps.js good","exit":0,"output":"accepted\n"},{"name":"bad","command":"\"$KOGEN_NODE\" features/steps/shape-respect-protected-history__steps.js bad","exit":1,"output":"rejected\n"}]}

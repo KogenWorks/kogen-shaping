@@ -2993,6 +2993,15 @@ func (sh *shaping) validateBlocked(blocked any) (submission, []string, error) {
 	if err != nil {
 		return submission{}, nil, err
 	}
+	historical, err := protectedHistoricalFiles(sh.root, sh.slug)
+	if err != nil {
+		return submission{}, nil, err
+	}
+	for _, h := range historical {
+		if !slices.Contains(protected, h) {
+			protected = append(protected, h)
+		}
+	}
 	recovery, err := recoveryOwnedPaths(sh.root, sh.slug, sh.cfg)
 	if err != nil {
 		return submission{}, nil, err

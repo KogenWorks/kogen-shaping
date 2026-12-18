@@ -72,7 +72,7 @@ func TestLiteralExpressionDiagnostics(t *testing.T) {
 		{"parameter not literal", `Then('is-even: {int} a/b', function() {});`, "is-even: {int} a/b", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			file := "features/steps/is-even__steps.js"
+			file := "features/steps/is-even__" + strings.ReplaceAll(tc.name, " ", "-") + ".js"
 			f.write(file, "const {Then} = require('@cucumber/cucumber');\n"+tc.definition)
 			got := literalExpressionHint(context.Background(), node, cucumber, f.Root, f.S.Env, []string{file}, []string{file}, []string{tc.text})
 			if got != tc.want {
