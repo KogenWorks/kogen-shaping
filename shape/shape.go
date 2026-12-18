@@ -2292,13 +2292,6 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 		return "blocked: required protected edits reported", outcome{kind: outBlocked, paths: sub.paths, reason: sub.reason}, nil
 	}
 
-	if problems := sh.publicationProblems(sub.files); len(problems) > 0 {
-		sh.refused("publication", problems)
-		text, out := sh.reportHeldRecord("invalid submission:\n"+strings.Join(problems, "\n")+
-			"\nNo proposals from this submission were retained; earlier proposals are unchanged.",
-			outcome{kind: outInvalid, problems: problems})
-		return text, out, nil
-	}
 	text, out, err := sh.acceptFiles(ctx, sub.files)
 	if err == nil {
 		text, out = sh.reportHeldRecord(text, out)
@@ -2325,6 +2318,7 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 // acceptFiles merges a submission's files into the accumulated proposals and checks the
 // complete candidate.
 func (sh *shaping) acceptFiles(ctx context.Context, submitted []proposedFile) (string, outcome, error) {
+	before := maps.Clone(sh.proposed)
 	for _, f := range submitted {
 		sh.proposed[f.path] = f.content
 	}
@@ -2347,67 +2341,15 @@ func (sh *shaping) acceptFiles(ctx context.Context, submitted []proposedFile) (s
 			}
 		}
 	}
+	var title []string
 	if draft, ok := sh.proposed[project.IntentMDPath(sh.slug)]; ok {
 		first, _, _ := strings.Cut(draft, "\n")
 		if strings.HasPrefix(first, "# ") {
-			if problems := titleProblems(strings.TrimSpace(strings.TrimPrefix(first, "# "))); len(problems) > 0 {
-				sh.refused("intent", problems)
-				return sh.invalidHead() + strings.Join(problems, "\n") +
-						"\nEarlier well-formed proposals are retained; submit only corrections.",
-					outcome{kind: outInvalid, problems: problems}, nil
-			}
+			title = titleProblems(strings.TrimSpace(strings.TrimPrefix(first, "# ")))
 		}
 	}
-	intent, _, err := project.CheckIntent(sh.root, sh.slug, sh.overlay())
-	if err != nil {
-		e, ok := sys.AsError(err)
-		if !ok {
-			return "", outcome{}, err
-		}
-		lines := e.Lines
-		gaps := sh.declaredGaps(sh.proposed)
-		if len(gaps) > 0 && slices.Equal(lines, []string{"acceptance.feature does not exist"}) {
-			lines = gaps
-		}
-		if len(gaps) > 0 {
-			sh.refusedIncomplete("intent", lines)
-		} else {
-			sh.refused("intent", lines)
-		}
-		return sh.invalidHead() + strings.Join(lines, "\n") +
-				"\nEarlier well-formed proposals are retained; submit only corrections.",
-			outcome{kind: outInvalid, problems: lines}, nil
-	}
-	var ownership []string
-	stepsDir := ""
-	if sh.cfg.Acceptance != nil {
-		stepsDir = sh.cfg.Acceptance.StepsDir
-	}
-	for _, p := range intent.StepFiles() {
-		if !scopedStepPath(stepsDir, sh.slug, p) {
-			ownership = append(ownership, p+": use "+stepsDir+"/"+sh.slug+"__<suffix>.js with a nonempty suffix; put helper files in "+stepsDir+"/"+sh.slug+"__<suffix>/ (for example "+stepsDir+"/"+sh.slug+"__driver/main.go), list them under Acceptance and submit their contents")
-		} else if _, ok := sh.proposed[p]; !ok {
-			ownership = append(ownership, p+": submit this Intent's own step artifact; do not adopt existing step files")
-		}
-		others, _ := filepath.Glob(filepath.Join(sh.root, ".kogen/intents/*/intent.md"))
-		for _, op := range others {
-			otherSlug := filepath.Base(filepath.Dir(op))
-			if otherSlug == sh.slug {
-				continue
-			}
-			other, err := project.LoadIntent(sh.root, otherSlug)
-			if err == nil && slices.Contains(other.StepFiles(), p) {
-				ownership = append(ownership, fmt.Sprintf("%s belongs to Intent %s; %s must use its own step file", p, otherSlug, sh.slug))
-			}
-		}
-	}
-	if len(ownership) > 0 {
-		sh.refused("step_ownership", ownership)
-		return "invalid submission:\n" + strings.Join(ownership, "\n"), outcome{kind: outInvalid, problems: ownership}, nil
-	}
-	if problems := sh.retainedProblems(intent, files); len(problems) > 0 {
-		sh.refused("retained", problems)
-		return strings.Join(problems, "\n"), outcome{kind: outInvalid, problems: problems}, nil
+	if text, out, refused, err := sh.ruleChecks(title, before); err != nil || refused {
+		return text, out, err
 	}
 	return sh.checkSubmission(ctx, files)
 }

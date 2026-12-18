@@ -21,8 +21,7 @@ func refusalGates(f *shpFx) [][]string {
 	return rounds
 }
 
-// A decision record refusal on a files submission is reported with the decision and literal
-// checks' refusals, today's text for each, and no contract review runs.
+// A decision record refusal on a files submission stops before any model check or contract review.
 func TestDecisionRecordRefusalIsReportedWithTheLaterGates(t *testing.T) {
 	parallel(t)
 	args := shpFiles()
@@ -42,14 +41,20 @@ func TestDecisionRecordRefusalIsReportedWithTheLaterGates(t *testing.T) {
 		t.Fatal("a refused package was published")
 	}
 	rounds := refusalGates(f)
-	if len(rounds) == 0 || strings.Join(rounds[0], ",") != "decision_record,decision_check,literal_check" {
-		t.Fatalf("first round refused by %v", rounds)
+	if len(rounds) == 0 || strings.Join(rounds[0], ",") != "decision_record" {
+		t.Fatalf("first round refused by %v, want [[decision_record]]", rounds)
 	}
 	fed := shpOutputs(f.Prov.requests()[1])["c1"]
-	for _, want := range []string{"sourced decision 1 (\"A\"): no evidence and no uncertainty", "Decision check: ", "Literal check: "} {
-		if !strings.Contains(fed, want) {
-			t.Fatalf("feedback lacks %q:\n%s", want, fed)
+	if !strings.Contains(fed, "sourced decision 1 (\"A\"): no evidence and no uncertainty") {
+		t.Fatalf("feedback lacks decision_record refusal:\n%s", fed)
+	}
+	for _, unwanted := range []string{"Decision check: ", "Literal check: "} {
+		if strings.Contains(fed, unwanted) {
+			t.Fatalf("feedback unexpectedly contains %q:\n%s", unwanted, fed)
 		}
+	}
+	if got := len(f.Prov.decisionRequests()) + len(f.Prov.literalRequests()) + len(f.Prov.contractRequests()); got != 0 {
+		t.Fatalf("model checks ran %d time(s) after decision_record refusal", got)
 	}
 	names := strings.Join(eventNames(f.events()), ",")
 	if strings.Contains(names, "contract_review") {
@@ -57,12 +62,12 @@ func TestDecisionRecordRefusalIsReportedWithTheLaterGates(t *testing.T) {
 	}
 }
 
-// A draft that fails a cheap gate and the readiness check gets both refusals in one round, each
-// with its own text, the readiness one last; the submission counts once and no contract review runs.
+// A draft that passes rule checks but fails cheap gates and readiness gets both refusals in one
+// round, each with its own text, the readiness one last; the submission counts once and no contract
+// review runs.
 func TestCheapGateAndReadinessRefusalsAreReportedTogether(t *testing.T) {
 	parallel(t)
 	args := shpFiles()
-	args["decisions"] = []any{map[string]any{"decision": "A"}}
 	f := newShpFx(t, shpSubmit("c1", args), shpSubmit("c2", args), shpSubmit("c3", args))
 	decision, literal := orderDecisionRefusal(), orderLiteralRefusal()
 	f.Prov.route = func(req map[string]any) *shpStep {
@@ -79,8 +84,8 @@ func TestCheapGateAndReadinessRefusalsAreReportedTogether(t *testing.T) {
 		t.Fatal("a refused package was published")
 	}
 	rounds := refusalGates(f)
-	if len(rounds) == 0 || strings.Join(rounds[0], ",") != "decision_record,decision_check,literal_check,readiness" {
-		t.Fatalf("first round refused by %v", rounds)
+	if len(rounds) == 0 || strings.Join(rounds[0], ",") != "decision_check,literal_check,readiness" {
+		t.Fatalf("first round refused by %v, want first round [decision_check literal_check readiness]", rounds)
 	}
 	refused := shpNamed(f.events(), "submission_refused")
 	shpEq(t, "first refusal counts once", refused[0]["total"], any(float64(1)))
@@ -99,7 +104,7 @@ func TestCheapGateAndReadinessRefusalsAreReportedTogether(t *testing.T) {
 	if len(lines) == 0 || !strings.HasSuffix(fed, "not ready:\n"+strings.Join(lines, "\n")) {
 		t.Fatalf("feedback does not end with the readiness refusal %q:\n%s", lines, fed)
 	}
-	for _, want := range []string{"sourced decision 1 (\"A\"): no evidence and no uncertainty", "Decision check: ", "Literal check: "} {
+	for _, want := range []string{"Decision check: ", "Literal check: "} {
 		if !strings.Contains(fed, want) {
 			t.Fatalf("feedback lacks %q:\n%s", want, fed)
 		}
@@ -109,25 +114,44 @@ func TestCheapGateAndReadinessRefusalsAreReportedTogether(t *testing.T) {
 	}
 }
 
-// Fixing some of the refused gates each round is progress: the shaping goes on to a fourth
-// submission and is accepted, although the first refusing gate is the same every round.
+// Fixing some of the refused rule gates each round is progress: the shaping goes on to a fourth
+// submission and is accepted, although the first refusing gate is the same every round and no
+// model check runs while rule checks fail.
 func TestFixingSomeGatesEachRoundIsNotStoppedEarly(t *testing.T) {
 	parallel(t)
-	bad := shpFiles()
-	bad["decisions"] = []any{map[string]any{"decision": "A"}}
-	f := newShpFx(t, shpSubmit("c1", shpRevision(bad, 1)), shpSubmit("c2", shpRevision(bad, 2)), shpSubmit("c3", shpRevision(bad, 3)), shpSubmit("c4", shpFiles()), shpAck("ack"))
+	withControls := func(base map[string]any, badEvidence bool) map[string]any {
+		files := append([]any{}, base["files"].([]any)...)
+		if badEvidence {
+			intent := strings.Replace(shpScopedIntentMD,
+				"- Non-integers raise TypeError. (source: request)",
+				"- Non-integers raise TypeError. (evidence: no/such/file.go) (source: request)", 1)
+			files[0] = map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intent}
+		}
+		files = append(files, map[string]any{
+			"path":    ".kogen/intents/is-even/controls.json",
+			"content": `{"correct":{"files":{"calc.js":"// ok\n"}}}`,
+		})
+		return map[string]any{"files": files, "decisions": []any{map[string]any{"decision": "A"}}}
+	}
+	round1 := withControls(shpFiles(), true)
+	round2 := withControls(shpFiles(), false)
+	clean := shpFiles()
+	cleanFiles := append([]any{}, clean["files"].([]any)...)
+	cleanFiles = append(cleanFiles, map[string]any{
+		"path":    ".kogen/intents/is-even/controls.json",
+		"content": `{"deferred":"no executable property in fixture"}`,
+	})
+	clean["files"] = cleanFiles
+	round3 := map[string]any{"files": cleanFiles, "decisions": []any{map[string]any{"decision": "A"}}}
+	f := newShpFx(t, shpSubmit("c1", round1), shpSubmit("c2", round2), shpSubmit("c3", round3), shpSubmit("c4", clean), shpAck("ack"))
 	var decisions, literals atomic.Int32
-	decision, literal, informal := orderDecisionRefusal(), orderLiteralRefusal(), orderLiteralInformal()
+	informal := orderLiteralInformal()
 	f.Prov.route = func(req map[string]any) *shpStep {
 		switch {
 		case decisionRequest(req):
-			if decisions.Add(1) <= 2 {
-				return &decision
-			}
+			decisions.Add(1)
 		case literalRequest(req):
-			if literals.Add(1) <= 1 {
-				return &literal
-			}
+			literals.Add(1)
 			return &informal
 		}
 		return nil
@@ -136,9 +160,12 @@ func TestFixingSomeGatesEachRoundIsNotStoppedEarly(t *testing.T) {
 	if err != nil || exit != 0 {
 		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 	}
-	want := fmt.Sprint([][]string{{"decision_record", "decision_check", "literal_check"}, {"decision_record", "decision_check"}, {"decision_record"}})
+	want := fmt.Sprint([][]string{{"decision_record", "decision_evidence", "contract_review"}, {"decision_record", "contract_review"}, {"decision_record"}})
 	if got := fmt.Sprint(refusalGates(f)); got != want {
 		t.Fatalf("refusals %s, want %s", got, want)
+	}
+	if gotD, gotL := decisions.Load(), literals.Load(); gotD != 1 || gotL != 1 {
+		t.Fatalf("model check calls: decision=%d literal=%d, want 1 each (only for round 4)", gotD, gotL)
 	}
 }
 

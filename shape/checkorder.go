@@ -2,6 +2,7 @@ package shape
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -200,6 +201,89 @@ func (sh *shaping) reportHeldRecord(text string, out outcome) (string, outcome) 
 	return text, out
 }
 
+// ruleChecks runs every deterministic rule check of the accumulated proposals, the ones
+// check_package lints plus the title rule, before any model check. All failing rules come back
+// as one refusal and no model is called. title holds the title problems of the draft.
+func (sh *shaping) ruleChecks(title []string, before map[string]string) (string, outcome, bool, error) {
+	l, err := sh.lintPackage(map[string]any{})
+	if err != nil {
+		return "", outcome{}, false, err
+	}
+	if len(title) > 0 {
+		if i := slices.IndexFunc(l.gates, func(g lintGate) bool { return g.gate == "intent" }); i >= 0 {
+			l.gates[i].lines = append(slices.Clone(title), l.gates[i].lines...)
+		} else {
+			l.gates = append([]lintGate{{"intent", title}}, l.gates...)
+		}
+	}
+	if pub := sh.publicationProblems(nil); len(pub) > 0 && !slices.ContainsFunc(l.gates, func(g lintGate) bool { return g.gate == "publication" }) {
+		l.gates = append(l.gates, lintGate{"publication", pub})
+	}
+	if len(l.gates) == 0 && sh.heldRecord == nil {
+		return "", outcome{}, false, nil
+	}
+	held := make([]heldRefusal, 0, len(l.gates)+1)
+	if h := sh.heldRecord; h != nil {
+		sh.heldRecord = nil
+		held = append(held, *h)
+	}
+	for _, g := range l.gates {
+		body := strings.Join(g.lines, "\n")
+		switch g.gate {
+		case "decision_evidence":
+			body = evidenceHeadline(len(g.lines)) + "\n" + body
+		case "carried_decisions":
+			body = fmt.Sprintf(carriedDecisionsHeadline, len(g.lines)) + "\n" + body
+		}
+		if len(l.gates) > 1 {
+			body = "[" + g.gate + "]\n" + body
+		}
+		held = append(held, heldRefusal{gate: g.gate, problems: cutProblems(g.lines), items: g.lines, text: body})
+	}
+	has := func(gates ...string) bool {
+		return slices.ContainsFunc(held, func(h heldRefusal) bool { return slices.Contains(gates, h.gate) })
+	}
+	incomplete := slices.ContainsFunc(held, func(h heldRefusal) bool { return h.gate == "intent" }) && len(sh.declaredGaps(sh.proposed)) > 0
+	// A package that passes the early gates is written, as before, so a stopped shaping keeps
+	// its draft; a package that fails one is never written: it may name files it does not own.
+	if !slices.ContainsFunc(held, func(h heldRefusal) bool {
+		return slices.Contains([]string{"intent", "step_ownership", "retained", "publication", "validation"}, h.gate)
+	}) {
+		if err := sh.writeAttempt(sortedKeys(sh.proposed)); err != nil {
+			return "", outcome{}, false, err
+		}
+	}
+	if has("publication") {
+		// A publication refusal retains nothing of its submission.
+		if before == nil {
+			before = map[string]string{}
+		}
+		sh.proposed = before
+		if err := sh.keepProposals(); err != nil {
+			return "", outcome{}, false, err
+		}
+	}
+	text, out, _ := sh.settleHeld(held)
+	if incomplete {
+		if p := sh.priorRefusal; p != nil && p.gate == held[0].gate && slices.Equal(p.problems, sh.lastRefusal) {
+			sh.sameOf = p.attempt
+		}
+		sh.incomplete = true
+		sh.incompleteRefusal = sh.lastCounted
+		sh.pending = sh.lastCounted
+	}
+	if has("intent") {
+		text += "\nEarlier well-formed proposals are retained; submit only corrections."
+	}
+	if has("publication") {
+		text += "\nNo proposals from this submission were retained; earlier proposals are unchanged."
+	}
+	if has("intent", "step_ownership", "publication") {
+		text = sh.invalidHead() + text
+	}
+	return text, out, true, nil
+}
+
 // postSubmitChecks runs the checks after a submission is written: the step self-check, the static
 // checks and the decision, literal and example checks. Each refusing check is held with its
 // problems, in that order, for the combined refusal.
@@ -213,10 +297,8 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 		sh.refused("step_selfcheck", strings.Split(feedback, "\n")[1:])
 		sh.holdText(feedback)
 	}
-	// Scope and self-check refusals still run static checks, but never call a model.
-	eligible := !slices.ContainsFunc(sh.batch, func(h heldRefusal) bool {
-		return h.gate == scopeGate || h.gate == "step_selfcheck"
-	})
+	// Any held rule refusal still runs static checks, but never calls a model.
+	eligible := len(sh.batch) == 0 && sh.heldRecord == nil
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var refusals []modelRefusal

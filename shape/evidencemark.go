@@ -287,9 +287,13 @@ func (sh *shaping) evidenceGate(intent string) (string, outcome, bool, error) {
 		return "", outcome{}, false, nil
 	}
 	sh.refused("decision_evidence", problems)
-	headline := fmt.Sprintf("Decision evidence: %d problem(s) with what the Decisions cite; nothing was published. "+
+	headline := evidenceHeadline(len(problems))
+	return strings.Join(append([]string{headline}, problems...), "\n"), outcome{kind: outInvalid, problems: problems}, true, nil
+}
+
+func evidenceHeadline(n int) string {
+	return fmt.Sprintf("Decision evidence: %d problem(s) with what the Decisions cite; nothing was published. "+
 		"A Decision's (evidence: ...) names files this shaping read or directories it listed, tracked at HEAD, or ran `<command>` for a command this shaping ran, separated by \"; \". "+
 		"Where the repository has no evidence or conflicting evidence, mark the Decision (assumption: <the uncertainty you decided under>) instead. "+
-		"Resubmitting this candidate unchanged is refused again.", len(problems))
-	return strings.Join(append([]string{headline}, problems...), "\n"), outcome{kind: outInvalid, problems: problems}, true, nil
+		"Resubmitting this candidate unchanged is refused again.", n)
 }
