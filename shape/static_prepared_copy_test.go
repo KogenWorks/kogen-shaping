@@ -195,7 +195,7 @@ func pcCountLines(stderr, text string) int {
 }
 
 // TestStaticPreparedCopyReusedByDiff: round 2 changes the step file only; the kept copy is updated
-// by diff, setup does not run again, and the round's copy_ms is near 0.
+// by diff, and setup does not run again.
 func TestStaticPreparedCopyReusedByDiff(t *testing.T) {
 	r := pcSetup(t, false, nil, pcPackages(true, "c1", "c2")...)
 	if exit, err := r.f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
@@ -208,11 +208,8 @@ func TestStaticPreparedCopyReusedByDiff(t *testing.T) {
 	if len(events) < 2 {
 		t.Fatalf("static_checks events %d, want at least 2", len(events))
 	}
-	if ms, _ := events[0]["copy_ms"].(float64); ms < 300 {
-		t.Errorf("round 1 copy_ms %v, want at least the stub delay 300", events[0]["copy_ms"])
-	}
-	if ms, _ := events[1]["copy_ms"].(float64); ms >= 300 {
-		t.Errorf("round 2 copy_ms %v, want below the stub delay 300", events[1]["copy_ms"])
+	if events[1]["dir"] != events[0]["dir"] {
+		t.Errorf("round 2 checked in %v, want the round 1 copy %v", events[1]["dir"], events[0]["dir"])
 	}
 	stderr := r.f.Stderr.String()
 	if got := pcCountLines(stderr, "in a fresh copy:"); got != 1 {
