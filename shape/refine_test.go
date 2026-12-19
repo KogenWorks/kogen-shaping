@@ -393,7 +393,7 @@ func TestRefineLargeRepositoryUsesNavigationAndKeepsCompleteOwnedAuthority(t *te
 	for i := 0; i < 16; i++ {
 		var src strings.Builder
 		src.WriteString("package bulk\n")
-		for j := 0; j < signaturePageLimit; j++ {
+		for j := 0; j < 200; j++ {
 			fmt.Fprintf(&src, "func Declaration%d_%d() {}\n", i, j)
 		}
 		f.write(fmt.Sprintf("bulk/source_%d.go", i), src.String())
