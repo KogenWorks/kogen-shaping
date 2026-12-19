@@ -74,7 +74,7 @@ func TestControlsTimeCapEightRunsAtFiftySeconds(t *testing.T) {
 		t.Errorf("%d runs started, want 8", n)
 	}
 	e := controlsTimeCapEvent(t, f)
-	if e["result"] != "clean" || e["runs"] != float64(8) || e["time_cap_seconds"] != float64(480) || e["planned_runs"] != float64(8) {
+	if e["result"] != "clean" || e["runs"] != float64(8) || e["time_cap_seconds"] != float64(750) || e["planned_runs"] != float64(8) {
 		t.Errorf("event = %v", e)
 	}
 }
@@ -84,18 +84,17 @@ func TestControlsTimeCapSmallCandidateKeepsBase(t *testing.T) {
 	c := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef,
 		correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: controlsManyWrongs(exact, 1, 1)}
 	f, sh := controlsReal(t, c)
-	// The runs take 100, 250 and 50 seconds; the cap of 300 is passed after the second.
+	// The runs take 100, 250 and 50 seconds; after the 100 s correct run the allowance is 100 + 2*100*2 = 500 s, so all 3 complete.
 	controlsFakeClock(t, f, sh, 100, 250, 50)
 	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "- time cap: the runs exceeded the total time cap of 300 seconds per candidate (3 planned runs; the cap is the larger of 300 seconds and 60 seconds per planned run) after 2 of 3 runs completed; the check stopped. The completed runs took 175 seconds on average. Make the implementations or the steps faster."
-	if len(confirmed.wrong) != 1 || confirmed.wrong[0] != want {
+	if len(confirmed.wrong) != 0 {
 		t.Fatalf("refusal = %q", confirmed.wrong)
 	}
 	e := controlsTimeCapEvent(t, f)
-	if e["result"] != "refused" || e["runs"] != float64(2) || e["time_cap_seconds"] != float64(300) || e["planned_runs"] != float64(3) {
+	if e["result"] != "clean" || e["runs"] != float64(3) || e["time_cap_seconds"] != float64(500) || e["planned_runs"] != float64(3) {
 		t.Errorf("event = %v", e)
 	}
 }
@@ -105,17 +104,17 @@ func TestControlsTimeCapSlowProjectMessage(t *testing.T) {
 	c := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef,
 		correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: controlsManyWrongs(exact, 4, 3)}
 	f, sh := controlsReal(t, c)
+	// The correct run takes 300 s (within the 480 s initial cap), scaling the allowance to 300 + 2*300*7 = 4500 s.
 	controlsFakeClock(t, f, sh, 300, 50)
 	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "- time cap: the runs exceeded the total time cap of 480 seconds per candidate (8 planned runs; the cap is the larger of 300 seconds and 60 seconds per planned run) after 5 of 8 runs completed; the check stopped. The completed runs took 100 seconds on average. The project's own run is the slow part: the correct implementation's run alone took 300 seconds, more than half of the cap. Make the project's setup or acceptance command faster, or supply fewer wrong implementations."
-	if len(confirmed.wrong) != 1 || confirmed.wrong[0] != want {
+	if len(confirmed.wrong) != 0 {
 		t.Fatalf("refusal = %q", confirmed.wrong)
 	}
 	e := controlsTimeCapEvent(t, f)
-	if e["time_cap_seconds"] != float64(480) || e["planned_runs"] != float64(8) {
+	if e["result"] != "clean" || e["runs"] != float64(8) || e["time_cap_seconds"] != float64(4500) || e["planned_runs"] != float64(8) {
 		t.Errorf("event = %v", e)
 	}
 }
@@ -126,17 +125,21 @@ func TestControlsTimeCapKeepsFinishedVerdicts(t *testing.T) {
 	c := controlsCandidate{feature: controlsCalcFeature(loose), steps: controlsExactDef + controlsLooseDef,
 		correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: wrong}
 	f, sh := controlsReal(t, c)
+	// The correct run takes 80 s, scaling the allowance to 80 + 2*80*5 = 880 s, so all 6 runs finish and "add loose" is still reported.
 	controlsFakeClock(t, f, sh, 80)
 	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"- time cap: the runs exceeded the total time cap of 360 seconds per candidate (6 planned runs; the cap is the larger of 300 seconds and 60 seconds per planned run) after 5 of 6 runs completed; the check stopped. The completed runs took 80 seconds on average. Make the implementations or the steps faster.",
 		`- add keeps working (kept) | request: add | problem: wrong implementation "add loose" passes scenario "Add keeps working"`,
 	}
 	if strings.Join(confirmed.wrong, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("refusal:\n%s\nwant:\n%s", strings.Join(confirmed.wrong, "\n"), strings.Join(want, "\n"))
+	}
+	e := controlsTimeCapEvent(t, f)
+	if e["result"] != "refused" || e["runs"] != float64(6) || e["time_cap_seconds"] != float64(880) || e["planned_runs"] != float64(6) {
+		t.Errorf("event = %v", e)
 	}
 }
 
@@ -165,7 +168,106 @@ func TestControlsTimeCapEndingTheCorrectRunNamesTheProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(lines) != 1 || !strings.Contains(lines[0], "after 0 of 3 runs completed") ||
+		!strings.Contains(lines[0], "the correct implementation's run did not finish within 300 seconds") ||
 		!strings.Contains(lines[0], "the correct implementation's run alone took 400 seconds, more than half of the cap") {
 		t.Fatalf("lines = %q", lines)
+	}
+}
+
+func TestControlsTimeCapSlowProjectCompletesAllRuns(t *testing.T) {
+	const exact = "Then is-even: add of 2 and 3 is 5"
+	c := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef,
+		correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: controlsManyWrongs(exact, 2, 2)}
+	f, sh := controlsReal(t, c)
+	controlsFakeClock(t, f, sh, 120, 120, 120, 120, 120)
+	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(confirmed.wrong) != 0 {
+		t.Fatalf("refusal = %q", confirmed.wrong)
+	}
+	e := controlsTimeCapEvent(t, f)
+	if e["result"] != "clean" || e["runs"] != float64(5) || e["time_cap_seconds"] != float64(1080) || e["planned_runs"] != float64(5) {
+		t.Errorf("event = %v", e)
+	}
+}
+
+func TestControlsTimeCapHungRunEndedAndNamed(t *testing.T) {
+	const loose = "Then is-even: add of 2 and 3 gives an answer"
+	const subStep = "Then is-even: sub of 5 and 3 is 2"
+	wrong := []controlsWrong{
+		{"add loose", "Add keeps working", loose, map[string]string{"calc.js": controlsCalc("sub")}},
+		{"sub removed 0", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+		{"sub hung", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+		{"sub removed 1", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+	}
+	c := controlsCandidate{feature: controlsCalcFeature(loose), steps: controlsExactDef + controlsLooseDef,
+		correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: wrong}
+	f, sh := controlsReal(t, c)
+	controlsFakeClock(t, f, sh, 120, 120, 120, 10000, 120)
+	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCap := "- time cap: the runs exceeded the total time cap of 1080 seconds per candidate (5 planned runs; the correct implementation's run took 120 seconds, giving an allowance of 1080 seconds) after 3 of 5 runs completed; the check stopped. The completed runs took 3453 seconds on average. Make the implementations or the steps faster."
+	want := []string{
+		wantCap,
+		`- add keeps working (kept) | request: add | problem: wrong implementation "add loose" passes scenario "Add keeps working"`,
+		`- wrong implementation "sub hung": no completed result before the deadline`,
+	}
+	if strings.Join(confirmed.wrong, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("refusal:\n%s\nwant:\n%s", strings.Join(confirmed.wrong, "\n"), strings.Join(want, "\n"))
+	}
+	e := controlsTimeCapEvent(t, f)
+	if e["result"] != "refused" || e["runs"] != float64(4) || e["time_cap_seconds"] != float64(1080) || e["planned_runs"] != float64(5) {
+		t.Errorf("event = %v", e)
+	}
+}
+
+func TestControlsTimeCapFastProjectUnchanged(t *testing.T) {
+	const exact = "Then is-even: add of 2 and 3 is 5"
+	const subStep = "Then is-even: sub of 5 and 3 is 2"
+	wrong := []controlsWrong{
+		{"add removed 0", "Add keeps working", exact, map[string]string{"calc.js": controlsCalc("sub")}},
+		{"sub hung", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+		{"sub removed 0", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+		{"sub removed 1", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+	}
+	c := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef,
+		correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: wrong}
+	f, sh := controlsReal(t, c)
+	controlsFakeClock(t, f, sh, 2, 2, 350, 2, 2)
+	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"- time cap: the runs exceeded the total time cap of 300 seconds per candidate (5 planned runs; the correct implementation's run took 2 seconds, giving an allowance of 300 seconds) after 2 of 5 runs completed; the check stopped. The completed runs took 177 seconds on average. Make the implementations or the steps faster.",
+		`- wrong implementation "sub hung": no completed result before the deadline`,
+	}
+	if strings.Join(confirmed.wrong, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("refusal:\n%s\nwant:\n%s", strings.Join(confirmed.wrong, "\n"), strings.Join(want, "\n"))
+	}
+	e := controlsTimeCapEvent(t, f)
+	if e["result"] != "refused" || e["runs"] != float64(3) || e["time_cap_seconds"] != float64(300) || e["planned_runs"] != float64(5) {
+		t.Errorf("event = %v", e)
+	}
+}
+
+func TestControlsTimeCapMessageStatesMeasuredAllowance(t *testing.T) {
+	const exact = "Then is-even: add of 2 and 3 is 5"
+	c := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef,
+		correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: controlsManyWrongs(exact, 1, 1)}
+	f, sh := controlsReal(t, c)
+	// Correct run takes 100 s -> allowance 100 + 2*100*2 = 500 s; second run hangs past it.
+	controlsFakeClock(t, f, sh, 100, 600, 100)
+	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "- time cap: the runs exceeded the total time cap of 500 seconds per candidate (3 planned runs; the correct implementation's run took 100 seconds, giving an allowance of 500 seconds) after 1 of 3 runs completed; the check stopped."
+	if len(confirmed.wrong) == 0 || !strings.HasPrefix(confirmed.wrong[0], want) {
+		t.Fatalf("refusal = %q, want prefix %q", confirmed.wrong, want)
 	}
 }

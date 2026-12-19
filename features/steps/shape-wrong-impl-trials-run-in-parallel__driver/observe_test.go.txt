@@ -39,10 +39,12 @@ func TestParallelWrongTrialsObservation(t *testing.T) {
 	sh.s.Stderr = os.Stderr
 	sh.cfg.Acceptance.Run = "sh wrap.sh " + ShellQuote(out) + " " + mode
 	if mode == "deadline" {
-		// Only the idle part of the budget is skipped, once the correct run has ended.
+		// Only the idle part of the budget is skipped, once the wrong batch starts.
+		marker := filepath.Join(out, "wrong-started")
+		sh.cfg.Setup = []string{`if [ "$(cat arm)" != correct ]; then : > ` + ShellQuote(marker) + `; fi`}
 		clock := func() time.Time {
 			now := time.Now()
-			if raw, e := os.ReadFile(filepath.Join(out, "log")); e == nil && strings.Contains(string(raw), "correct end") {
+			if _, e := os.Stat(marker); e == nil {
 				return now.Add(controlsTimeCap - 15*time.Second)
 			}
 			return now

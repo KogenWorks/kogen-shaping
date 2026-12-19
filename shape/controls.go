@@ -987,7 +987,7 @@ func (x controlsExec) run(ctx context.Context, expected []project.Scenario, narr
 		if err != nil {
 			return 0, false, err
 		}
-		if r.TimedOut {
+		if r.TimedOut || (!deadline.IsZero() && deadline.Sub(x.clock()) <= 0) {
 			res.cutOff = true
 			return 0, false, nil
 		}
@@ -1479,6 +1479,9 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 	var confirmed contractConfirmed
 	if len(lines) > 0 {
 		result = "refused"
+		if plan.seconds > 0 {
+			seconds = plan.seconds
+		}
 		confirmed = contractConfirmed{wrong: lines, wrongHeadline: wrongHeadline(countProblemLines(lines), sh.slug, seconds)}
 	}
 	recorded := lines
@@ -1819,17 +1822,28 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	deadline := begin.Add(timeCap)
 	evidence := []controlsEvidence{}
 	var correctTook time.Duration
+	correctDone := false
+	remainingAcceptance := 0
+	for _, w := range cf.wrong {
+		if w.check == "" {
+			remainingAcceptance++
+		}
+	}
 	runs := make([]controlsRunResult, 0, n)
 	// Only the trusted qualification fixture can opt in, and only for exactly two
 	// wrong witnesses. The full reference is always a batch of one.
 	paired := sh.trialWrongPair && len(cf.wrong) == 2
 	concurrent := min(runtime.GOMAXPROCS(0), len(cf.wrong)) > 1
 	timeLine := func(completed int) []string {
-		line := fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs; the cap is the larger of %d seconds and %d seconds per planned run) after %d of %d runs completed; the check stopped.",
-			seconds, n, int(base/time.Second), int(controlsTimePerRun/time.Second), completed, n)
+		detail := fmt.Sprintf("the correct implementation's run did not finish within %d seconds", seconds)
+		if correctDone {
+			detail = fmt.Sprintf("the correct implementation's run took %d seconds, giving an allowance of %d seconds", int(correctTook.Seconds()), seconds)
+		}
+		line := fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs; %s) after %d of %d runs completed; the check stopped.",
+			seconds, n, detail, completed, n)
 		if checkRuns > 0 {
-			line = fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs; the cap is the larger of %d seconds and %d seconds per planned run, plus %d seconds for each of %d configured-check runs) after %d of %d runs completed; the check stopped.",
-				seconds, n, int(base/time.Second), int(controlsTimePerRun/time.Second), int(controlsTimePerCheckRun/time.Second), checkRuns, completed, n)
+			line = fmt.Sprintf("- time cap: the runs exceeded the total time cap of %d seconds per candidate (%d planned runs, %d configured-check runs; %s) after %d of %d runs completed; the check stopped.",
+				seconds, n, checkRuns, detail, completed, n)
 		}
 		rejected := controlsFinishedRejected(props, cf, scenarios, feature, runs, stepFiles)
 		if concurrent {
@@ -1842,7 +1856,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		}
 		line += fmt.Sprintf(" The completed runs took %d seconds on average.", average)
 		took := correctTook
-		if len(runs) == 0 {
+		if !correctDone {
 			// The cap ended the correct run itself: it ran for everything elapsed so far.
 			took = sh.ev.clock().Sub(begin)
 		}
@@ -1964,7 +1978,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			}
 			if result.cutOff {
 				cutOff = true
-				if width > 1 {
+				if index > 0 {
 					// Keep the slot so a completed peer's verdict is still associated
 					// with its own witness when formatting the cutoff diagnostics.
 					runs = append(runs, result)
@@ -1991,6 +2005,13 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 				continue
 			}
 			correctTook = sh.ev.clock().Sub(begin)
+			correctDone = true
+			if measured := correctTook + 2*correctTook*time.Duration(remainingAcceptance) + time.Duration(checkRuns)*controlsTimePerCheckRun; measured > timeCap {
+				timeCap = measured
+				seconds = int(timeCap / time.Second)
+				plan.seconds = seconds
+				deadline = begin.Add(timeCap)
+			}
 			if lines := controlsUnreachable(props, scenarios, feature, result); len(lines) > 0 {
 				plan.reference = referenceFailureLines(props, scenarios, feature, result)
 				return lines, evidence, plan, nil

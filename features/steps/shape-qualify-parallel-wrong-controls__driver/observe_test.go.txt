@@ -25,8 +25,8 @@ func TestTwoWitnessQualification(t *testing.T) {
  sh.cfg.Setup=[]string{cmd+"setup "+ShellQuote(out)+" "+mode}
  sh.cfg.Acceptance.Run=cmd+"test "+ShellQuote(out)+" "+mode
  if mode=="deadline" {
-  // Compress only the idle portion of the absolute budget, after reference pass.
-  clock:=func() time.Time { now:=time.Now(); if _,e:=os.Stat(filepath.Join(out,"correct.ndjson"));e==nil {return now.Add(controlsTimeCap-5*time.Second)};return now }
+  // Compress only the idle portion of the absolute budget, after wrong setup begins.
+  clock:=func() time.Time { now:=time.Now(); if _,e:=os.Stat(filepath.Join(out,"add-setup.json"));e==nil {return now.Add(controlsTimeCap-5*time.Second)};return now }
   sh.ev,err=NewEvidenceWithClock(filepath.Join(f.Root,".kogen/local/shaping",shpSlug),shpSlug,clock);if err!=nil {t.Fatal(err)}
  }
  sc:=mustScenarios(t,c.feature); started:=0

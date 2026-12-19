@@ -1,0 +1,130 @@
+package shape
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func witmObserve(t *testing.T, c controlsCandidate, seconds []int) map[string]any {
+	f, sh := controlsReal(t, c)
+	base := time.Unix(1_800_000_000, 0)
+	now := func() time.Time {
+		raw, _ := os.ReadFile(filepath.Join(f.Aux, "trace"))
+		n := strings.Count(string(raw), "\n")
+		total := 0
+		for i := 0; i < n && i < len(seconds); i++ {
+			total += seconds[i]
+		}
+		return base.Add(time.Duration(total) * time.Second)
+	}
+	ev, err := NewEvidenceWithClock(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug), shpSlug, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh.ev = ev
+	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h-witm")
+	obs := map[string]any{
+		"error":   "",
+		"refusal": append([]string{}, confirmed.wrong...),
+		"runs":    strings.Count(f.Stderr.String(), "kogen: wrong-implementation check: run "),
+	}
+	if err != nil {
+		obs["error"] = err.Error()
+	}
+	obs["event_result"], obs["event_runs"], obs["time_cap_seconds"], obs["planned_runs"], obs["controls"] = "", 0, 0, 0, []any{}
+	file, oerr := os.Open(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug, "events.ndjson"))
+	if oerr == nil {
+		defer file.Close()
+		sc := bufio.NewScanner(file)
+		sc.Buffer(make([]byte, 1<<20), 1<<24)
+		for sc.Scan() {
+			var e map[string]any
+			if json.Unmarshal(sc.Bytes(), &e) == nil && e["event"] == "wrong_implementation_check" {
+				obs["event_result"], obs["event_runs"] = e["result"], e["runs"]
+				if v, ok := e["time_cap_seconds"]; ok {
+					obs["time_cap_seconds"] = v
+				}
+				if v, ok := e["planned_runs"]; ok {
+					obs["planned_runs"] = v
+				}
+				if v, ok := e["controls"]; ok {
+					obs["controls"] = v
+				}
+			}
+		}
+	}
+	return obs
+}
+
+func witmWrongs(addN, subN int) []controlsWrong {
+	const exact, subStep = "Then is-even: add of 2 and 3 is 5", "Then is-even: sub of 5 and 3 is 2"
+	var out []controlsWrong
+	for i := 0; i < addN; i++ {
+		out = append(out, controlsWrong{fmt.Sprintf("add removed %d", i), "Add keeps working", exact, map[string]string{"calc.js": controlsCalc("sub")}})
+	}
+	for i := 0; i < subN; i++ {
+		out = append(out, controlsWrong{fmt.Sprintf("sub removed %d", i), "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}})
+	}
+	return out
+}
+
+func TestWrongImplTimeMeasuredAcceptance(t *testing.T) {
+	out := os.Getenv("WITM_OUT")
+	if out == "" {
+		t.Fatal("WITM_OUT must be set")
+	}
+	const exact, loose, subStep = "Then is-even: add of 2 and 3 is 5", "Then is-even: add of 2 and 3 gives an answer", "Then is-even: sub of 5 and 3 is 2"
+	correct := map[string]string{"calc.js": controlsCalc("add", "sub")}
+	obs := map[string]any{}
+
+	// 1. Slow project: 5 planned runs at 120 seconds each completes cleanly.
+	obs["slow_completes"] = witmObserve(t, controlsCandidate{
+		feature: controlsCalcFeature(exact),
+		steps:   controlsExactDef,
+		correct: correct,
+		wrong:   witmWrongs(2, 2),
+	}, []int{120, 120, 120, 120, 120})
+
+	// 2. Slow project with a hung wrong implementation: ends on time, names "sub hung", keeps finished verdicts.
+	slowHangWrongs := []controlsWrong{
+		{"add loose", "Add keeps working", loose, map[string]string{"calc.js": controlsCalc("sub")}},
+		{"sub removed 0", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+		{"sub hung", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+		{"sub removed 1", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+	}
+	obs["slow_hangs"] = witmObserve(t, controlsCandidate{
+		feature: controlsCalcFeature(loose),
+		steps:   controlsExactDef + controlsLooseDef,
+		correct: correct,
+		wrong:   slowHangWrongs,
+	}, []int{120, 120, 120, 10000, 120})
+
+	// 3. Fast project (2 s runs) with a hung wrong implementation (350 s): ended within today's 300 s cap.
+	fastHangWrongs := []controlsWrong{
+		{"add removed 0", "Add keeps working", exact, map[string]string{"calc.js": controlsCalc("sub")}},
+		{"sub hung", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+		{"sub removed 0", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+		{"sub removed 1", "Sub keeps working", subStep, map[string]string{"calc.js": controlsCalc("add")}},
+	}
+	obs["fast_hangs"] = witmObserve(t, controlsCandidate{
+		feature: controlsCalcFeature(exact),
+		steps:   controlsExactDef,
+		correct: correct,
+		wrong:   fastHangWrongs,
+	}, []int{2, 2, 350, 2, 2})
+
+	b, err := json.MarshalIndent(obs, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

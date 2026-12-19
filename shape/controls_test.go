@@ -579,7 +579,7 @@ func TestWrongImplementationCaps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "- time cap: the runs exceeded the total time cap of 300 seconds per candidate (3 planned runs; the cap is the larger of 300 seconds and 60 seconds per planned run) after 1 of 3 runs completed; the check stopped. The completed runs took 400 seconds on average. The project's own run is the slow part: the correct implementation's run alone took 400 seconds, more than half of the cap. Make the project's setup or acceptance command faster, or supply fewer wrong implementations."
+		want := "- time cap: the runs exceeded the total time cap of 300 seconds per candidate (3 planned runs; the correct implementation's run did not finish within 300 seconds) after 0 of 3 runs completed; the check stopped. The completed runs took 0 seconds on average. The project's own run is the slow part: the correct implementation's run alone took 400 seconds, more than half of the cap. Make the project's setup or acceptance command faster, or supply fewer wrong implementations."
 		if len(lines) != 1 || lines[0] != want || started != 1 {
 			t.Fatalf("lines = %q, %d runs started", lines, started)
 		}

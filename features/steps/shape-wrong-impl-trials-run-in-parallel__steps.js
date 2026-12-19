@@ -42,7 +42,7 @@ Then(p + 'the trials ran one after another in order', function () {
 Then(p + 'Shape reports the controls time cap', function () {
   const o = this.observed, lines = o.result.lines;
   assert.ok(lines.length > 0, `no problem line: ${JSON.stringify(o.result)}`);
-  assert.match(lines[0], /^- time cap: the runs exceeded the total time cap of 300 seconds per candidate \(5 planned runs; the cap is the larger of 300 seconds and 60 seconds per planned run\) after \d+ of 5 runs completed; the check stopped\./, `first line: ${lines[0]}`);
+  assert.match(lines[0], /^- time cap: the runs exceeded the total time cap of 300 seconds per candidate \(5 planned runs; the correct implementation's run took \d+ seconds, giving an allowance of 300 seconds\) after \d+ of 5 runs completed; the check stopped\./, `first line: ${lines[0]}`);
   assert.ok(lines.includes('- wrong implementation "w4": no completed result before the deadline'), `the trial that passed the deadline is not reported missing: ${JSON.stringify(lines)}`);
   assert.ok(o.arms.w4 && o.arms.w4.start !== undefined && o.arms.w4.end === undefined, `w4 should have started and not ended: ${JSON.stringify(o.arms)}`);
 });
