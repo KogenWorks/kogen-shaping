@@ -390,8 +390,13 @@ func TestRefineSummaryAtDisplayLimit(t *testing.T) {
 func TestRefineLargeRepositoryUsesNavigationAndKeepsCompleteOwnedAuthority(t *testing.T) {
 	parallel(t)
 	f := newRefFx(t, refOpts{}, refSubmit("c1", refIntentPath, refTitled))
-	for i := 0; i < 1600; i++ {
-		f.write(fmt.Sprintf("bulk/source_%d.go", i), fmt.Sprintf("package bulk\nfunc Declaration%d() {}\n", i))
+	for i := 0; i < 16; i++ {
+		var src strings.Builder
+		src.WriteString("package bulk\n")
+		for j := 0; j < signaturePageLimit; j++ {
+			fmt.Fprintf(&src, "func Declaration%d_%d() {}\n", i, j)
+		}
+		f.write(fmt.Sprintf("bulk/source_%d.go", i), src.String())
 	}
 	f.git("add", "bulk")
 	f.git("commit", "-qm", "Add unrelated repository files")
@@ -402,7 +407,7 @@ func TestRefineLargeRepositoryUsesNavigationAndKeepsCompleteOwnedAuthority(t *te
 	reqs := f.Prov.requests()
 	body := shpBody(reqs[0])
 	shpContains(t, "navigation", body, "Context navigation: ")
-	if strings.Contains(body, "Context index: ") || len(body) >= 100000 {
+	if strings.Contains(body, "Context index: ") || strings.Contains(body, "bulk/") || strings.Contains(body, "Declaration") || len(body) >= 100000 {
 		t.Fatalf("unrelated repository material entered mandatory input: %d bytes", len(body))
 	}
 	for _, p := range []string{refIntentPath, refFeaturePath, refStepPath} {
