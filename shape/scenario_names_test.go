@@ -53,4 +53,14 @@ func TestContextBlocksTellTheShaperTheScenarioNames(t *testing.T) {
 	if got := first("Add calc.is_even(n)."); strings.Contains(got, "copied exactly") {
 		t.Fatalf("a request without names got the block")
 	}
+	const note = "These numbered acceptance items have no `Outcome:` clause."
+	if got := first(scenarioNamesRequest); strings.Contains(got, note) {
+		t.Fatalf("items with outcomes got the note")
+	}
+	got := first("Add the flag.\n\n## Acceptance\n1. A. Outcome: x is 1.\n2. The flag.\n")
+	shpContains(t, "block", got, note)
+	shpContains(t, "block", got, "\n2. The flag.\n")
+	if strings.Contains(got, "1. A. Outcome") && strings.Count(got, "1. A. Outcome") != 1 {
+		t.Fatalf("item with an outcome listed in the note")
+	}
 }

@@ -39,21 +39,16 @@ import (
 // token may not be a path; Shape's model gates see a wrong path.
 
 var (
-	requestHeadingRe = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$`)
-	requestItemRe    = regexp.MustCompile(`^\s*(\d+)[.)]\s+(.*)$`)
-	requestOutcomeRe = regexp.MustCompile(`(?is)\boutcome:\s*(.*)$`)
-	// requestObservableRe recognises a sentence that states a result a user can observe, for a
-	// scenario that does not say `Outcome:`: a result sentence, a passive observable verb, or an
-	// active one such as returns, prints, records, exits, equals, shows, reports, writes.
-	requestObservableRe = regexp.MustCompile(`(?i)\b(?:the\s+results?\s+(?:is|are)|results?\s+in|(?:is|are|was|were|be)\s+(?:not\s+)?(?:printed|refused|rejected|returned|recorded|written|shown|reported|logged|displayed|made|stored|exited)|(?:returns?|prints?|records?|exits?|equals?|shows?|reports?|writes?|outputs?|refuses?|rejects?|logs?|displays?|emits?|contains?|produces?|gets|receives?|sees?)\b)`)
-	requestWrongImplRe  = regexp.MustCompile(`(?i)\bwrong-implementation\b.*$`)
-	requestBacktickRe   = regexp.MustCompile("`([^`\n]+)`")
-	requestPathRe       = regexp.MustCompile(`^(?:\./)?[A-Za-z0-9_@+-][A-Za-z0-9_@+./-]*$`)
-	requestExtRe        = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9]*$`)
-	requestIdentRe      = regexp.MustCompile(`^[a-z][A-Za-z0-9_]*\.[A-Z][A-Za-z0-9_]*$`)
-	requestNegationRe   = regexp.MustCompile(`(?i)\b(?:not|never|without|avoid|no)\b|n't\b`)
-	requestWordRe       = regexp.MustCompile(`[\p{L}\p{N}_]+`)
-	requestSentenceRe   = regexp.MustCompile(`[.!?]+(?:\s+|$)`)
+	requestHeadingRe  = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$`)
+	requestItemRe     = regexp.MustCompile(`^\s*(\d+)[.)]\s+(.*)$`)
+	requestOutcomeRe  = regexp.MustCompile(`(?is)\boutcome:\s*(.*)$`)
+	requestBacktickRe = regexp.MustCompile("`([^`\n]+)`")
+	requestPathRe     = regexp.MustCompile(`^(?:\./)?[A-Za-z0-9_@+-][A-Za-z0-9_@+./-]*$`)
+	requestExtRe      = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9]*$`)
+	requestIdentRe    = regexp.MustCompile(`^[a-z][A-Za-z0-9_]*\.[A-Z][A-Za-z0-9_]*$`)
+	requestNegationRe = regexp.MustCompile(`(?i)\b(?:not|never|without|avoid|no)\b|n't\b`)
+	requestWordRe     = regexp.MustCompile(`[\p{L}\p{N}_]+`)
+	requestSentenceRe = regexp.MustCompile(`[.!?]+(?:\s+|$)`)
 )
 
 const (
@@ -83,8 +78,6 @@ type requestScenario struct {
 	text    string
 	name    string // the text before `Outcome:`
 	outcome string
-	// implicit is set when outcome is the sentence that states a result without `Outcome:`.
-	implicit bool
 }
 
 // at names the scenario and its request line in a finding.
@@ -126,15 +119,6 @@ func requestScenarios(request string) []requestScenario {
 		if m := requestOutcomeRe.FindStringSubmatchIndex(out[i].text); m != nil {
 			out[i].outcome = strings.TrimSpace(out[i].text[m[2]:m[3]])
 			out[i].name = strings.TrimSpace(strings.TrimRight(strings.TrimSpace(out[i].text[:m[0]]), ".:;- "))
-			continue
-		}
-		// No `Outcome:`: a sentence that states a result a user can observe still counts. The
-		// wrong-implementation note is not an outcome of the scenario.
-		for _, sentence := range requestSentenceRe.Split(requestWrongImplRe.ReplaceAllString(out[i].text, ""), -1) {
-			if requestObservableRe.MatchString(sentence) {
-				out[i].outcome, out[i].implicit = strings.TrimSpace(sentence), true
-				break
-			}
 		}
 	}
 	return out
@@ -253,10 +237,6 @@ func requestFindings(root, request string) []string {
 			lines = append(lines, fmt.Sprintf("scenario %s has a %d-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading", sc.at(), n))
 		}
 		if sc.outcome == "" {
-			lines = append(lines, fmt.Sprintf("scenario %s states no observable outcome: add \"Outcome:\" followed by what a user can observe", sc.at()))
-			continue
-		}
-		if sc.implicit {
 			continue
 		}
 		key := outcomeKey(sc.outcome)
@@ -345,7 +325,7 @@ func checkRequest(s *sys.Session, root string, cfg *project.Config, request stri
 func requestScenarioNames(request string) []string {
 	var names []string
 	for _, sc := range requestScenarios(request) {
-		if sc.outcome != "" && sc.name != "" && !sc.implicit {
+		if sc.outcome != "" && sc.name != "" {
 			names = append(names, sc.name)
 		}
 	}

@@ -1,7 +1,6 @@
 package shape
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,14 +29,10 @@ func TestRequestFindingsOutcomes(t *testing.T) {
 		{"clean", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: is_even(3) returns false."), nil},
 		{"same words", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: is_even(4) returns true."), []string{"scenarios 1 (request line 4) and 2 (request line 5) have the same observable outcome"}},
 		{"other words", request("1. A. Outcome: is_even(4) returns true.", "2. B. Outcome: true is returned by is_even(4)."), []string{"scenarios 1 (request line 4) and 2 (request line 5)"}},
-		{"no outcome", request("1. A. Outcome: x is 1.", "2. B."), []string{"scenario 2 (request line 5) states no observable outcome"}},
-		{"empty outcome", request("1. A. Outcome:"), []string{"scenario 1 (request line 4) states no observable outcome"}},
+		{"no outcome", request("1. A. Outcome: x is 1.", "2. B."), nil},
+		{"empty outcome", request("1. A. Outcome:"), nil},
 		{"wrapped item line", request("1. A.", "   Outcome: x is 1."), nil},
-		{"notes after the list", request("1. A.", "2. B.", "3. C.", "", "Notes for item 1. Check: x. Outcome: a is 1.", "", "Notes for item 2. Outcome: b is 2."), []string{
-			"scenario 1 (request line 4) states no observable outcome",
-			"scenario 2 (request line 5) states no observable outcome",
-			"scenario 3 (request line 6) states no observable outcome",
-		}},
+		{"notes after the list", request("1. A.", "2. B.", "3. C.", "", "Notes for item 1. Check: x. Outcome: a is 1.", "", "Notes for item 2. Outcome: b is 2."), nil},
 		{"one line after the list is a note, not part of the item", request("1. A. Outcome: x is 1.", "", "All scenarios run offline."), nil},
 		{"long name", request("1. " + strings.Repeat("word ", 50) + "Outcome: x is 1."), []string{"scenario 1 (request line 4) has a 249-character name: a scenario name must be one short sentence because acceptance.feature must declare it exactly; put details under a separate heading"}},
 		{"name at the limit", request("1. " + strings.Repeat("a", 200) + ". Outcome: x is 1."), nil},
@@ -191,11 +186,9 @@ func TestRequestParagraphAfterBlankLineEndsTheList(t *testing.T) {
 		t.Errorf("item after a note: %+v", later)
 	}
 
-	// (d) a scenario with no outcome is still refused.
-	got := requestFindings(root, req("1. A.\n\n"+note))
-	want := "scenario 1 (request line 4) states no observable outcome: add \"Outcome:\" followed by what a user can observe"
-	if len(got) != 1 || got[0] != want {
-		t.Errorf("findings %q, want %q", got, want)
+	// (d) a scenario with no outcome is not refused.
+	if got := requestFindings(root, req("1. A.\n\n"+note)); len(got) != 0 {
+		t.Errorf("findings %q, want none", got)
 	}
 
 	// Without a blank line the text is a lazy continuation and is appended.
@@ -218,37 +211,9 @@ func TestRequestLazyLineAfterIndentedContinuation(t *testing.T) {
 	}
 }
 
-func TestRequestFindingsImplicitOutcomes(t *testing.T) {
-	root := t.TempDir()
-	accept := func(items ...string) string {
-		return "Change the shape package.\n\n## Acceptance\n" + strings.Join(items, "\n") + "\n"
-	}
-	passing := map[string]string{
-		"reference repair": accept(
-			"1. A scripted shaper round ends at 1300 seconds and the contract review reports a failing reference with a named command and exit code. The refusal given to the shaper contains that command, the exit code and the first failing assertion lines, and a second shaper request is made. Wrong-implementation: a build that refuses on the first red reference makes no second request.",
-			"2. The second request fixes the reference and the draft passes. The result is a passing Intent. Wrong-implementation: a build that refuses on the first red reference returns the refusal.",
-			"3. The second request does not fix it. The refusal text equals today's text plus the line `reference and test were not repaired in the extra round`, and the client saw two requests. Wrong-implementation: a build that keeps repairing sees more than two requests.",
-			"4. A refusal that is not about the reference (a contradicting scenario) gets no extra round. Wrong-implementation: a build that grants the extra round makes a second request here."),
-		"request check": accept(
-			"1. A request that demands an edit to a protected file is repaired: the edit demand is gone, a limit line states the file, `request repaired:` is printed, and the fake client receives the repaired text. Wrong-implementation: a build that passes the original text fails.",
-			"2. A request with two scenarios that have the same observable outcome is refused with a `request/needs_rewrite:` line naming both scenario numbers, and the fake client records zero calls.",
-			"3. A request with a scenario that has no observable outcome is refused with a `request/needs_rewrite:` line naming that scenario number, and the fake client records zero calls.",
-			"4. A request that names a path which does not exist is refused with a `request/needs_rewrite:` line that contains that path, and the fake client records zero calls.",
-			"5. A clean request produces the same events and text as the golden recorded from today's behaviour, and the repaired line is not printed."),
-	}
-	for name, request := range passing {
-		if got := requestFindings(root, request); len(got) != 0 {
-			t.Errorf("%s: refused: %q", name, got)
-		}
-	}
-	got := requestFindings(root, accept("1. Handle the edge case.", "2. Make it faster.", "3. Handle it. Wrong-implementation: a build that returns nothing."))
-	if len(got) != 3 {
-		t.Fatalf("findings %q, want 3", got)
-	}
-	for i, line := range got {
-		want := fmt.Sprintf("scenario %d (request line %d) states no observable outcome: add \"Outcome:\" followed by what a user can observe", i+1, i+4)
-		if line != want {
-			t.Errorf("finding %q, want %q", line, want)
-		}
+func TestRequestFindingsPlainItemsAreNotRefused(t *testing.T) {
+	request := "Change the shape package.\n\n## Acceptance\n1. Handle the edge case.\n2. Make it faster.\n3. Handle it. Wrong-implementation: a build that returns nothing.\n"
+	if got := requestFindings(t.TempDir(), request); len(got) != 0 {
+		t.Fatalf("got %q, want no findings", got)
 	}
 }

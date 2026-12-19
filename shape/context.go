@@ -470,6 +470,19 @@ func contextBlocks(p promptInput) ([]any, error) {
 		}
 		b.WriteString("\n")
 	}
+	var noOutcome []string
+	for _, sc := range requestScenarios(p.state.Request) {
+		if sc.outcome == "" {
+			noOutcome = append(noOutcome, sc.number+". "+sc.text+"\n")
+		}
+	}
+	if len(noOutcome) > 0 {
+		b.WriteString("These numbered acceptance items have no `Outcome:` clause. State each item's outcome in acceptance.feature from its text, and submit a `questions` entry if the item truly states none:\n")
+		for _, n := range noOutcome {
+			b.WriteString(n)
+		}
+		b.WriteString("\n")
+	}
 	if p.evidence != nil {
 		line, err := p.evidence.contextLine()
 		if err != nil {
