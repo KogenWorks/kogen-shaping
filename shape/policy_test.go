@@ -192,3 +192,19 @@ func TestRealEntryPointGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestShaperOneTimeProofGuidance(t *testing.T) {
+	text := ShaperInstructions()
+	for _, want := range []string{
+		"One-time proofs for removals",
+		"never by matching words in the request or scenario names",
+		"## One-time proofs",
+		"empty `Acceptance:`, no `acceptance.feature`",
+		"keeps normal scenarios only for the added or changed behaviour",
+		"protected-replacement and retirement path unchanged",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("shaper instructions missing %q", want)
+		}
+	}
+}

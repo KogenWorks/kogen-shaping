@@ -210,7 +210,7 @@ func (sh *shaping) lintPackage(args map[string]any) (*packageLint, error) {
 	if _, ok := merged[intentPath]; ok {
 		out.add("publication", sh.publicationProblems([]proposedFile{{intentPath, merged[intentPath]}})...)
 	}
-	intent, scenarios, err := project.CheckIntent(sh.root, sh.slug, overlayOf(merged))
+	intent, scenarios, _, err := checkIntentPackage(sh.root, sh.slug, overlayOf(merged))
 	if err != nil {
 		e, ok := sys.AsError(err)
 		if !ok {

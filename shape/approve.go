@@ -214,10 +214,21 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	cache := verify.NewBuildCache() // build outputs for the static checks' fresh copy; removed with the run
 	defer cache.Close()
 	rd.Cache = cache
-	ready := rd.Cached(s, slug)
-	if ready == nil {
-		if ready, err = rd.Check(ctx, s, slug); err != nil {
+	oneTimeIntent, _, oneTimeOnly := isOneTimeOnlyIntent(root, slug, nil)
+	var ready *verify.Ready
+	if oneTimeOnly {
+		if _, _, _, err := checkIntentPackage(root, slug, nil); err != nil {
 			return 0, err
+		}
+		if ready, err = oneTimeReady(root, slug, repo, cfg, oneTimeIntent); err != nil {
+			return 0, err
+		}
+	} else {
+		ready = rd.Cached(s, slug)
+		if ready == nil {
+			if ready, err = rd.Check(ctx, s, slug); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if baseline, err = project.Baseline(root, slug, cfg); err != nil {
@@ -230,11 +241,17 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		}
 		return 0, sys.Fail("intent", "not_ready", "candidate changed during readiness; review again", 1)
 	}
-	if !rd.Current(s, slug, ready) {
-		return 0, sys.Fail("intent", "not_ready", "readiness inputs changed; review again", 1)
-	}
-	if err := approveStaticChecks(ctx, s, in, repo, cfg, ready, sha, cache); err != nil {
-		return 0, err
+	if oneTimeOnly {
+		if !oneTimeReadyCurrent(root, slug, repo, cfg, ready) {
+			return 0, sys.Fail("intent", "not_ready", "readiness inputs changed; review again", 1)
+		}
+	} else {
+		if !rd.Current(s, slug, ready) {
+			return 0, sys.Fail("intent", "not_ready", "readiness inputs changed; review again", 1)
+		}
+		if err := approveStaticChecks(ctx, s, in, repo, cfg, ready, sha, cache); err != nil {
+			return 0, err
+		}
 	}
 	if err := project.ValidateSource(source); err != nil {
 		return 0, err
@@ -290,7 +307,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		}
 		s.Puts(fmt.Sprintf("Scenarios: %d (%d fail now, %d pass now)", len(ready.Scenarios), failing, passing))
 	}
-	if moved && ready.AcceptanceExit == 0 {
+	if moved && !oneTimeOnly && ready.AcceptanceExit == 0 {
 		approveCard(s, slug, sha, approver, ready, baseline, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
 		return 0, sys.Fail("intent", "not_ready", "scenarios already pass on the new base; correct the obsolete contract with kogen intent shape "+slug+" <correction-file> --revise "+sha+"", 1)
 	}
@@ -468,7 +485,11 @@ func approvePublish(ctx context.Context, s *sys.Session, in ApproveInput, rd *ve
 	if err := project.ValidateSource(published); err != nil {
 		return rollback(err)
 	}
-	if !rd.Current(s, slug, ready) {
+	if _, _, oneTimeOnly := isOneTimeOnlyIntent(root, slug, nil); oneTimeOnly {
+		if !oneTimeReadyCurrent(root, slug, rd.Repo, rd.Config, ready) {
+			return notReady("readiness inputs changed during approval publication")
+		}
+	} else if !rd.Current(s, slug, ready) {
 		return notReady("readiness inputs changed during approval publication")
 	}
 	if err := project.ValidateSource(published); err != nil {
@@ -638,6 +659,9 @@ func approveCard(s *sys.Session, slug, sha, approver string, ready *verify.Ready
 	}
 	if obs := verify.Observations(slug, ready, ""); obs != "" {
 		s.Puts("\n" + obs + "\n")
+	}
+	for _, l := range oneTimeCardLines(ready.Intent.Text) {
+		s.Puts(l)
 	}
 	if stages, err := project.ParseStages(ready.Intent.Text); err == nil && stages != nil {
 		s.Puts("Staged plan")

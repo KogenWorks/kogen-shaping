@@ -293,11 +293,22 @@ func (sh *shaping) certify(ctx context.Context, files []string, rd *verify.Readi
 	}
 	// Fixers may change submitted declarations. The final formatted package must retain the
 	// same executable artifacts before it can be certified.
-	if intent, _, err := project.CheckIntent(sh.root, sh.slug, nil); err == nil {
+	if intent, _, oneTimeOnly, err := checkIntentPackage(sh.root, sh.slug, nil); err == nil {
 		if problems := sh.retainedProblems(intent, files); len(problems) > 0 {
 			e := sys.Fail("intent", "lint", "the Intent needs changes", 1)
 			e.Lines = problems
 			return certification{}, e
+		}
+		if oneTimeOnly {
+			ready, err := oneTimeReady(sh.root, sh.slug, sh.repo, sh.cfg, intent)
+			if err != nil {
+				return certification{}, err
+			}
+			key, err := sh.reuseKey(ctx)
+			if err != nil {
+				return certification{}, err
+			}
+			return certification{ready: ready, toolchain: key.toolchain, text: "accepted: the Intent is ready", out: outcome{kind: outReady}}, nil
 		}
 	}
 	key, err := sh.reuseKey(ctx)

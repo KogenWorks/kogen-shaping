@@ -85,9 +85,9 @@ func selfcheckScenarioFeedback(items []verify.StepItem, scenarios []project.Scen
 // Intent's own step files are warnings: the event lists them with their definition pattern and
 // file, and they never make feedback.
 func (sh *shaping) stepSelfcheck(ctx context.Context) (string, error) {
-	intent, scenarios, err := project.CheckIntent(sh.root, sh.slug, nil)
-	if err != nil {
-		return "", nil // the package is not readable; readiness reports why
+	intent, scenarios, oneTimeOnly, err := checkIntentPackage(sh.root, sh.slug, nil)
+	if err != nil || oneTimeOnly {
+		return "", nil // the package is not readable or has no kept scenarios
 	}
 	own, files, texts := verify.StepAnalysisIn(sh.root, sh.stepsDir(), intent, scenarios)
 

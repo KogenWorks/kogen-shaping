@@ -133,7 +133,7 @@ func preflightErrorValue(e *sys.Error) map[string]any {
 }
 
 func preflightPackage(root, slug string) error {
-	_, _, err := project.CheckIntent(root, slug, nil)
+	_, _, _, err := checkIntentPackage(root, slug, nil)
 	e, ok := sys.AsError(err)
 	if err == nil || !ok {
 		return err

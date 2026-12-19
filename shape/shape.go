@@ -2170,7 +2170,8 @@ func (sh *shaping) declaredGaps(proposed map[string]string) []string {
 	}
 	var gaps []string
 	feature := project.FeaturePath(sh.slug)
-	if absent(feature) {
+	_, _, oneTimeOnly := isOneTimeOnlyIntent(sh.root, sh.slug, overlayOf(proposed))
+	if !oneTimeOnly && absent(feature) {
 		gaps = append(gaps, "acceptance.feature does not exist")
 	}
 	seen := map[string]bool{feature: true}
@@ -2446,6 +2447,9 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	}
 	if err != nil {
 		return "", outcome{}, err
+	}
+	if _, _, oneTimeOnly := isOneTimeOnlyIntent(sh.root, sh.slug, nil); oneTimeOnly {
+		return "accepted: the Intent is ready", outcome{kind: outReady}, nil
 	}
 	key, err := sh.contractKey()
 	if err != nil {
@@ -3363,7 +3367,11 @@ func (sh *shaping) printReady(added []string, usageLine string) int {
 		stepText = strings.Join(steps, ", ")
 	}
 	sh.s.Puts("Intent: " + filepath.Join(sh.root, project.IntentMDPath(sh.slug)))
-	sh.s.Puts("Acceptance test: " + filepath.Join(sh.root, project.FeaturePath(sh.slug)))
+	if _, _, oneTimeOnly := isOneTimeOnlyIntent(sh.root, sh.slug, nil); !oneTimeOnly {
+		sh.s.Puts("Acceptance test: " + filepath.Join(sh.root, project.FeaturePath(sh.slug)))
+	} else {
+		sh.s.Puts("Acceptance test: none (one-time proofs only)")
+	}
 	sh.s.Puts("Step files: " + stepText)
 	sh.s.Puts("Model: " + sh.ready.Intent.ModelLine)
 	sh.s.Puts(fmt.Sprintf("Scenarios: %d (%d fail now, %d pass now)", len(sh.ready.Scenarios), failing, passing))

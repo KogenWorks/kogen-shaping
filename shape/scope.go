@@ -269,7 +269,7 @@ func (sh *shaping) headBlobs() map[string]int {
 // or a part of its split leaves the review no room for source; false when everything fits or the
 // package cannot be counted (later gates report that).
 func (sh *shaping) scopeRefusal() (string, outcome, bool) {
-	intent, scenarios, err := project.CheckIntent(sh.root, sh.slug, nil)
+	intent, scenarios, _, err := checkIntentPackage(sh.root, sh.slug, nil)
 	if err != nil {
 		return "", outcome{}, false
 	}
