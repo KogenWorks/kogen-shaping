@@ -2364,9 +2364,14 @@ func (sh *shaping) retainedProblems(intent *project.Intent, files []string) []st
 	if intent.Model != nil && !intent.Model.None {
 		model = intent.Model.Path
 	}
+	stepsDir := ""
+	if sh.cfg != nil && sh.cfg.Acceptance != nil {
+		stepsDir = sh.cfg.Acceptance.StepsDir
+	}
 	var abandoned []string
 	for _, p := range files {
 		if (slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == ".js" && !slices.Contains(steps, p)) ||
+			(scopedStepPath(stepsDir, sh.slug, p) && !slices.Contains(steps, p)) ||
 			(p == project.ModelPath(sh.slug) && p != model) {
 			abandoned = append(abandoned, p)
 		}

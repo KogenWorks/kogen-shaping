@@ -1,0 +1,61 @@
+{
+  "correct": {
+    "files": {
+      "shape/shape.go": {
+        "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2364,9 +2364,13 @@\n \tif intent.Model != nil && !intent.Model.None {\n \t\tmodel = intent.Model.Path\n \t}\n+\tstepsDir := \"\"\n+\tif sh.cfg != nil && sh.cfg.Acceptance != nil {\n+\t\tstepsDir = sh.cfg.Acceptance.StepsDir\n+\t}\n \tvar abandoned []string\n \tfor _, p := range files {\n-\t\tif (slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" && !slices.Contains(steps, p)) ||\n+\t\tif ((slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" || scopedStepPath(stepsDir, sh.slug, p)) && !slices.Contains(steps, p)) ||\n \t\t\t(p == project.ModelPath(sh.slug) && p != model) {\n \t\t\tabandoned = append(abandoned, p)\n \t\t}\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "only-previously-declared",
+      "scenario": "Package lint flags an initially undeclared scoped helper",
+      "step": "Then shape-keeps-helper-declarations-v2: the lint output reports the retained gate with missing path \"features/steps/is-even__driver/main.go\"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2371,6 +2371,6 @@\n \tvar abandoned []string\n \tfor _, p := range files {\n-\t\tif ((slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" || scopedStepPath(stepsDir, sh.slug, p)) && !slices.Contains(steps, p)) ||\n+\t\tif ((slices.Contains(sh.declaredSteps, p) && (filepath.Ext(p) == \".js\" || scopedStepPath(stepsDir, sh.slug, p))) && !slices.Contains(steps, p)) ||\n \t\t\t(p == project.ModelPath(sh.slug) && p != model) {\n \t\t\tabandoned = append(abandoned, p)\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "only-javascript-helpers",
+      "scenario": "Final submission flags a nested non-JavaScript helper dropped on a later turn",
+      "step": "Then shape-keeps-helper-declarations-v2: turn 2 is refused before publication with missing path \"features/steps/is-even__driver/nested/fixture.json\"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2371,6 +2371,6 @@\n \tvar abandoned []string\n \tfor _, p := range files {\n-\t\tif ((slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" || scopedStepPath(stepsDir, sh.slug, p)) && !slices.Contains(steps, p)) ||\n+\t\tif ((slices.Contains(sh.declaredSteps, p) || scopedStepPath(stepsDir, sh.slug, p)) && filepath.Ext(p) == \".js\" && !slices.Contains(steps, p)) ||\n \t\t\t(p == project.ModelPath(sh.slug) && p != model) {\n \t\t\tabandoned = append(abandoned, p)\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "only-top-level-step-files",
+      "scenario": "Scripted Shape conversation corrects an initially undeclared helper and preserves its bytes",
+      "step": "Then shape-keeps-helper-declarations-v2: turn 1 is refused before publication with missing path \"features/steps/is-even__driver/sub/data.txt\"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2371,6 +2371,6 @@\n \tvar abandoned []string\n \tfor _, p := range files {\n-\t\tif ((slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" || scopedStepPath(stepsDir, sh.slug, p)) && !slices.Contains(steps, p)) ||\n+\t\tif ((slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" || (filepath.Dir(p) == stepsDir && scopedStepPath(stepsDir, sh.slug, p))) && !slices.Contains(steps, p)) ||\n \t\t\t(p == project.ModelPath(sh.slug) && p != model) {\n \t\t\tabandoned = append(abandoned, p)\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "flags-files-outside-steps-dir",
+      "scenario": "Clean packages, declared helpers, and files outside the scoped step directory pass unchanged",
+      "step": "Then shape-keeps-helper-declarations-v2: package lint reports no deterministic problem",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2371,6 +2371,6 @@\n \tvar abandoned []string\n \tfor _, p := range files {\n-\t\tif ((slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" || scopedStepPath(stepsDir, sh.slug, p)) && !slices.Contains(steps, p)) ||\n+\t\tif ((p != project.IntentMDPath(sh.slug) && p != project.FeaturePath(sh.slug)) && !slices.Contains(steps, p)) ||\n \t\t\t(p == project.ModelPath(sh.slug) && p != model) {\n \t\t\tabandoned = append(abandoned, p)\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "flags-other-slug-step-dir",
+      "scenario": "Clean packages, declared helpers, and files outside the scoped step directory pass unchanged",
+      "step": "And shape-keeps-helper-declarations-v2: retainedProblems reports no missing paths",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2371,6 +2371,6 @@\n \tvar abandoned []string\n \tfor _, p := range files {\n-\t\tif ((slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" || scopedStepPath(stepsDir, sh.slug, p)) && !slices.Contains(steps, p)) ||\n+\t\tif ((slices.Contains(sh.declaredSteps, p) && filepath.Ext(p) == \".js\" || (stepsDir != \"\" && strings.HasPrefix(p, stepsDir+\"/\"))) && !slices.Contains(steps, p)) ||\n \t\t\t(p == project.ModelPath(sh.slug) && p != model) {\n \t\t\tabandoned = append(abandoned, p)\n \t\t}\n"
+        }
+      }
+    }
+  ]
+}

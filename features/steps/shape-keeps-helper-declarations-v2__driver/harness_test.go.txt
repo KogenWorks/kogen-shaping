@@ -1,0 +1,163 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+)
+
+func TestRetainedHelperHarness(t *testing.T) {
+	var in struct {
+		Mode       string `json:"mode"`
+		HelperPath string `json:"helperPath"`
+		Content    string `json:"content"`
+		DataPath   string `json:"dataPath"`
+		ExtraPath  string `json:"extraPath"`
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("RETAINED_HELPER_IN")), &in); err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		LintOutput      string   `json:"lintOutput,omitempty"`
+		Retained        []string `json:"retained,omitempty"`
+		Exit            int      `json:"exit"`
+		Err             string   `json:"err,omitempty"`
+		RefusedGates    []string `json:"refusedGates,omitempty"`
+		TurnFeedback    string   `json:"turnFeedback,omitempty"`
+		PublishedIntent string   `json:"publishedIntent,omitempty"`
+		PublishedHelper string   `json:"publishedHelper,omitempty"`
+		HelperExists    bool     `json:"helperExists"`
+	}
+
+	const intentPath = ".kogen/intents/is-even/intent.md"
+	intentBase := shpScopedIntentMD + "\n## Proof size\nRequired by harness.\n"
+	intentWith := func(helper string) string {
+		return strings.Replace(intentBase, "- features/steps/is-even__steps.js", "- features/steps/is-even__steps.js\n- "+helper, 1)
+	}
+	withFiles := func(intentMD string, extra ...map[string]any) map[string]any {
+		pkg := shpFiles()
+		list := pkg["files"].([]any)
+		for _, raw := range list {
+			m := raw.(map[string]any)
+			if m["path"] == intentPath {
+				m["content"] = intentMD
+			}
+		}
+		for _, e := range extra {
+			list = append(list, e)
+		}
+		pkg["files"] = list
+		return pkg
+	}
+	collectRefused := func(f *shpFx) []string {
+		var gates []string
+		for _, ev := range shpNamed(f.events(), "submission_refused") {
+			if g, ok := ev["gate"].(string); ok {
+				gates = append(gates, g)
+			}
+		}
+		return gates
+	}
+
+	switch in.Mode {
+	case "lint":
+		pkg := withFiles(intentBase, map[string]any{"path": in.HelperPath, "content": in.Content})
+		f := newShpFx(t, pfInspectAnd(cpCheck("c1", pkg)))
+		f.shape("Add calc.is_even(n).")
+		if reqs := f.Prov.requests(); len(reqs) >= 2 {
+			out.LintOutput = shpOutputs(reqs[1])["c1"]
+		}
+
+	case "drop":
+		declared := intentWith(in.HelperPath)
+		turn1 := withFiles(declared, map[string]any{"path": in.HelperPath, "content": in.Content})
+		turn2 := map[string]any{"files": []any{map[string]any{"path": intentPath, "content": intentBase}}}
+		turn3 := map[string]any{"files": []any{map[string]any{"path": intentPath, "content": declared}}}
+		f := newShpFx(t, shpSubmit("c1", turn1), shpSubmit("c2", turn2), shpSubmit("c3", turn3))
+		exit, err := f.shape("Add calc.is_even(n).")
+		out.Exit = exit
+		if err != nil {
+			out.Err = err.Error()
+		}
+		out.RefusedGates = collectRefused(f)
+		if reqs := f.Prov.requests(); len(reqs) >= 3 {
+			out.TurnFeedback = shpOutputs(reqs[2])["c2"]
+		}
+		if f.exists(intentPath) {
+			out.PublishedIntent = f.read(intentPath)
+		}
+		if f.exists(in.HelperPath) {
+			out.HelperExists = true
+			out.PublishedHelper = f.read(in.HelperPath)
+		}
+
+	case "undeclared":
+		declared := intentWith(in.HelperPath)
+		turn1 := withFiles(intentBase, map[string]any{"path": in.HelperPath, "content": in.Content})
+		turn2 := map[string]any{"files": []any{map[string]any{"path": intentPath, "content": declared}}}
+		f := newShpFx(t, shpSubmit("c1", turn1), shpSubmit("c2", turn2))
+		f.setReport("PASSED", 0)
+		exit, err := f.shape("Add calc.is_even(n).")
+		out.Exit = exit
+		if err != nil {
+			out.Err = err.Error()
+		}
+		out.RefusedGates = collectRefused(f)
+		if reqs := f.Prov.requests(); len(reqs) >= 2 {
+			out.TurnFeedback = shpOutputs(reqs[1])["c1"]
+		}
+		if f.exists(intentPath) {
+			out.PublishedIntent = f.read(intentPath)
+		}
+		if f.exists(in.HelperPath) {
+			out.HelperExists = true
+			out.PublishedHelper = f.read(in.HelperPath)
+		}
+
+	case "clean":
+		declared := intentWith(in.HelperPath)
+		pkg := withFiles(declared,
+			map[string]any{"path": in.HelperPath, "content": in.Content},
+			map[string]any{"path": in.DataPath, "content": "{}"},
+		)
+		f := newShpFx(t, pfInspectAnd(cpCheck("c1", pkg)))
+		f.shape("Add calc.is_even(n).")
+		if reqs := f.Prov.requests(); len(reqs) >= 2 {
+			out.LintOutput = shpOutputs(reqs[1])["c1"]
+		}
+		sh := &shaping{
+			slug: "is-even",
+			cfg:  &project.Config{Acceptance: &project.Acceptance{StepsDir: "features/steps"}},
+		}
+		intent := &project.Intent{
+			Acceptance: []string{
+				".kogen/intents/is-even/acceptance.feature",
+				"features/steps/is-even__steps.js",
+				in.HelperPath,
+			},
+		}
+		files := []string{
+			".kogen/intents/is-even/acceptance.feature",
+			intentPath,
+			in.DataPath,
+			"features/steps/is-even__steps.js",
+			in.HelperPath,
+			in.ExtraPath,
+		}
+		out.Retained = sh.retainedProblems(intent, files)
+
+	default:
+		t.Fatalf("unknown mode %q", in.Mode)
+	}
+
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("RETAINED_HELPER_OUT"), b, 0o666); err != nil {
+		t.Fatal(err)
+	}
+}
