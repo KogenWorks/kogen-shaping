@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -32,9 +31,7 @@ const (
 	staticPassed       = "passed"
 	staticAttributable = "attributable"
 	staticPreexisting  = "preexisting"
-	staticFlaky        = "flaky"
 	staticUnavailable  = "unavailable"
-	staticNotRun       = "not_run"
 
 	staticChecked = "checked"
 	staticUnknown = "unknown"
@@ -43,15 +40,6 @@ const (
 
 	staticGate = "static_checks"
 )
-
-// testSuiteCheck matches a configured check that runs a test suite or a whole-repository validator
-// script (validate_repo.py, validate_release.py, validate_all.py), which the gate never runs. A make or
-// gmake line with the target test, tests, spec, specs, check, ci or verify counts too; a bare -C takes
-// the next word as its directory, so that word is never read as the target.
-var testSuiteCheck = regexp.MustCompile(`(?:^|[\s;&|(\x60])(?:(?:go|cargo|dotnet|mix|deno|bun)\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test|g?make(?:\s+(?:-C\s+[^\s;&|()\x60]+|-(?:[^\sC;&|()\x60][^\s;&|()\x60]*|C[^\s;&|()\x60]+)?|[^\s;&|()\x60-][^\s;&|()\x60]*))*\s+(?:tests?|specs?|check|ci|verify)|pytest|jest|vitest|mocha|rspec|(?:\./)?(?:bin/)?(?:rails|rake)\s+test(?::[\w:.-]+)?|(?:[^\s;&|()\x60]*/)?validate_(?:repo|release|all)\.py)(?:$|[\s;&|)\x60])`)
-
-// missingProgram matches the line a shell prints for a program it cannot find.
-var missingProgram = regexp.MustCompile(`(?m)^(?:\S*/)?(?:sh|bash|dash|zsh|ksh): (?:line [0-9]+: |[0-9]+: )?([^\s:]+): (?:command )?not found\s*$`)
 
 // staticRunCommand runs one configured check in the fresh copy. It is a seam for tests, which
 // stand a fake command in for the real process; production always runs the command in the session.
@@ -70,13 +58,8 @@ type staticCheck struct {
 	Reason string   `json:"reason,omitempty"`
 	Output string   `json:"output"`
 	Trace  string   `json:"trace"`
-	// Failing and TracedFailing are the failing lines of the plain run and of the traced re-run of a
-	// flaky check; every other status omits them.
-	Failing       []string `json:"failing,omitempty"`
-	TracedFailing []string `json:"traced_failing,omitempty"`
-	// WallMS is the wall time of the run of the check on the candidate in the copy (the plain run and
-	// the traced re-run of a failing one); BaseWallMS is that of the base run when it executed in
-	// this gate run. Both are 0 when there was no such run.
+	// WallMS is the wall time of the run of the check on the candidate in the copy; BaseWallMS is
+	// that of the base run when it executed in this gate run. Both are 0 when there was no such run.
 	WallMS     int64 `json:"wall_ms"`
 	BaseWallMS int64 `json:"base_wall_ms"`
 }
@@ -125,19 +108,11 @@ func writeStaticRecord(root, slug string, run *staticRun) error {
 	return os.WriteFile(path, append(b, '\n'), 0o666)
 }
 
-// isTestSuiteCheck reports whether a configured command runs a test suite.
-func isTestSuiteCheck(run string) bool {
-	return strings.TrimSpace(run) == "sh test/suite.sh" || testSuiteCheck.MatchString(run)
-}
-
-// staticUnavailableReason is why a finished check says nothing about the files: it timed out, its
-// shell could not find a program (whatever the exit status), or it exited 126 or 127.
+// staticUnavailableReason is why a finished check says nothing about the files: it timed out
+// or exited 126 or 127.
 func staticUnavailableReason(res sys.Result) (string, bool) {
 	if res.TimedOut {
 		return fmt.Sprintf("timed out after %d s", int(verify.StepTimeout.Seconds())), true
-	}
-	if m := missingProgram.FindStringSubmatch(res.Output); m != nil {
-		return m[1] + " not found", true
 	}
 	if res.Status == 126 || res.Status == 127 {
 		return fmt.Sprintf("exit %d", res.Status), true
@@ -219,42 +194,6 @@ func namedPaths(candidates []string, texts ...string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
-}
-
-var digitRun = regexp.MustCompile(`[0-9]+`)
-
-// failingLines are the failing lines of an output: its trimmed lines that mention fail, error, panic
-// or exception (any case) and are not shell trace lines (starting with "+"), every run of decimal
-// digits replaced by "#", de-duplicated and sorted.
-func failingLines(output string) []string {
-	seen := map[string]bool{}
-	out := []string{}
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "+") {
-			continue
-		}
-		low := strings.ToLower(line)
-		if !strings.Contains(low, "fail") && !strings.Contains(low, "error") && !strings.Contains(low, "panic") && !strings.Contains(low, "exception") {
-			continue
-		}
-		line = digitRun.ReplaceAllString(line, "#")
-		if !seen[line] {
-			seen[line] = true
-			out = append(out, line)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// boundedLines is each line as feedback and evidence carry it: redacted, then cut.
-func (g *staticGateRunner) boundedLines(lines []string) []string {
-	out := make([]string, len(lines))
-	for i, l := range lines {
-		out[i] = g.bounded(l)
-	}
 	return out
 }
 
@@ -778,11 +717,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	var selected []string
 	for _, c := range g.cfg.Checks {
 		sc := staticCheck{Name: c.Name, Run: c.Run, Paths: []string{}}
-		if isTestSuiteCheck(c.Run) {
-			sc.Status = staticNotRun
-		} else {
-			selected = append(selected, c.Name)
-		}
+		selected = append(selected, c.Name)
 		run.Checks = append(run.Checks, sc)
 	}
 	paths, err := g.shapedFiles()
@@ -798,18 +733,13 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		for _, f := range shaped {
 			run.Files = append(run.Files, staticFile{f.path, f.sum})
 		}
-		for _, c := range run.Checks {
-			g.progress(fmt.Sprintf("kogen: static check %s not run: it runs the test suite", c.Name))
-		}
 		run.Outcome = staticNone
 		return run, nil
 	}
-	keys := g.reusePasses(ctx, run)
+	keys := g.reusePasses(run)
 	selected = selected[:0]
 	for _, c := range run.Checks {
-		if c.Status == staticNotRun {
-			g.progress(fmt.Sprintf("kogen: static check %s not run: it runs the test suite", c.Name))
-		} else if !c.Reused {
+		if !c.Reused {
 			selected = append(selected, c.Name)
 		}
 	}
@@ -903,7 +833,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 
 	for i := range run.Checks {
 		c := &run.Checks[i]
-		if c.Status == staticNotRun || c.Reused {
+		if c.Reused {
 			continue
 		}
 		run.executed = true
@@ -930,7 +860,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		}
 		if res.Status == 0 {
 			c.Status = staticPassed
-			if keys[i].digest != "" {
+			if keys[i].tree != "" {
 				g.passes[keys[i]] = staticPass{*c, g.round}
 			}
 			g.progress(fmt.Sprintf("kogen: static check %s passed", c.Name))
@@ -958,42 +888,20 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			reusedMark = " (base result reused)"
 		}
 		_, baselineUnavailable := staticUnavailableReason(baseline)
-		named := namedPaths(shapedPaths, res.Output)
-		baselineNamed := namedPaths(shapedPaths, baseline.Output)
 		attributable := baseline.Status == 0 && !baselineUnavailable
-		for _, p := range named {
-			if !slices.Contains(baselineNamed, p) {
-				attributable = true
-			}
-		}
 		if !attributable {
-			// Pre-existing: the traced re-run cannot change the verdict, so it is not run.
 			c.Status = staticPreexisting
 			c.Paths = staticEntries(namedPaths(others, res.Output), res.Output, "")
 			g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) without the shaped files too%s: pre-existing failure in %s; the shaped files are not established by this check", c.Name, res.Status, reusedMark, listOr(c.Paths, "(no path named)")))
 			continue
 		}
-		tracedStart := time.Now()
-		traced, err := staticRunCommand(ctx, g.s, "set -x\n"+c.Run, dir, opts)
-		if err != nil {
-			return nil, err
-		}
-		c.WallMS += time.Since(tracedStart).Milliseconds()
-		c.Trace = g.bounded(traced.Output)
-		if len(named) == 0 && len(namedPaths(shapedPaths, traced.Output)) == 0 {
-			if failing, tracedFailing := failingLines(res.Output), failingLines(traced.Output); !slices.Equal(failing, tracedFailing) {
-				c.Status = staticFlaky
-				c.Failing, c.TracedFailing = g.boundedLines(failing), g.boundedLines(tracedFailing)
-				g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) with different failures on two runs of the same shaped files: not attributable; the shaped files are not established by this check", c.Name, res.Status))
-				continue
-			}
-		}
-		if len(named) == 0 {
-			named = namedPaths(shapedPaths, traced.Output)
-		}
 		c.Status = staticAttributable
-		c.Paths = staticEntries(named, res.Output, traced.Output)
-		g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) because of the shaped files%s: %s", c.Name, res.Status, reusedMark, listOr(c.Paths, "(not named by the check)")))
+		c.Paths = staticEntries(namedPaths(shapedPaths, res.Output), res.Output, "")
+		listed := c.Paths
+		if len(listed) == 0 {
+			listed = shapedPaths
+		}
+		g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) because of the shaped files%s: %s", c.Name, res.Status, reusedMark, listOr(listed, "(not named by the check)")))
 	}
 
 	keepFresh = g.keepCopy && !reusedCopy
@@ -1002,7 +910,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		switch c.Status {
 		case staticAttributable:
 			run.Outcome = staticRefused
-		case staticPreexisting, staticUnavailable, staticFlaky:
+		case staticPreexisting, staticUnavailable:
 			if run.Outcome != staticRefused {
 				run.Outcome = staticUnknown
 			}
@@ -1018,6 +926,14 @@ func listOr(items []string, none string) string {
 	return strings.Join(items, ", ")
 }
 
+func (r *staticRun) filePaths() []string {
+	out := make([]string, len(r.Files))
+	for i, f := range r.Files {
+		out[i] = f.Path
+	}
+	return out
+}
+
 // refusal is the headline of a refused run and its problem lines.
 func (r *staticRun) refusal() (string, []string) {
 	var problems []string
@@ -1027,7 +943,11 @@ func (r *staticRun) refusal() (string, []string) {
 			continue
 		}
 		failing++
-		problems = append(problems, fmt.Sprintf("- check %s: exit %d; files: %s; command: %s", c.Name, *c.Exit, listOr(c.Paths, "(not named by the check)"), c.Run))
+		files := c.Paths
+		if len(files) == 0 {
+			files = r.filePaths()
+		}
+		problems = append(problems, fmt.Sprintf("- check %s: exit %d; files: %s; command: %s", c.Name, *c.Exit, listOr(files, "(not named by the check)"), c.Run))
 		if strings.TrimSpace(c.Output) == "" {
 			problems = append(problems, "  | (no output)")
 			continue

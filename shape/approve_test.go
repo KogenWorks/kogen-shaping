@@ -1191,7 +1191,7 @@ func TestApproveStaticChecks(t *testing.T) {
 	if exit != 1 || out != "" || f.exists(".kogen/local/approvals/fixture.json") {
 		t.Fatalf("exit %d, output %q, approval written %v", exit, out, f.exists(".kogen/local/approvals/fixture.json"))
 	}
-	if want := "- check steps: exit 1; files: " + step + "; command: echo x >> \"" + count + "\"; ! grep -q BAD " + step; len(e.Lines) != 2 || e.Lines[0] != want || e.Lines[1] != "  | (no output)" {
+	if want := "- check steps: exit 1; files: .kogen/intents/fixture/acceptance.feature, .kogen/intents/fixture/intent.md, " + step + "; command: echo x >> \"" + count + "\"; ! grep -q BAD " + step; len(e.Lines) != 2 || e.Lines[0] != want || e.Lines[1] != "  | (no output)" {
 		t.Fatalf("lines %q", e.Lines)
 	}
 	if ran() < 2 {

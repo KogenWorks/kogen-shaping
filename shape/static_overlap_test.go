@@ -84,9 +84,9 @@ func TestStaticChecksOverlapModelChecks(t *testing.T) {
 			wantEvents := []string{staticGate, "decision_check", "literal_check"}
 			wantGates := []string{"decision_check", "literal_check"}
 			if refused {
-				wantRuns = 3 // candidate, traced candidate and base attribution
+				wantRuns = 2 // candidate and base attribution
 				wantEvents, wantGates = []string{staticGate}, []string{staticGate}
-				wantText := "Static checks: the shaped files fail 1 configured static check(s); nothing was published. Each check ran unchanged on the final submitted bytes in a fresh copy of the candidate; repair the named files so that every check passes. Resubmitting this package unchanged is refused again.\n- check slow: exit 1; files: features/steps/is-even__steps.js; command: " + command + "\n  | (no output)"
+				wantText := "Static checks: the shaped files fail 1 configured static check(s); nothing was published. Each check ran unchanged on the final submitted bytes in a fresh copy of the candidate; repair the named files so that every check passes. Resubmitting this package unchanged is refused again.\n- check slow: exit 1; files: .kogen/intents/is-even/acceptance.feature, .kogen/intents/is-even/intent.md, features/steps/is-even__steps.js; command: " + command + "\n  | (no output)"
 				shpEq(t, "static feedback", text, wantText)
 				if len(sh.refusedStatements) != 0 || len(sh.pendingMarks) != 0 || len(sh.notes) != 0 {
 					t.Fatalf("discarded decision effects survived: %v %v %v", sh.refusedStatements, sh.pendingMarks, sh.notes)

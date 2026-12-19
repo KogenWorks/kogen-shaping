@@ -1,0 +1,173 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type pprObservation struct {
+	Case           string            `json:"case"`
+	Exit           int               `json:"exit"`
+	Error          string            `json:"error"`
+	Stderr         string            `json:"stderr"`
+	Published      bool              `json:"published"`
+	CheckExitAfter int               `json:"check_exit_after"`
+	CheckRuns      int               `json:"check_runs"`
+	ShaperRequests int               `json:"shaper_requests"`
+	Feedback       map[string]string `json:"feedback"`
+	StepFile       string            `json:"step_file"`
+}
+
+func pprFiles(stepExtra string) map[string]any {
+	return map[string]any{"files": []any{
+		map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": shpScopedIntentMD},
+		map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+		map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps + stepExtra},
+	}}
+}
+
+func pprAck() map[string]any {
+	return map[string]any{"files": []any{
+		map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+	}}
+}
+
+func pprRun(t *testing.T, name, checkScript, fixScript string, steps []shpStep) pprObservation {
+	t.Helper()
+	f := newShpFx(t, steps...)
+	countFile := filepath.Join(f.Aux, "check-runs")
+	f.write("test/suite.sh", strings.ReplaceAll(checkScript, "__COUNT__", countFile))
+	if err := os.Chmod(filepath.Join(f.Root, "test/suite.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixYAML := "[]"
+	if fixScript != "" {
+		f.write("test/fix.sh", fixScript)
+		if err := os.Chmod(filepath.Join(f.Root, "test/fix.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fixYAML = "['sh test/fix.sh']"
+	}
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  fix: "+fixYAML+"\n  checks:\n    - name: repo-check\n      run: 'sh test/suite.sh'\n  acceptance:\n    run: sh accept.sh\n    steps_dir: features/steps\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "configure repo check")
+
+	exit, err := Shape(context.Background(), f.S, ShapeInput{
+		Project: f.Root,
+		Slug:    shpSlug,
+		Request: "Add is_even(n) to calc. Non-integers raise TypeError.",
+		Client:  f.Client,
+		Tools:   fixtureTools(f.S),
+	})
+	errText := ""
+	if err != nil {
+		errText = err.Error()
+	}
+	_, passedErr := os.Stat(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug, "passed.json"))
+	_, readyErr := os.Stat(filepath.Join(f.Root, ".kogen/local/readiness", shpSlug+".json"))
+	published := exit == 0 && err == nil && passedErr == nil && readyErr == nil
+
+	checkExit := -1
+	cmd := exec.Command("sh", "test/suite.sh")
+	cmd.Dir = f.Root
+	if runErr := cmd.Run(); runErr == nil {
+		checkExit = 0
+	} else if ee, ok := runErr.(*exec.ExitError); ok {
+		checkExit = ee.ExitCode()
+	}
+
+	runs := 0
+	if b, readErr := os.ReadFile(countFile); readErr == nil {
+		// Subtract the post-run check execution above.
+		runs = strings.Count(string(b), "run\n")
+		if runs > 0 {
+			runs--
+		}
+	}
+
+	feedback := map[string]string{}
+	shaperReqs := 0
+	for _, req := range f.Prov.allRequests() {
+		if !slices.Contains(shpToolNames(req), SubmitTool) {
+			continue
+		}
+		shaperReqs++
+		for id, text := range shpOutputs(req) {
+			feedback[id] = text
+		}
+	}
+
+	return pprObservation{
+		Case:           name,
+		Exit:           exit,
+		Error:          errText,
+		Stderr:         f.Stderr.String(),
+		Published:      published,
+		CheckExitAfter: checkExit,
+		CheckRuns:      runs,
+		ShaperRequests: shaperReqs,
+		Feedback:       feedback,
+		StepFile:       "features/steps/is-even__steps.js",
+	}
+}
+
+func pprWrite(t *testing.T, obs pprObservation) {
+	t.Helper()
+	out := os.Getenv("PPR_OUT")
+	if out == "" {
+		t.Fatal("PPR_OUT must be set")
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPPRRepair(t *testing.T) {
+	check := "#!/bin/sh\necho run >> '__COUNT__'\nif [ -f features/steps/is-even__steps.js ] && grep -qE 'FORBIDDEN_MARKER|FIXABLE_MARKER' features/steps/is-even__steps.js; then\n  echo 'repo-check: forbidden marker detected'\n  exit 1\nfi\nexit 0\n"
+	fix := "#!/bin/sh\nif [ -f features/steps/is-even__steps.js ]; then\n  grep -v 'FIXABLE_MARKER' features/steps/is-even__steps.js > features/steps/is-even__steps.js.tmp && mv features/steps/is-even__steps.js.tmp features/steps/is-even__steps.js\nfi\n"
+	steps := []shpStep{
+		shpSubmit("c1", pprFiles("// FORBIDDEN_MARKER\n// FIXABLE_MARKER\n")),
+		shpSubmit("c2", pprFiles("// FIXABLE_MARKER\n")),
+		shpSubmit("c3", pprAck()),
+	}
+	pprWrite(t, pprRun(t, "repair", check, fix, steps))
+}
+
+func TestPPRKeepsFailing(t *testing.T) {
+	check := "#!/bin/sh\necho run >> '__COUNT__'\nif [ -f features/steps/is-even__steps.js ] && grep -q 'FORBIDDEN_MARKER' features/steps/is-even__steps.js; then\n  echo 'repo-check: forbidden marker detected'\n  exit 1\nfi\nexit 0\n"
+	steps := []shpStep{
+		shpSubmit("c1", pprFiles("// FORBIDDEN_MARKER\n")),
+		shpSubmit("c2", pprFiles("// FORBIDDEN_MARKER\n")),
+		shpSubmit("c3", pprFiles("// FORBIDDEN_MARKER\n")),
+		shpSubmit("c4", pprAck()),
+	}
+	pprWrite(t, pprRun(t, "keeps-failing", check, "", steps))
+}
+
+func TestPPRPreexisting(t *testing.T) {
+	check := "#!/bin/sh\necho run >> '__COUNT__'\necho 'repo-check: untouched tree failure'\nif [ -f features/steps/is-even__steps.js ]; then\n  echo 'features/steps/is-even__steps.js:1:1: also scanned'\nfi\nexit 1\n"
+	steps := []shpStep{
+		shpSubmit("c1", pprFiles("")),
+		shpSubmit("c2", pprAck()),
+	}
+	pprWrite(t, pprRun(t, "preexisting", check, "", steps))
+}
+
+func TestPPRPasses(t *testing.T) {
+	check := "#!/bin/sh\necho run >> '__COUNT__'\nexit 0\n"
+	steps := []shpStep{
+		shpSubmit("c1", pprFiles("")),
+		shpSubmit("c2", pprAck()),
+	}
+	pprWrite(t, pprRun(t, "passes", check, "", steps))
+}

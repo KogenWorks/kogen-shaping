@@ -7,261 +7,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
 	"github.com/KogenAI/kogen-verification/verify"
 )
-
-func TestStaticCheckSelection(t *testing.T) {
-	parallel(t)
-	for run, want := range map[string]bool{
-		"sh test/suite.sh":                    true,
-		"  sh test/suite.sh  ":                true,
-		"sh test/suite.sh && go test ./...":   true,
-		"sh  test/suite.sh":                   false,
-		"bash test/suite.sh":                  false,
-		"echo 'sh test/suite.sh'":             false,
-		"sh test/suite.sh --verbose":          false,
-		"sh test/suite.sh.bak":                false,
-		"sh test/suites.sh":                   false,
-		"sh test/other.sh":                    false,
-		"sh test/suite.sh && gofmt -l .":      false,
-		"gofmt -l . && sh test/suite.sh":      false,
-		"sh test/suite.sh; false":             false,
-		"sh test/suite.sh || false":           false,
-		"GOFLAGS=-trimpath go test ./...":     true,
-		"cd app && npm test":                  true,
-		"npm run test":                        true,
-		"yarn test --ci":                      true,
-		"pytest -q":                           true,
-		"make && (cargo test)":                true,
-		"echo `jest`":                         true,
-		"bin/rails test":                      true,
-		"rails test test/models":              true,
-		"bundle exec rake test":               true,
-		"RAILS_ENV=test bin/rake test:system": true,
-		"cd app && bin/rails test":            true,
-		"bin/rails routes":                    false,
-		"bin/rubocop":                         false,
-		"rake testdata":                       false,
-		"echo rails testing":                  false,
-		`test -z "$(gofmt -l .)"`:             false,
-		"go build ./...":                      false,
-		"go vet ./...":                        false,
-		"npm run lint":                        false,
-		"echo pytester":                       false,
-		"go testdata":                         false,
-
-		"make spec":              true,
-		"make test":              true,
-		"make -j4 check":         true,
-		"cd app && make verify":  true,
-		"MIX_ENV=test make spec": true,
-		"gmake ci":               true,
-		"make -C app tests":      true,
-		"make lint":              false,
-		"make fmt":               false,
-		"make specimen":          false,
-		"make test-unit":         false,
-		"make -C spec lint":      false,
-
-		"python3 reproduce/validate_repo.py":             true,
-		"python3 reproduce/validate_release.py --strict": true,
-		"cd reproduce && python validate_all.py":         true,
-		"CI=1 bash ./validate_repo.py":                   true,
-		"python3 reproduce/validate_round.py":            false,
-		"python3 reproduce/validate_spec_snapshot.py":    false,
-		"python3 reproduce/check_shaped_files.py":        false,
-		"python3 reproduce/validate_repo.py.bak":         false,
-		"python3 reproduce/validate_repo_helpers.py":     false,
-	} {
-		if got := isTestSuiteCheck(run); got != want {
-			t.Errorf("%q: test suite %v, want %v", run, got, want)
-		}
-	}
-}
-
-// TestStaticChecksSkipFullValidator: the gate does not run a whole-repository validator script,
-// reports it not_run, and still attributes and refuses on the other check.
-func TestStaticChecksSkipFullValidator(t *testing.T) {
-	parallel(t)
-	const step = "features/steps/fixture_steps.js"
-	var mu sync.Mutex
-	var ran []string
-	var validator string
-	record := func(command string, res sys.Result) string {
-		fakeStaticChecks.Store(command, func(context.Context) (sys.Result, error) {
-			mu.Lock()
-			ran = append(ran, command)
-			first := len(ran) == 1 || command == validator
-			mu.Unlock()
-			if first {
-				return res, nil
-			}
-			return sys.Result{}, nil
-		})
-		t.Cleanup(func() { fakeStaticChecks.Delete(command) })
-		return command
-	}
-	tag := nonWord.ReplaceAllString(t.Name(), "-")
-	validator = record("KOGEN_FAKE="+tag+" python3 reproduce/validate_repo.py", sys.Result{})
-	privacy := record("true kogen-fake-check-"+tag, sys.Result{Status: 1, Output: step + ":2:1: private\n"})
-	f := staticFx(t, "    - name: validate-repo\n      run: '"+validator+"'\n    - name: privacy\n      run: '"+privacy+"'\n")
-	f.write(step, "// BAD\n")
-	cfg, err := project.LoadConfig(f.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, _, _ := f.session()
-	var progress []string
-	head := f.Repo.Head()
-	tree, err := f.Repo.Tree(head, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(l string) { progress = append(progress, l) })
-	run, err := g.run(context.Background(), head, tree, "package")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(ran) == 0 || slices.ContainsFunc(ran, func(c string) bool { return c != privacy }) {
-		t.Errorf("commands given to the seam %q, want only %q", ran, privacy)
-	}
-	if len(run.Checks) != 2 || run.Checks[0].Status != staticNotRun || run.Checks[0].Exit != nil {
-		t.Fatalf("checks %+v", run.Checks)
-	}
-	if c := run.Checks[1]; c.Status != staticAttributable || !slices.Contains(c.Paths, step+":2:1") {
-		t.Errorf("privacy check %+v", c)
-	}
-	if run.Outcome != staticRefused {
-		t.Errorf("outcome %s", run.Outcome)
-	}
-	if !slices.Contains(progress, "kogen: static check validate-repo not run: it runs the test suite") {
-		t.Errorf("progress %q", progress)
-	}
-}
-
-func TestStaticChecksSkipStandaloneShellSuite(t *testing.T) {
-	parallel(t)
-	const step = "features/steps/fixture_steps.js"
-	const suite = "sh test/suite.sh"
-	privacy := "true kogen-fake-check-" + nonWord.ReplaceAllString(t.Name(), "-")
-	var mu sync.Mutex
-	var ran []string
-	for _, command := range []string{suite, privacy} {
-		fakeStaticChecks.Store(command, func(context.Context) (sys.Result, error) {
-			mu.Lock()
-			defer mu.Unlock()
-			ran = append(ran, command)
-			if command == privacy && len(ran) == 1 {
-				return sys.Result{Status: 1, Output: step + ":3:5: private\n"}, nil
-			}
-			return sys.Result{}, nil
-		})
-		t.Cleanup(func() { fakeStaticChecks.Delete(command) })
-	}
-	f := staticFx(t, "    - name: suite\n      run: '"+suite+"'\n    - name: privacy\n      run: '"+privacy+"'\n")
-	f.write(step, "// BAD\n")
-	cfg, err := project.LoadConfig(f.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, _, _ := f.session()
-	var progress []string
-	head := f.Repo.Head()
-	tree, err := f.Repo.Tree(head, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(l string) { progress = append(progress, l) })
-	run, err := g.run(context.Background(), head, tree, "package")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(ran) == 0 || slices.ContainsFunc(ran, func(c string) bool { return c != privacy }) {
-		t.Errorf("commands given to seam %q", ran)
-	}
-	if len(run.Checks) != 2 || run.Checks[0].Status != staticNotRun || run.Checks[0].Exit != nil {
-		t.Fatalf("checks %+v", run.Checks)
-	}
-	if c := run.Checks[1]; c.Status != staticAttributable || !slices.Contains(c.Paths, step+":3:5") {
-		t.Errorf("privacy check %+v", c)
-	}
-	if run.Outcome != staticRefused {
-		t.Errorf("outcome %s", run.Outcome)
-	}
-	if !slices.Contains(progress, "kogen: static check suite not run: it runs the test suite") {
-		t.Errorf("progress %q", progress)
-	}
-}
-
-// TestStaticChecksSkipMakeSuite: the gate does not run a whole-project make target, reports it
-// not_run, and still attributes and refuses on the other check.
-func TestStaticChecksSkipMakeSuite(t *testing.T) {
-	parallel(t)
-	const step = "features/steps/fixture_steps.js"
-	var mu sync.Mutex
-	var ran []string
-	record := func(command string, res sys.Result) string {
-		fakeStaticChecks.Store(command, func(context.Context) (sys.Result, error) {
-			mu.Lock()
-			ran = append(ran, command)
-			first := len(ran) == 1
-			mu.Unlock()
-			if first {
-				return res, nil
-			}
-			return sys.Result{}, nil
-		})
-		t.Cleanup(func() { fakeStaticChecks.Delete(command) })
-		return command
-	}
-	tag := nonWord.ReplaceAllString(t.Name(), "-")
-	suite := record("make spec # kogen-fake-"+tag, sys.Result{})
-	vet := record("true kogen-fake-check-"+tag, sys.Result{Status: 1, Output: step + ":2:1: bad\n"})
-	f := staticFx(t, "    - name: spec\n      run: '"+suite+"'\n    - name: vet\n      run: '"+vet+"'\n")
-	f.write(step, "// BAD\n")
-	cfg, err := project.LoadConfig(f.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, _, _ := f.session()
-	var progress []string
-	head := f.Repo.Head()
-	tree, err := f.Repo.Tree(head, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(l string) { progress = append(progress, l) })
-	run, err := g.run(context.Background(), head, tree, "package")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(ran) == 0 || slices.ContainsFunc(ran, func(c string) bool { return c != vet }) {
-		t.Errorf("commands given to the seam %q, want only %q", ran, vet)
-	}
-	if len(run.Checks) != 2 || run.Checks[0].Status != staticNotRun || run.Checks[0].Exit != nil {
-		t.Fatalf("checks %+v", run.Checks)
-	}
-	if c := run.Checks[1]; c.Status != staticAttributable || !slices.Contains(c.Paths, step+":2:1") {
-		t.Errorf("vet check %+v", c)
-	}
-	if run.Outcome != staticRefused {
-		t.Errorf("outcome %s", run.Outcome)
-	}
-	if !slices.Contains(progress, "kogen: static check spec not run: it runs the test suite") {
-		t.Errorf("progress %q", progress)
-	}
-}
 
 func TestStaticCheckUnavailable(t *testing.T) {
 	parallel(t)
@@ -271,18 +22,19 @@ func TestStaticCheckUnavailable(t *testing.T) {
 		reason string
 	}{
 		{"timeout", sys.Result{Status: 137, TimedOut: true}, "timed out after 120 s"},
-		{"dash not found, exit 0", sys.Result{Output: "/bin/sh: gofmt: command not found\n"}, "gofmt not found"},
-		{"dash with line, exit 1", sys.Result{Status: 1, Output: "x\n/bin/sh: 1: golint: not found\n"}, "golint not found"},
-		{"bash with line", sys.Result{Status: 127, Output: "bash: line 3: vet: command not found"}, "vet not found"},
 		{"exit 127", sys.Result{Status: 127, Output: "boom"}, "exit 127"},
 		{"exit 126", sys.Result{Status: 126}, "exit 126"},
+		{"output words with exit 0", sys.Result{Output: "/bin/sh: gofmt: command not found\n"}, ""},
+		{"output words with exit 1", sys.Result{Status: 1, Output: "x\n/bin/sh: 1: golint: not found\n"}, ""},
 		{"plain failure", sys.Result{Status: 1, Output: "gofmt: not found in the output of something else"}, ""},
 		{"pass", sys.Result{}, ""},
 	} {
-		reason, ok := staticUnavailableReason(tc.res)
-		if reason != tc.reason || ok != (tc.reason != "") {
-			t.Errorf("%s: got %q, %v, want %q", tc.name, reason, ok, tc.reason)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			reason, ok := staticUnavailableReason(tc.res)
+			if reason != tc.reason || ok != (tc.reason != "") {
+				t.Errorf("got (%q, %v), want (%q, %v)", reason, ok, tc.reason, tc.reason != "")
+			}
+		})
 	}
 }
 
@@ -334,12 +86,18 @@ func TestStaticCheckNamedPaths(t *testing.T) {
 func TestStaticCheckFeedback(t *testing.T) {
 	parallel(t)
 	one, two := 1, 2
-	run := &staticRun{Outcome: staticRefused, Checks: []staticCheck{
-		{Name: "layout", Run: `test -z "$(gofmt -l .)"`, Status: staticAttributable, Exit: &one, Paths: []string{"h/main.go"}},
-		{Name: "pre", Run: "false", Status: staticPreexisting, Exit: &one, Paths: []string{"old.go"}, Output: "old.go\n"},
-		{Name: "vet", Run: "go vet ./...", Status: staticAttributable, Exit: &two, Paths: []string{}, Output: "# pkg\nh/main.go:4:2: bad"},
-		{Name: "tests", Run: "go test ./...", Status: staticNotRun, Paths: []string{}},
-	}}
+	run := &staticRun{
+		Outcome: staticRefused,
+		Files: []staticFile{
+			{Path: ".kogen/intents/demo/intent.md"},
+			{Path: "features/steps/demo__steps.js"},
+		},
+		Checks: []staticCheck{
+			{Name: "layout", Run: `test -z "$(gofmt -l .)"`, Status: staticAttributable, Exit: &one, Paths: []string{"h/main.go"}},
+			{Name: "pre", Run: "false", Status: staticPreexisting, Exit: &one, Paths: []string{"old.go"}, Output: "old.go\n"},
+			{Name: "vet", Run: "go vet ./...", Status: staticAttributable, Exit: &two, Paths: []string{}, Output: "# pkg\nfailure without path"},
+		},
+	}
 	headline, problems := run.refusal()
 	if !strings.HasPrefix(headline, "Static checks: the shaped files fail 2 configured static check(s); nothing was published. ") ||
 		!strings.HasSuffix(headline, "Resubmitting this package unchanged is refused again.") {
@@ -348,9 +106,9 @@ func TestStaticCheckFeedback(t *testing.T) {
 	want := []string{
 		`- check layout: exit 1; files: h/main.go; command: test -z "$(gofmt -l .)"`,
 		"  | (no output)",
-		"- check vet: exit 2; files: (not named by the check); command: go vet ./...",
+		"- check vet: exit 2; files: .kogen/intents/demo/intent.md, features/steps/demo__steps.js; command: go vet ./...",
 		"  | # pkg",
-		"  | h/main.go:4:2: bad",
+		"  | failure without path",
 	}
 	if !slices.Equal(problems, want) {
 		t.Errorf("problems\n%s\nwant\n%s", strings.Join(problems, "\n"), strings.Join(want, "\n"))
@@ -376,14 +134,20 @@ func TestStaticChecksAttribution(t *testing.T) {
     - name: stale
       run: 'if grep -q BAD app.txt; then echo "app.txt"; exit 1; fi'
     - name: located
-      run: 'if [ -f `+step+` ]; then echo "`+step+`:3:5: bad"; fi; exit 1'
+      run: 'if [ -f `+step+` ]; then echo "`+step+`:3:5: bad"; exit 1; fi'
+    - name: preexisting-names-shaped
+      run: 'if [ -f `+step+` ]; then echo "`+step+`:3:5: also scanned"; fi; exit 1'
     - name: suite
-      run: 'go test ./...'
+      run: 'sh test/suite.sh'
     - name: absent
       run: 'exit 127'
     - name: restored
       run: 'grep -q BAD `+step+`'
 `)
+	f.write("test/suite.sh", "#!/bin/sh\ntest -f app.txt\n")
+	if err := os.Chmod(filepath.Join(f.Root, "test/suite.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	f.write(step, "// BAD\n")
 	f.write("app.txt", "BAD\n")
 	cfg, err := project.LoadConfig(f.Root)
@@ -411,24 +175,25 @@ func TestStaticChecksAttribution(t *testing.T) {
 		reason string
 	}
 	want := map[string]got{
-		"steps":    {staticAttributable, []string{step}, ""},
-		"stale":    {staticPreexisting, []string{"app.txt"}, ""},
-		"located":  {staticAttributable, []string{step + ":3:5"}, ""},
-		"suite":    {staticNotRun, []string{}, ""},
-		"absent":   {staticUnavailable, []string{}, "exit 127"},
-		"restored": {staticPassed, []string{}, ""},
+		"steps":                    {staticAttributable, []string{}, ""},
+		"stale":                    {staticPreexisting, []string{"app.txt"}, ""},
+		"located":                  {staticAttributable, []string{step + ":3:5"}, ""},
+		"preexisting-names-shaped": {staticPreexisting, []string{}, ""},
+		"suite":                    {staticPassed, []string{}, ""},
+		"absent":                   {staticUnavailable, []string{}, "exit 127"},
+		"restored":                 {staticPassed, []string{}, ""},
 	}
 	for _, c := range run.Checks {
 		w := want[c.Name]
 		if c.Status != w.status || !slices.Equal(c.Paths, w.paths) || c.Reason != w.reason {
-			t.Errorf("check %s: %s %v %q, want %s %v %q", c.Name, c.Status, c.Paths, c.Reason, w.status, w.paths, w.reason)
+			t.Errorf("check %s: got %s %v %q, want %s %v %q", c.Name, c.Status, c.Paths, c.Reason, w.status, w.paths, w.reason)
 		}
-		if (c.Status == staticNotRun) != (c.Exit == nil) {
-			t.Errorf("check %s: exit %v", c.Name, c.Exit)
+		if c.Exit == nil {
+			t.Errorf("check %s: exit nil", c.Name)
 		}
-	}
-	if !strings.Contains(strings.Join(run.Checks[0:1][0].Paths, ""), step) || run.Checks[0].Trace == "" || run.Checks[0].Output != "" {
-		t.Errorf("steps check: trace %q output %q", run.Checks[0].Trace, run.Checks[0].Output)
+		if c.Trace != "" {
+			t.Errorf("check %s: unexpected trace %q", c.Name, c.Trace)
+		}
 	}
 	if rel, err := filepath.Rel(f.Root, run.Dir); err != nil || !strings.HasPrefix(rel, "..") {
 		t.Errorf("the copy %s is inside the checkout", run.Dir)
@@ -443,13 +208,15 @@ func TestStaticChecksAttribution(t *testing.T) {
 	if !slices.Contains(files, step) || !slices.Contains(files, project.IntentMDPath(approveSlug)) || slices.Contains(files, "app.txt") || !slices.IsSorted(files) {
 		t.Errorf("shaped files %v", files)
 	}
-	if want := "kogen: running static checks on the shaped files in a fresh copy: steps, stale, located, absent, restored"; !slices.Contains(progress, want) {
+	if want := "kogen: running static checks on the shaped files in a fresh copy: steps, stale, located, preexisting-names-shaped, suite, absent, restored"; !slices.Contains(progress, want) {
 		t.Errorf("no progress line %q in %q", want, progress)
 	}
 	for _, line := range []string{
-		"kogen: static check steps failed (exit 1) because of the shaped files: " + step,
+		"kogen: static check steps failed (exit 1) because of the shaped files: " + strings.Join(files, ", "),
 		"kogen: static check stale failed (exit 1) without the shaped files too: pre-existing failure in app.txt; the shaped files are not established by this check",
-		"kogen: static check suite not run: it runs the test suite",
+		"kogen: static check located failed (exit 1) because of the shaped files: " + step + ":3:5",
+		"kogen: static check preexisting-names-shaped failed (exit 1) without the shaped files too: pre-existing failure in (no path named); the shaped files are not established by this check",
+		"kogen: static check suite passed",
 		"kogen: static check absent unavailable: exit 127; the shaped files are not established by this check",
 		"kogen: static check restored passed",
 	} {
@@ -490,7 +257,7 @@ func TestStaticChecksShapedFileDeletedByCheck(t *testing.T) {
 
 func TestStaticChecksNoneApply(t *testing.T) {
 	parallel(t)
-	f := staticFx(t, "    - name: suite\n      run: 'npm test'\n")
+	f := newApproveFx(t)
 	cfg, err := project.LoadConfig(f.Root)
 	if err != nil {
 		t.Fatal(err)
@@ -550,71 +317,10 @@ func TestStaticBaseRunReused(t *testing.T) {
 	}
 }
 
-// TestStaticChecksPreexistingSkipsTracedRerun: a check that fails identically without the shaped
-// files runs twice in the first round and once in the next (the base result is reused), never
-// under set -x, and is recorded pre-existing with the paths of its own output and no trace; a check
-// that passes without the shaped files and fails with them still runs the traced rerun.
-func TestStaticChecksPreexistingSkipsTracedRerun(t *testing.T) {
-	parallel(t)
-	const step = "features/steps/fixture_steps.js"
-	marker := filepath.Join(t.TempDir(), "old-marker")
-	// The traced rerun prefixes the check text with set -x, which shows in $-.
-	f := staticFx(t, `    - name: old
-      run: 'case "$-" in *x*) echo traced >> `+marker+`;; *) echo plain >> `+marker+`;; esac; echo "app.txt:3:1: old"; exit 1'
-    - name: new
-      run: 'if [ -f `+step+` ]; then echo "`+step+`:2:1: bad"; exit 1; fi'
-`)
-	f.write(step, "// BAD\n")
-	f.write("app.txt", "BAD\n")
-	cfg, err := project.LoadConfig(f.Root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, _, _ := f.session()
-	head := f.Repo.Head()
-	tree, err := f.Repo.Tree(head, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	round := func() *staticRun {
-		g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(string) {})
-		run, err := g.run(context.Background(), head, tree, "package")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return run
-	}
-	runs := func() []string {
-		b, err := os.ReadFile(marker)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.Fields(string(b))
-	}
-	first := round()
-	if got := runs(); !slices.Equal(got, []string{"plain", "plain"}) {
-		t.Errorf("round 1 runs of the pre-existing check %v, want the shaped and the base run, both plain", got)
-	}
-	old, added := first.Checks[0], first.Checks[1]
-	if old.Status != staticPreexisting || !slices.Equal(old.Paths, []string{"app.txt:3:1"}) || old.Trace != "" {
-		t.Errorf("round 1 old: %s %v trace %q", old.Status, old.Paths, old.Trace)
-	}
-	if added.Status != staticAttributable || added.Trace == "" || first.Outcome != staticRefused {
-		t.Errorf("round 1 new: %s trace %q, outcome %s", added.Status, added.Trace, first.Outcome)
-	}
-	second := round()
-	if got := runs(); !slices.Equal(got, []string{"plain", "plain", "plain"}) {
-		t.Errorf("after round 2 runs %v, want one more plain run (the base result is reused)", got)
-	}
-	if old := second.Checks[0]; old.Status != staticPreexisting || !slices.Equal(old.Paths, []string{"app.txt:3:1"}) || old.Trace != "" {
-		t.Errorf("round 2 old: %s %v trace %q", old.Status, old.Paths, old.Trace)
-	}
-}
-
 // TestStaticChecksRecordTimes: each check records the wall time of its run on the candidate and of
-// the base run that executed in this gate run, the run records the time of the copy, a check that
-// was not run or whose base run did not happen records 0, a later round that reuses the base result
-// records 0 for it, and the recorded result file carries the same fields.
+// the base run that executed in this gate run, the run records the time of the copy, a check whose
+// base run did not happen records 0 for it, a later round that reuses the base result records 0
+// for it, and the recorded result file carries the same fields.
 func TestStaticChecksRecordTimes(t *testing.T) {
 	parallel(t)
 	f := staticFx(t, `    - name: slow
@@ -623,8 +329,6 @@ func TestStaticChecksRecordTimes(t *testing.T) {
       run: 'sleep 0.05; echo "stale: app.txt"; exit 1'
     - name: bad
       run: 'sleep 0.05; echo "app.txt:1:1: bad"; exit 1'
-    - name: suite
-      run: 'go test ./...'
 `)
 	cfg, err := project.LoadConfig(f.Root)
 	if err != nil {
@@ -648,13 +352,12 @@ func TestStaticChecksRecordTimes(t *testing.T) {
 	if first.CopyMS <= 0 {
 		t.Errorf("copy_ms %d, want > 0", first.CopyMS)
 	}
-	for i, want := range []struct{ wall, base bool }{{true, false}, {true, true}, {true, true}, {false, false}} {
+	for i, want := range []struct{ wall, base bool }{{true, false}, {true, true}, {true, true}} {
 		c := first.Checks[i]
 		if (c.WallMS > 0) != want.wall || (c.BaseWallMS > 0) != want.base {
 			t.Errorf("round 1 check %s: wall_ms %d, base_wall_ms %d; want wall>0 %v, base>0 %v", c.Name, c.WallMS, c.BaseWallMS, want.wall, want.base)
 		}
 	}
-	// A pre-existing check does not run the traced re-run, so its wall_ms is the plain run only.
 	if w := first.Checks[1].WallMS; w < 50 {
 		t.Errorf("stale wall_ms %d, want at least the plain run (50)", w)
 	}
@@ -682,80 +385,7 @@ func TestStaticChecksRecordTimes(t *testing.T) {
 	if err := json.Unmarshal(b, &rec); err != nil {
 		t.Fatal(err)
 	}
-	if rec.CopyMS != first.CopyMS || len(rec.Checks) != 4 || rec.Checks[1].WallMS != first.Checks[1].WallMS || rec.Checks[1].BaseWallMS != first.Checks[1].BaseWallMS {
+	if rec.CopyMS != first.CopyMS || len(rec.Checks) != 3 || rec.Checks[1].WallMS != first.Checks[1].WallMS || rec.Checks[1].BaseWallMS != first.Checks[1].BaseWallMS {
 		t.Errorf("the recorded result %s does not carry the timings of the run", b)
-	}
-}
-
-// A check whose plain run and traced re-run fail differently without naming a shaped file is flaky and
-// leaves the outcome unknown; a failure that repeats, or names a shaped file, is still refused.
-func TestStaticChecksFlakyNotAttributable(t *testing.T) {
-	parallel(t)
-	const step = "features/steps/fixture_steps.js"
-	gate := func(checks func(count string) string) (*staticRun, []string) {
-		f := staticFx(t, checks(filepath.Join(t.TempDir(), "count")))
-		cfg, err := project.LoadConfig(f.Root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, _, _ := f.session()
-		var progress []string
-		head := f.Repo.Head()
-		tree, err := f.Repo.Tree(head, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(l string) { progress = append(progress, l) })
-		run, err := g.run(context.Background(), head, tree, "package")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return run, progress
-	}
-	// Each execution in the shaped copy fails with another message (digits differ too); the base run (no shaped files, so no features/steps) passes without counting.
-	run, progress := gate(func(count string) string {
-		return `    - name: unsteady
-      run: 'if test -z "$(ls features/steps)"; then exit 0; fi; n=$(cat ` + count + ` 2>/dev/null || echo 0); n=$((n+1)); echo $n > ` + count + `; case $n in 1) echo "  Failure: alpha_test"; echo "3 errors"; exit 1;; 2) echo "Error: beta_test"; echo "7 errors"; exit 1;; esac; exit 0'
-`
-	})
-	c := run.Checks[0]
-	if c.Status != staticFlaky || run.Outcome != staticUnknown || c.Exit == nil || *c.Exit != 1 || len(c.Paths) != 0 {
-		t.Fatalf("unsteady: %+v outcome %s", c, run.Outcome)
-	}
-	if want := []string{"# errors", "Failure: alpha_test"}; !slices.Equal(c.Failing, want) {
-		t.Errorf("failing %q, want %q", c.Failing, want)
-	}
-	if want := []string{"# errors", "Error: beta_test"}; !slices.Equal(c.TracedFailing, want) {
-		t.Errorf("traced failing %q, want %q", c.TracedFailing, want)
-	}
-	if want := "kogen: static check unsteady failed (exit 1) with different failures on two runs of the same shaped files: not attributable; the shaped files are not established by this check"; !slices.Contains(progress, want) {
-		t.Errorf("no progress line %q in %q", want, progress)
-	}
-	if b, _ := json.Marshal(run.Checks[0]); !strings.Contains(string(b), `"failing":["# errors","Failure: alpha_test"]`) || !strings.Contains(string(b), `"traced_failing"`) {
-		t.Errorf("check json %s", b)
-	}
-
-	run, _ = gate(func(count string) string {
-		return `    - name: identical
-      run: 'if test -n "$(ls features/steps)"; then echo "Failure: same_test"; exit 1; fi'
-    - name: located
-      run: 'if [ -f ` + step + ` ]; then echo "` + step + `:3:5: bad"; fi; exit 1'
-    - name: tracedpath
-      run: 'if test -z "$(ls features/steps)"; then exit 0; fi; n=$(cat ` + count + ` 2>/dev/null || echo 0); n=$((n+1)); echo $n > ` + count + `; case $n in 1) echo "Failure: alpha_test"; exit 1;; 2) echo "` + step + `:3:5: bad"; exit 1;; esac; exit 0'
-    - name: unsteady
-      run: 'if test -z "$(ls features/steps)"; then exit 0; fi; n=$(cat ` + count + `2 2>/dev/null || echo 0); n=$((n+1)); echo $n > ` + count + `2; case $n in 1) echo "Failure: alpha_test"; exit 1;; 2) echo "Error: beta_test"; exit 1;; esac; exit 0'
-`
-	})
-	for i, w := range []string{staticAttributable, staticAttributable, staticAttributable, staticFlaky} {
-		c := run.Checks[i]
-		if c.Status != w {
-			t.Errorf("check %s: %s, want %s", c.Name, c.Status, w)
-		}
-		if w != staticFlaky && (c.Failing != nil || c.TracedFailing != nil) {
-			t.Errorf("check %s records failing sets %q %q", c.Name, c.Failing, c.TracedFailing)
-		}
-	}
-	if run.Outcome != staticRefused {
-		t.Errorf("outcome %s, want refused", run.Outcome)
 	}
 }
