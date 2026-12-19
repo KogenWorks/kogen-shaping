@@ -967,10 +967,11 @@ type shaping struct {
 	readPaths           map[string]bool   // the cleaned path arguments of the read_file calls of the main conversation
 	listedPaths         map[string]bool   // the cleaned path arguments of the list_files calls of the main conversation
 
-	contractUsage    provider.Usage               // the native contract review and confirmation calls' tokens
-	contractRounds   int                          // the external contract review and confirmation sessions' rounds
-	contractSessions map[string]int               // external sessions started per kind (review, confirmation)
-	contractChecked  map[string]bool              // contract keys checked without a refusal
+	contractUsage    provider.Usage  // the native contract review and confirmation calls' tokens
+	contractRounds   int             // the external contract review and confirmation sessions' rounds
+	contractSessions map[string]int  // external sessions started per kind (review, confirmation)
+	contractChecked  map[string]bool // contract keys checked without a refusal
+	contractReviews  map[string]cleanContractReview
 	contractRefused  map[string]contractConfirmed // package hash to the item lines of its refusal
 	contractLines    []string                     // the item lines of the last contract refusal
 
@@ -2444,12 +2445,28 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	if err != nil {
 		return "", outcome{}, err
 	}
-	if sh.lastFresh && !sh.contractChecked[key] {
+	checkedKey := sh.contractCheckedKey(key)
+	if sh.lastFresh && !sh.contractChecked[checkedKey] {
 		beforeContract := sh.ready
 		var confirmed contractConfirmed
 		if err := sh.ev.Timed("contract", func() (err error) {
-			if confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {
-				return err
+			if cached, ok := sh.contractReviews[key]; ok {
+				sh.reviewProps = slices.Clone(cached.reviewProps)
+				sh.requiredControls = slices.Clone(cached.requiredControls)
+				sh.progress("kogen: contract review reused: review input unchanged")
+			} else {
+				if confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {
+					return err
+				}
+				if confirmed.empty() && !confirmed.incomplete {
+					if sh.contractReviews == nil {
+						sh.contractReviews = map[string]cleanContractReview{}
+					}
+					sh.contractReviews[key] = cleanContractReview{
+						reviewProps:      slices.Clone(sh.reviewProps),
+						requiredControls: slices.Clone(sh.requiredControls),
+					}
+				}
 			}
 			if confirmed.empty() {
 				confirmed, err = sh.wrongImplementationCheck(ctx, hash)
@@ -2470,7 +2487,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			sh.refusedWithPath(contractGate, lines, confirmed.path)
 			return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil
 		}
-		sh.contractChecked[key] = true
+		sh.contractChecked[checkedKey] = true
 		if sh.ready != beforeContract {
 			if sh.ready.Failures() {
 				reference := filepath.Join(sh.root, sh.lastObservationsPath)
@@ -2481,10 +2498,10 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		}
 	}
 	// Accept red readiness with a passed contract and only advisory notes without a resubmit.
-	if result.kind == outObservations && sh.contractChecked[key] && len(sh.notes) > 0 {
+	if result.kind == outObservations && sh.contractChecked[checkedKey] && len(sh.notes) > 0 {
 		return "accepted: the Intent is ready", outcome{kind: outReady}, nil
 	}
-	if result.kind == outObservations && sh.contractChecked[key] {
+	if result.kind == outObservations && sh.contractChecked[checkedKey] {
 		sh.readinessReview = &readinessReview{ready: sh.ready, packageHash: hash, evidenceHash: evidenceHash}
 	}
 	return text, result, nil

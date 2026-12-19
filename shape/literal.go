@@ -394,6 +394,26 @@ func (sh *shaping) literalCheck(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	home := sh.s.Getenv("HOME")
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	red := verify.NewRedactor(sh.s.Env, home)
+	sources := literalSources(sh.request, sh.rounds)
+	reqLiterals := requestLiterals(sh.request)
+	localEvent, localLines := literalOutcome(reqLiterals, sources, files, red)
+	if len(localLines) == 0 {
+		localEvent["refusing"] = 0
+		publishModelCheck(ctx, func() {
+			sh.ev.Record(localEvent)
+			if len(reqLiterals) == 0 {
+				sh.progress("kogen: literal check skipped: no request code literals")
+			} else {
+				sh.progress(fmt.Sprintf("kogen: literal check skipped: all %d request code literals present in package", len(reqLiterals)))
+			}
+		})
+		return nil, nil
+	}
 	input := literalInput(sh.slug, sh.request, sh.rounds, files)
 	var items []literalItem
 	goal := answerGoal{tool: SubmitLiteralCheckTool, invalid: literalInvalid, parse: func(args map[string]any) error { var err error; items, err = parseLiteralCheck(args); return err }}
@@ -447,19 +467,13 @@ func (sh *shaping) literalCheck(ctx context.Context) ([]string, error) {
 		}
 	}
 	items = withRequestLiterals(sh.request, items)
-	home := sh.s.Getenv("HOME")
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	red := verify.NewRedactor(sh.s.Env, home)
-	sources := literalSources(sh.request, sh.rounds)
 	event, noted := literalOutcome(items, sources, files, red)
 	// Only a literal the request itself writes as code refuses. A literal the model alone lists
 	// is compared and recorded but never refuses: judged on 3-5 Dec, the model's own items were
 	// wrong in 5 of the 6 Shapes they ended (a signature written as a declaration, a renamed
 	// helper, the repository name, a package prefix, names the request only forbids).
 	code := map[string]bool{}
-	for _, d := range requestLiterals(sh.request) {
+	for _, d := range reqLiterals {
 		code[d.literal] = true
 	}
 	var refusing []literalItem

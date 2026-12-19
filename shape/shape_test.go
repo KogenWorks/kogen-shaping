@@ -86,8 +86,7 @@ func TestShapeWritesEvidenceAndUsageRecords(t *testing.T) {
 	}
 	events := f.events()
 	calls := shpNamed(events, "provider_call")
-	// Two shaper requests, one decision check, one literal check, and one contract review.
-	shpEq(t, "provider calls", len(calls), 5)
+	shpEq(t, "provider calls", len(calls), 4)
 	call := calls[0]
 	shpEq(t, "status", call["status"], any("completed"))
 	shpEq(t, "role", call["role"], any("shape"))
@@ -111,8 +110,8 @@ func TestShapeWritesEvidenceAndUsageRecords(t *testing.T) {
 	shpEq(t, "selection", len(selection[0]["selection"].([]any)), 0)
 	totals := shpNamed(events, "usage_totals")
 	shpEq(t, "usage totals", len(totals), 1)
-	shpEq(t, "total input", totals[0]["known"].(map[string]any)["input"], any(float64(510)))
-	shpEq(t, "total output", totals[0]["known"].(map[string]any)["output"], any(float64(150)))
+	shpEq(t, "total input", totals[0]["known"].(map[string]any)["input"], any(float64(406)))
+	shpEq(t, "total output", totals[0]["known"].(map[string]any)["output"], any(float64(120)))
 	shpEq(t, "unknown calls", totals[0]["unknown_calls"], any(float64(0)))
 	phases := map[string]bool{}
 	for _, p := range shpNamed(events, "phase_duration") {
@@ -125,7 +124,7 @@ func TestShapeWritesEvidenceAndUsageRecords(t *testing.T) {
 	}
 	end := shpNamed(events, "session_end")
 	shpEq(t, "session ends", len(end), 1)
-	shpEq(t, "provider calls recorded", end[0]["provider_calls"], any(float64(5)))
+	shpEq(t, "provider calls recorded", end[0]["provider_calls"], any(float64(4)))
 	shpEq(t, "acceptance executions", end[0]["acceptance_executions"], any(float64(1)))
 
 	// The manifest keeps proposals and originals under the shaping folder.
@@ -723,7 +722,7 @@ func TestShapeRedReadinessReturnsObservationsAndAcknowledgmentReusesThem(t *test
 	// The acknowledgment reused the checked readiness: the runner ran once for the package.
 	shpEq(t, "acceptance runs (runner check, one dry run)", f.runs(), 2)
 	shpEq(t, "decision reviews", len(f.Prov.decisionRequests()), 1)
-	shpEq(t, "literal reviews", len(f.Prov.literalRequests()), 1)
+	shpEq(t, "literal reviews", len(f.Prov.literalRequests()), 0)
 	shpEq(t, "readiness acknowledgment reuses reviewed package", len(shpNamed(f.events(), "readiness_review_reused")), 1)
 	shpContains(t, "stdout", f.Stdout.String(), "Scenarios: 2 (2 fail now, 0 pass now)\n")
 }
@@ -738,12 +737,11 @@ func TestShapeAChangedPackageAfterRedGetsFreshChecks(t *testing.T) {
 	shpEq(t, "requests", len(f.Prov.requests()), 3)
 	shpContains(t, "second feedback", shpOutputs(f.Prov.requests()[2])["c2"], "Readiness observations")
 	shpEq(t, "runner check plus two dry runs", f.runs(), 3)
-	// Only a step file changed: the decision check's whole input is identical, so its answer is
-	// reused; the literal check still runs on the changed package.
 	shpEq(t, "decision reviews", len(f.Prov.decisionRequests()), 1)
-	keys := cacheKeys(f.Prov.literalRequests())
+	shpEq(t, "literal reviews", len(f.Prov.literalRequests()), 0)
+	keys := cacheKeys(f.Prov.contractRequests())
 	if len(keys) != 2 || keys[0] == "" || keys[1] == "" || keys[0] == keys[1] {
-		t.Fatalf("literal reviews did not independently check original and changed packages: %q", keys)
+		t.Fatalf("contract reviews did not independently check original and changed packages: %q", keys)
 	}
 	shpContains(t, "step file", f.read("features/steps/is-even__steps.js"), "// changed")
 }

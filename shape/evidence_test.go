@@ -375,7 +375,7 @@ func TestShapeTimeSplitsChecksByGate(t *testing.T) {
 			result(map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature}}}),
 		},
 		decision: []func(int, string) (executor.RoundResult, error){sleepingRound(fc, 300*time.Millisecond, map[string]any{"items": []any{}})},
-		literal:  []func(int, string) (executor.RoundResult, error){sleepingRound(fc, 300*time.Millisecond, map[string]any{"items": []any{}})},
+		literal:  []func(int, string) (executor.RoundResult, error){sleepingRound(fc, 300*time.Millisecond, map[string]any{"items": []any{map[string]any{"literal": "ZeroDivisionError", "source": "request", "source_quote": "Note `ZeroDivisionError`.", "package_value": "", "why": "informal", "status": "informal"}}})},
 		contract: []func(int, string) (executor.RoundResult, error){sleepingRound(fc, 150*time.Millisecond, map[string]any{"findings": []any{}, "environment": []any{}})},
 	}
 	t.Cleanup(func() { fc.Advance(time.Hour) })
@@ -395,7 +395,7 @@ func TestShapeTimeSplitsChecksByGate(t *testing.T) {
 		moved <- true
 	}()
 	f.newSession()
-	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: "Add calc.is_even(n). Non-integers raise TypeError.",
+	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: "Add calc.is_even(n). Non-integers raise TypeError. Note `ZeroDivisionError`.",
 		Client: f.Client, External: x.external(), Now: fc.Now})
 	if err != nil || exit != 0 {
 		t.Fatalf("exit %d: %v", exit, err)

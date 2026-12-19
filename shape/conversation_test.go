@@ -23,7 +23,16 @@ func TestAShapeConversationKeepsOneCacheIdentityForEveryRequest(t *testing.T) {
 		shpAnswer(shpCall("c1", "submit", shpFiles())), // refused (uninspected): a second request follows
 		shpSubmit("c2", shpFiles()),
 		shpAck("c3"))
-	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
+	lit := shpAnswer(shpCall("l1", SubmitLiteralCheckTool, map[string]any{"items": []any{
+		map[string]any{"literal": "ZeroDivisionError", "source": "request", "source_quote": "Note `ZeroDivisionError`.", "package_value": "", "why": "informal", "status": "informal"},
+	}}))
+	f.Prov.route = func(req map[string]any) *shpStep {
+		if literalRequest(req) {
+			return &lit
+		}
+		return nil
+	}
+	if exit, err := f.shape("Add calc.is_even(n). Note `ZeroDivisionError`."); err != nil || exit != 0 {
 		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 	}
 	keys := cacheKeys(f.Prov.requests())

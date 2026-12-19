@@ -625,6 +625,9 @@ func (sh *shaping) decisionCheckWithEvidence(ctx context.Context, intent, eviden
 		return ""
 	})
 	publishModelCheck(ctx, func() {
+		if reused {
+			sh.progress("kogen: decision check reused: input unchanged")
+		}
 		sh.refusedStatements = refusedStatements
 		sh.pendingMarks = normalizedMarks
 		sh.ev.Record(event)

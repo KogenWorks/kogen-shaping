@@ -53,12 +53,22 @@ func TestContractKeyIgnoresOtherFiles(t *testing.T) {
 	root := t.TempDir()
 	sh := &shaping{root: root, slug: shpSlug}
 	dir := filepath.Join(root, project.IntentDir(shpSlug))
+	stepsDir := filepath.Join(root, "features", "steps")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stepsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	write := func(name, text string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeStep := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, ccStepsPath), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -70,8 +80,9 @@ func TestContractKeyIgnoresOtherFiles(t *testing.T) {
 		}
 		return got
 	}
-	write("intent.md", "ab")
-	write("acceptance.feature", "c")
+	write("intent.md", shpScopedIntentMD)
+	write("acceptance.feature", shpFeature)
+	writeStep(shpSteps)
 	original := key()
 	for _, name := range []string{"steps.js", "model.qnt", "controls.json"} {
 		write(name, "changed")
@@ -79,16 +90,27 @@ func TestContractKeyIgnoresOtherFiles(t *testing.T) {
 			t.Fatalf("%s changed contract key", name)
 		}
 	}
-	write("intent.md", "a")
+	writeStep(shpSteps + "\n// edited\n")
 	if key() == original {
+		t.Fatal("step file edit did not change key")
+	}
+	writeStep(shpSteps)
+	if key() != original {
+		t.Fatal("restoring step file did not restore key")
+	}
+	write("intent.md", "ab")
+	write("acceptance.feature", "c")
+	boundary := key()
+	write("intent.md", "a")
+	if key() == boundary {
 		t.Fatal("Intent edit did not change key")
 	}
 	write("acceptance.feature", "bc")
-	if key() == original {
+	if key() == boundary {
 		t.Fatal("length boundaries did not change key")
 	}
 	write("intent.md", "ab")
-	if key() == original {
+	if key() == boundary {
 		t.Fatal("feature edit did not change key")
 	}
 }
@@ -101,7 +123,7 @@ func TestContractReviewReusedOnStepEdit(t *testing.T) {
 	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
 		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
 	}
-	if got := strings.Join(ccKinds(f), ","); got != "shaper,review,shaper,shaper" {
+	if got := strings.Join(ccKinds(f), ","); got != "shaper,review,shaper,review,shaper" {
 		t.Fatalf("requests %s", got)
 	}
 	reqs := f.Prov.requests()
@@ -554,7 +576,7 @@ func TestContractCheckRefusesAConfirmedContradictionAndPublishesItsCorrection(t 
 	}
 	// Their tokens join the usage total Shape prints. The correction changes only the feature, so
 	// the second submission reuses the decision answer of the first: one decision call is missing.
-	shpContains(t, "usage line", f.Stdout.String(), "shape gpt-6.1-sol/high input=936 cached=360 output=270 reasoning=90 wall_ms=")
+	shpContains(t, "usage line", f.Stdout.String(), "shape gpt-6.1-sol/high input=721 cached=280 output=210 reasoning=70 wall_ms=")
 }
 
 func TestContractCheckUnevidencedAndRefutedFindingsNeverRefuse(t *testing.T) {
@@ -1040,7 +1062,7 @@ func TestContractCheckExternalShape(t *testing.T) {
 			t.Fatalf("events %v", reviews)
 		}
 		// The sessions' rounds count in the usage line; the correction reuses the decision answer.
-		shpMatch(t, "usage line", f.Stdout.String(), `shape claude-opus-5-5/xhigh claude-code 9 round\(s\) wall_ms=\d+`)
+		shpMatch(t, "usage line", f.Stdout.String(), `shape claude-opus-5-5/xhigh claude-code 7 round\(s\) wall_ms=\d+`)
 	})
 
 	t.Run("a session that ends without a result is incomplete and the candidate goes on", func(t *testing.T) {
@@ -1057,6 +1079,105 @@ func TestContractCheckExternalShape(t *testing.T) {
 		}
 		reviews := ccReviews(f)
 		if len(reviews) != 1 || reviews[0]["result"] != "incomplete" || reviews[0]["reason"] != "the session ended without a result" {
+			t.Fatalf("events %v", reviews)
+		}
+	})
+
+	t.Run("clean contract review is reused when only controls.json changes", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t)
+		f.useExternalShape()
+		badControls := string(mustJSON(map[string]any{
+			"correct": map[string]any{"files": map[string]any{"calc.js": "// ok\n"}},
+			"wrong": []any{map[string]any{
+				"name":     "broken",
+				"scenario": "Even numbers",
+				"step":     "Then is-even: it is even",
+				"files":    map[string]any{"calc.js": "// wrong\n"},
+			}},
+		}))
+		goodControls := string(mustJSON(map[string]any{"deferred": "too large for synthetic fixture"}))
+		first := shpFiles()
+		first["files"] = append(first["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": badControls})
+		second := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": goodControls}}}
+		cleanWithProp := result(map[string]any{
+			"findings":    []any{},
+			"environment": []any{},
+			"properties": []any{map[string]any{
+				"property":   "even numbers return true",
+				"kind":       "new",
+				"observable": true,
+				"request":    "Add calc.is_even(n) that returns True for even integers.",
+				"scenarios":  []any{"Even numbers"},
+				"decision":   "",
+				"issues":     []any{},
+			}},
+		})
+		x := &shapeExec{
+			t:        t,
+			rounds:   []func(int, string) (executor.RoundResult, error){result(first), result(second), result(ack)},
+			contract: []func(int, string) (executor.RoundResult, error){cleanWithProp},
+		}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n) that returns True for even integers.")
+		if err != nil || exit != 0 {
+			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+		}
+		if x.contractCalls != 1 {
+			t.Fatalf("got %d contract calls, want 1", x.contractCalls)
+		}
+		wrong := shpNamed(f.events(), "wrong_implementation_check")
+		if len(wrong) != 2 || wrong[0]["result"] != "refused" || wrong[1]["result"] != "deferred" {
+			t.Fatalf("wrong_implementation_check events = %v", wrong)
+		}
+		shpContains(t, "reuse line", f.Stderr.String(), "kogen: contract review reused: review input unchanged")
+	})
+
+	t.Run("contradicting contract review is never reused", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t)
+		f.useExternalShape()
+		f.setFeatureReport("report", shpFeature, "PASSED", 0)
+		first := shpFiles()
+		first["files"] = append(first["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "first"}))})
+		second := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "second"}))}}}
+		x := &shapeExec{
+			t:        t,
+			rounds:   []func(int, string) (executor.RoundResult, error){result(first), result(second)},
+			contract: []func(int, string) (executor.RoundResult, error){review, confirm, clean},
+		}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+		if err != nil || exit != 0 {
+			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+		}
+		if x.contractCalls != 3 {
+			t.Fatalf("got %d contract calls, want 3", x.contractCalls)
+		}
+	})
+
+	t.Run("incomplete contract review is never reused", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t)
+		f.useExternalShape()
+		first := shpFiles()
+		first["files"] = append(first["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "first"}))})
+		second := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "second"}))}}}
+		incompleteCall := func(int, string) (executor.RoundResult, error) {
+			return executor.RoundResult{}, executor.Fail(executor.ReasonProtocol, "no structured result")
+		}
+		x := &shapeExec{
+			t:        t,
+			rounds:   []func(int, string) (executor.RoundResult, error){result(first), result(second), result(ack)},
+			contract: []func(int, string) (executor.RoundResult, error){incompleteCall, clean},
+		}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+		if err != nil || exit != 0 {
+			t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+		}
+		if x.contractCalls != 2 {
+			t.Fatalf("got %d contract calls, want 2", x.contractCalls)
+		}
+		reviews := ccReviews(f)
+		if len(reviews) != 2 || reviews[0]["result"] != "incomplete" || reviews[1]["result"] != "clean" {
 			t.Fatalf("events %v", reviews)
 		}
 	})

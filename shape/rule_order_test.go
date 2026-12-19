@@ -150,8 +150,8 @@ func TestExternalRuleChecksBeforeModelChecks(t *testing.T) {
 		if got := len(shpNamed(f.events(), "submission_refused")); got != 0 {
 			t.Fatalf("submission_refused = %d, want 0", got)
 		}
-		if x.decisionCalls != 1 || x.literalCalls != 1 || w.exampleCalls != 1 || x.contractCalls != 1 {
-			t.Fatalf("model calls = (decision=%d literal=%d example=%d contract=%d), want all 1",
+		if x.decisionCalls != 1 || x.literalCalls != 0 || w.exampleCalls != 1 || x.contractCalls != 1 {
+			t.Fatalf("model calls = (decision=%d literal=%d example=%d contract=%d), want decision=1 literal=0 example=1 contract=1",
 				x.decisionCalls, x.literalCalls, w.exampleCalls, x.contractCalls)
 		}
 	})

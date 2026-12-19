@@ -1547,12 +1547,12 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 			return "", refineOutcome{}, err
 		}
 	}
+	checks.ready = ready
 	key, err := checks.contractKey()
 	if err != nil {
 		return "", refineOutcome{}, err
 	}
 	if !acknowledged && !checks.contractChecked[key] {
-		checks.ready = ready
 		source, err := r.contractReviewSource()
 		if err != nil {
 			return "", refineOutcome{}, err

@@ -356,16 +356,40 @@ func TestLiteralOutcomeSoftWrappedRequestLiteral(t *testing.T) {
 	}
 }
 
-// TestModelOnlyLiteralIsRecordedNotRefused: a literal the model lists but the request writes as
-// prose is compared and recorded, and the package is published without it.
+func TestLiteralCheckSkipsModelWhenRequestLiteralsPresent(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.useExternalShape()
+	const request = "Add calc.is_even(n). Non-integers raise `TypeError`."
+	ack := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature}}}
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles()), result(ack)}}
+	exit, err := f.shapeWith(x, request)
+	if err != nil || exit != 0 {
+		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+	}
+	if len(x.literalStarts) != 0 {
+		t.Fatalf("got %d literal sessions, want 0", len(x.literalStarts))
+	}
+	events := shpNamed(f.events(), "literal_check")
+	if len(events) != 1 || events[0]["present"] != float64(1) || events[0]["missing"] != float64(0) || events[0]["refusing"] != float64(0) {
+		t.Fatalf("events %v", events)
+	}
+	shpContains(t, "progress", f.Stderr.String(), "kogen: literal check skipped: all 1 request code literals present in package")
+	noNativeRequests(t, f)
+}
+
 func TestModelOnlyLiteralIsRecordedNotRefused(t *testing.T) {
 	parallel(t)
 	f := newShpFx(t)
 	f.useExternalShape()
-	const request = "Add calc.is_even(n). It never constructs an AssertionError."
+	const request = "Add calc.is_even(n). Mention `ZeroDivisionError` in notes. It never constructs an AssertionError."
 	const quote = "It never constructs an AssertionError."
-	item := result(map[string]any{"items": []any{map[string]any{"literal": "AssertionError", "source": "request", "source_quote": quote,
-		"package_value": "", "why": "because", "status": "required"}}})
+	item := result(map[string]any{"items": []any{
+		map[string]any{"literal": "ZeroDivisionError", "source": "request", "source_quote": "Mention `ZeroDivisionError` in notes.",
+			"package_value": "", "why": "informal note", "status": "informal"},
+		map[string]any{"literal": "AssertionError", "source": "request", "source_quote": quote,
+			"package_value": "", "why": "because", "status": "required"},
+	}})
 	ack := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature}}}
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles()), result(ack)},
 		literal: []func(int, string) (executor.RoundResult, error){item}}

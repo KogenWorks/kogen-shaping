@@ -265,7 +265,7 @@ func TestClaudeLineupShapeSubmission(t *testing.T) {
 		shpEq(t, "line count", len(lines), 8)
 		shpEq(t, "scenarios line", lines[4], "Scenarios: 2 (2 fail now, 0 pass now)")
 		shpContains(t, "control line", lines[5], "Wrong-implementation control: skipped: ")
-		shpMatch(t, "usage line", lines[6], `^shape claude-opus-5-5/xhigh claude-code 5 round\(s\) wall_ms=\d+$`)
+		shpMatch(t, "usage line", lines[6], `^shape claude-opus-5-5/xhigh claude-code 4 round\(s\) wall_ms=\d+$`)
 		shpEq(t, "feature", f.read(".kogen/intents/is-even/acceptance.feature"), shpFeature)
 		shpEq(t, "steps", f.read("features/steps/is-even__steps.js"), shpSteps)
 		shpEq(t, "intent", f.read(".kogen/intents/is-even/intent.md"), shpScopedIntentMD)
@@ -867,7 +867,7 @@ func TestExecutorRoundTiming(t *testing.T) {
 			shpEq(t, "main rounds", main, 2)
 			shpEq(t, "review rounds", review, 1)
 			shpEq(t, "decision rounds", decision, 1)
-			shpEq(t, "literal rounds", literal, 1)
+			shpEq(t, "literal rounds", literal, 0)
 			accounts := shpNamed(events, "shape_time")
 			if len(accounts) != 1 {
 				t.Fatalf("accounts %v", accounts)

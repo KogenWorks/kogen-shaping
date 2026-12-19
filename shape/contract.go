@@ -22,20 +22,69 @@ import (
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
-// contractKey binds review reuse only to the two contract files, as fixed on disk.
+type cleanContractReview struct {
+	reviewProps      []propertyReport
+	requiredControls []requiredControl
+}
+
+func (sh *shaping) canonicalObservations() string {
+	if sh.ready != nil {
+		c := *sh.ready
+		c.SHA256 = ""
+		return verify.Observations(sh.slug, &c, "")
+	}
+	return ""
+}
+
 func (sh *shaping) contractKey() (string, error) {
 	h := sha256.New()
-	for _, name := range []string{"intent.md", "acceptance.feature"} {
-		data, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), name))
-		if err != nil {
-			return "", err
-		}
+	writeBytes := func(data []byte) {
 		var length [8]byte
 		binary.BigEndian.PutUint64(length[:], uint64(len(data)))
 		h.Write(length[:])
 		h.Write(data)
 	}
+	for _, name := range []string{"intent.md", "acceptance.feature"} {
+		data, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), name))
+		if err != nil {
+			return "", err
+		}
+		writeBytes(data)
+	}
+	var steps []string
+	if intent, err := project.ReadIntent(sh.root, sh.slug, nil); err == nil {
+		steps = intent.StepFiles()
+	}
+	var count [8]byte
+	binary.BigEndian.PutUint64(count[:], uint64(len(steps)))
+	h.Write(count[:])
+	for _, p := range steps {
+		writeBytes([]byte(p))
+		data, err := os.ReadFile(filepath.Join(sh.root, p))
+		if err != nil {
+			if os.IsNotExist(err) {
+				h.Write([]byte{0})
+				continue
+			}
+			return "", err
+		}
+		h.Write([]byte{1})
+		writeBytes(data)
+	}
+	writeBytes([]byte(sh.canonicalObservations()))
 	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+func (sh *shaping) contractCheckedKey(key string) string {
+	data, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), "controls.json"))
+	if err != nil {
+		return key
+	}
+	h := sha256.New()
+	h.Write([]byte(key))
+	h.Write([]byte{0})
+	h.Write(data)
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 // The contract check (SHP-8): every new candidate that readiness accounted for goes to an
@@ -406,8 +455,9 @@ type contractConfirmed struct {
 	// in its feedback and are not among its problem lines.
 	reference []string
 	// invented is true when the contradictions hold an invented_contract refusal of this review.
-	invented bool
-	path     string
+	invented   bool
+	incomplete bool
+	path       string
 }
 
 func (c contractConfirmed) empty() bool {
@@ -770,6 +820,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		sh.progress("kogen: contract check incomplete (" + reason + "); the candidate goes on")
 		recordReview(contractEvent(hash, "incomplete", reason, findings, evidenced, 0, items, envItems))
 		out := audited
+		out.incomplete = true
 		out.properties = append(slices.Clone(out.properties), repair.refusals...)
 		return out, nil
 	}
