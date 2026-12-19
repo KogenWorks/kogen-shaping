@@ -115,7 +115,14 @@ func (sh *shaping) stepSelfcheck(ctx context.Context) (string, error) {
 			}
 		}
 		if len(undefined) > 0 {
-			specialHint = literalExpressionHint(ctx, node, cucumber, sh.root, sh.s.Env, files, own, undefined)
+			hint, failure, err := literalExpressionHint(ctx, node, cucumber, sh.root, sh.s.Env, files, own, undefined)
+			if err != nil {
+				return "", err
+			}
+			specialHint = hint
+			if failure != "" {
+				items = append(items, verify.StepItem{Check: "literal_hint", Target: "undefined steps", Detail: "node could not check the literal expression reading: " + failure})
+			}
 		}
 		// Cucumber's own matcher names the definitions of an ambiguous step: run it again for
 		// that one text; the definitions it marks used are exactly those that match.
@@ -216,7 +223,9 @@ const inp = JSON.parse(fs.readFileSync(0, 'utf8'));
 const b = cc.supportCodeLibraryBuilder;
 let n = 0;
 b.reset(process.cwd(), () => String(n++));
-for (const f of inp.files) { try { require(path.resolve(f)); } catch (e) {} }
+let loadError = '';
+for (const f of inp.files) { try { require(path.resolve(f)); } catch (e) { if (inp.own.includes(f)) loadError = f + ': ' + (e && e.stack || e); } }
+if (loadError) { process.stderr.write(loadError + '\n'); process.exit(1); }
 const registry = b.parameterTypeRegistry;
 let found = false;
 for (const d of b.stepDefinitionConfigs) {
@@ -249,19 +258,37 @@ for (const d of b.stepDefinitionConfigs) {
 process.stdout.write('\nKOGEN_LITERAL_HINT:' + JSON.stringify(found) + '\n');
 `
 
-func literalExpressionHint(ctx context.Context, node, cucumber, root string, env, files, own, texts []string) bool {
+func literalExpressionHint(ctx context.Context, node, cucumber, root string, env, files, own, texts []string) (hint bool, failure string, err error) {
 	in, _ := json.Marshal(map[string]any{"files": files, "own": own, "texts": texts})
 	cmd := exec.CommandContext(ctx, node, "-e", literalExpressionScript)
 	cmd.Dir = root
 	cmd.Env = append(slices.Clone(env), "NODE_PATH="+cucumber)
 	cmd.Stdin = bytes.NewReader(in)
-	out, _ := cmd.Output()
-	for _, line := range strings.Split(string(out), "\n") {
-		if line == "KOGEN_LITERAL_HINT:true" {
-			return true
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	runErr := cmd.Run()
+	for _, line := range strings.Split(out.String(), "\n") {
+		switch line {
+		case "KOGEN_LITERAL_HINT:true":
+			return true, "", nil
+		case "KOGEN_LITERAL_HINT:false":
+			return false, "", nil
 		}
 	}
-	return false
+	if ctx.Err() != nil {
+		return false, "", ctx.Err()
+	}
+	text := strings.Join(strings.Fields(errb.String()), " ")
+	if text == "" && runErr != nil {
+		text = runErr.Error()
+	}
+	if text == "" {
+		text = "no result"
+	}
+	if len(text) > 400 {
+		text = text[:400]
+	}
+	return false, text, nil
 }
 
 // unescapedStringArgument recognizes the narrow case where a matching literal

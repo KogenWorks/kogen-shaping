@@ -2,9 +2,12 @@ package shape
 
 import (
 	"context"
-	"github.com/KogenAI/kogen-coordinator/project"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
 )
 
 func TestSpecialCharHintRegression(t *testing.T) {
@@ -74,7 +77,10 @@ func TestLiteralExpressionDiagnostics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			file := "features/steps/is-even__" + strings.ReplaceAll(tc.name, " ", "-") + ".js"
 			f.write(file, "const {Then} = require('@cucumber/cucumber');\n"+tc.definition)
-			got := literalExpressionHint(context.Background(), node, cucumber, f.Root, f.S.Env, []string{file}, []string{file}, []string{tc.text})
+			got, failure, err := literalExpressionHint(context.Background(), node, cucumber, f.Root, f.S.Env, []string{file}, []string{file}, []string{tc.text})
+			if err != nil || failure != "" {
+				t.Fatalf("node failed: %v %s", err, failure)
+			}
 			if got != tc.want {
 				t.Fatalf("got %v want %v", got, tc.want)
 			}
@@ -97,5 +103,31 @@ func TestSpecialCharHintOnce(t *testing.T) {
 	feedback := strings.Join(problem.Lines, "\n")
 	if strings.Count(feedback, "Cucumber Expressions read") != 1 {
 		t.Fatalf("expected one hint: %s", feedback)
+	}
+}
+
+func TestFailedLiteralHintRunIsReportedWithNodesError(t *testing.T) {
+	const feature = "Feature: Hint\n  Scenario: Undefined\n    Then is-even: first a/b\n"
+	const steps = "const {Then}=require('@cucumber/cucumber');\nThen('is-even: first a/b', function() {});\n"
+	candidate := map[string]any{"files": []any{
+		map[string]any{"path": project.IntentMDPath(shpSlug), "content": shpScopedIntentMD},
+		map[string]any{"path": project.FeaturePath(shpSlug), "content": feature},
+		map[string]any{"path": "features/steps/is-even__steps.js", "content": steps},
+	}}
+	f := newShpFx(t, shpSubmit("c1", candidate), shpSubmit("c2", candidate), shpSubmit("c3", candidate))
+	f.newSession()
+	real := f.S.Getenv("KOGEN_NODE")
+	node := filepath.Join(t.TempDir(), "node")
+	wrapper := "#!/bin/sh\ncase \"$2\" in *KOGEN_LITERAL_HINT*) echo 'node: out of memory' >&2; exit 134;; esac\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(node, []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tools := fixtureTools(f.S)
+	tools.Node = node
+	_, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: tools, Slug: shpSlug, Request: "Explain undefined literal steps.", Client: f.Client})
+	problem := shpWantError(t, err, "intent", "not_ready", "the Intent is not ready to build", 1)
+	feedback := strings.Join(problem.Lines, "\n")
+	if !strings.Contains(feedback, "literal_hint undefined steps: node could not check the literal expression reading: node: out of memory") {
+		t.Fatalf("node's failure is not reported: %s", feedback)
 	}
 }
