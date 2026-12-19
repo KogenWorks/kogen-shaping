@@ -1,11 +1,17 @@
 package shape
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 )
@@ -129,5 +135,37 @@ func TestFailedLiteralHintRunIsReportedWithNodesError(t *testing.T) {
 	feedback := strings.Join(problem.Lines, "\n")
 	if !strings.Contains(feedback, "literal_hint undefined steps: node could not check the literal expression reading: node: out of memory") {
 		t.Fatalf("node's failure is not reported: %s", feedback)
+	}
+}
+
+func TestLiteralHintScriptWaitsForAStdinThatIsNotReadyYet(t *testing.T) {
+	f := newShpFx(t)
+	fds := make([]int, 2)
+	if err := syscall.Pipe(fds); err != nil {
+		t.Fatal(err)
+	}
+	syscall.CloseOnExec(fds[0])
+	syscall.CloseOnExec(fds[1])
+	reader, writer := os.NewFile(uintptr(fds[0]), "stdin-read"), os.NewFile(uintptr(fds[1]), "stdin-write")
+	defer writer.Close()
+	cmd := exec.Command(f.S.Getenv("KOGEN_NODE"), "-e", literalExpressionScript)
+	cmd.Dir = f.Root
+	cmd.Env = append(slices.Clone(f.S.Env), "NODE_PATH="+f.S.Getenv("KOGEN_CUCUMBER"))
+	cmd.Stdin = reader
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := syscall.SetNonblock(fds[0], true); err != nil {
+		t.Fatal(err)
+	}
+	<-time.After(700 * time.Millisecond)
+	in, _ := json.Marshal(map[string]any{"files": []string{}, "own": []string{}, "texts": []string{}})
+	writer.Write(in)
+	writer.Close()
+	if err := cmd.Wait(); err != nil || !strings.Contains(out.String(), "KOGEN_LITERAL_HINT:false") {
+		t.Fatalf("err %v, stdout %q, stderr %q", err, out.String(), errb.String())
 	}
 }

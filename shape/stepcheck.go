@@ -216,10 +216,14 @@ func (sh *shaping) stepSelfcheck(ctx context.Context) (string, error) {
 // unknown parameter types from its finalized library. Use its expression parser and registry
 // for the hypothetical literal interpretation, without altering verification's matcher.
 const literalExpressionScript = `
-const fs = require('fs'), path = require('path');
+const path = require('path');
 const cc = require('@cucumber/cucumber');
 const { CucumberExpression } = require('@cucumber/cucumber-expressions');
-const inp = JSON.parse(fs.readFileSync(0, 'utf8'));
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { input += chunk; });
+process.stdin.on('end', () => {
+const inp = JSON.parse(input);
 const b = cc.supportCodeLibraryBuilder;
 let n = 0;
 b.reset(process.cwd(), () => String(n++));
@@ -256,6 +260,7 @@ for (const d of b.stepDefinitionConfigs) {
   } catch (e) {}
 }
 process.stdout.write('\nKOGEN_LITERAL_HINT:' + JSON.stringify(found) + '\n');
+});
 `
 
 func literalExpressionHint(ctx context.Context, node, cucumber, root string, env, files, own, texts []string) (hint bool, failure string, err error) {
