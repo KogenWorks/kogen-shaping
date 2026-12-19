@@ -1,9 +1,11 @@
 package shape
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -13,30 +15,9 @@ import (
 	"github.com/KogenAI/kogen-coordinator/project"
 )
 
-// standaloneRetirementRe matches a standalone sentence retiring one exact repository-relative path.
-var standaloneRetirementRe = regexp.MustCompile(`^This change retires ([^\s` + "`" + `]+)\.$`)
-
-const histDeleteVerbs = `delete|deletes|deleting|remove|removes|removing|drop|drops|dropping|retire|retires|retiring`
-const histEditVerbs = `edit|edits|editing|modify|modifies|modifying|update|updates|updating|patch|patches|patching|rewrite|rewrites|rewriting|alter|alters|altering|change|changes|changing|trim|trims|strip|strips|replace|replaces|replacing`
-
-// historyDeleteVerbRe matches deletion/removal directives in prose.
-var historyDeleteVerbRe = regexp.MustCompile(`(?i)\b(` + histDeleteVerbs + `)\b`)
-
-// historyEditVerbRe matches edit/modification directives in prose.
-var historyEditVerbRe = regexp.MustCompile(`(?i)\b(` + histEditVerbs + `)\b`)
-
-// historyNegatedVerbRe matches negated edit/delete verb phrases so prohibitions like
-// "Do not edit <path>." or "Never delete <path>." are not mistaken for forbidden directives.
-var historyNegatedVerbRe = regexp.MustCompile(`(?i)\b(?:do not|don't|must not|cannot|never|without|no)\s+(?:` + histDeleteVerbs + `|` + histEditVerbs + `)(?:\s*(?:,|or|and)\s*(?:` + histDeleteVerbs + `|` + histEditVerbs + `))*`)
-
-// historyPartialFromRe matches partial removal from a file (an edit, not a whole deletion).
-var historyPartialFromRe = regexp.MustCompile(`(?i)\b(?:remove|removes|removing|drop|drops|dropping|delete|deletes|deleting|strip|strips|stripping)\b[^\n` + "`" + `]{1,80}\bfrom\s+`)
-
-// historyPreserveRe matches preservation/retention requirements in a request.
-var historyPreserveRe = regexp.MustCompile(`(?i)\b(preserv\w*|retain\w*|unrelated|valid coverage|keep existing|do not drop|don't drop)\b`)
-
-// gherkinScenarioRe counts Scenario / Scenario Outline definitions in a feature file.
-var gherkinScenarioRe = regexp.MustCompile(`(?m)^\s*Scenario(?: Outline)?:`)
+// standaloneRetirementRe matches a standalone sentence retiring one exact repository-relative path,
+// with the path alphabet Build reads.
+var standaloneRetirementRe = regexp.MustCompile(`^This change retires ([a-zA-Z0-9_.-]+(?:/[a-zA-Z0-9_.-]+)+)\.$`)
 
 // protectedHistoricalFiles returns every regular file under another Intent's
 // .kogen/intents/<other-slug>/ directory and every path listed under another
@@ -94,71 +75,22 @@ func protectedHistoricalFiles(root, slug string) ([]string, error) {
 }
 
 // standaloneRetirementPaths returns every exact repository-relative path named by a
-// standalone "This change retires <exact path>." sentence in intentText.
+// standalone "This change retires <exact path>." sentence in intentText, read as Build reads it.
 func standaloneRetirementPaths(intentText string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for _, line := range strings.Split(intentText, "\n") {
-		trimmed := strings.TrimSpace(line)
-		m := standaloneRetirementRe.FindStringSubmatch(trimmed)
-		if m == nil {
+		if strings.HasPrefix(line, "\t") || len(line)-len(strings.TrimLeft(line, " ")) >= 4 {
 			continue
 		}
-		p := filepath.ToSlash(m[1])
-		if !seen[p] {
-			seen[p] = true
-			out = append(out, p)
+		m := standaloneRetirementRe.FindStringSubmatch(strings.TrimSpace(line))
+		if m == nil || path.Clean(m[1]) != m[1] || seen[m[1]] {
+			continue
 		}
+		seen[m[1]] = true
+		out = append(out, m[1])
 	}
 	return out
-}
-
-// historicalFileIsMixed reports whether a historical file on disk appears to mix
-// multiple behaviors/scenarios (for example, a feature file with more than one scenario,
-// or an acceptance helper belonging to an Intent whose feature file has more than one scenario).
-func historicalFileIsMixed(root, slug, rel string) bool {
-	if strings.HasSuffix(rel, ".feature") {
-		data, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
-			return false
-		}
-		return len(gherkinScenarioRe.FindAllIndex(data, -1)) > 1
-	}
-	intentsDir := filepath.Join(root, ".kogen", "intents")
-	entries, err := os.ReadDir(intentsDir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() || e.Name() == slug {
-			continue
-		}
-		other, err := project.LoadIntent(root, e.Name())
-		if err != nil {
-			continue
-		}
-		if !slices.ContainsFunc(other.Acceptance, func(ap string) bool {
-			return filepath.ToSlash(strings.TrimSpace(ap)) == rel
-		}) {
-			continue
-		}
-		for _, ap := range other.Acceptance {
-			ap = filepath.ToSlash(strings.TrimSpace(ap))
-			if !strings.HasSuffix(ap, ".feature") {
-				continue
-			}
-			if data, err := os.ReadFile(filepath.Join(root, ap)); err == nil && len(gherkinScenarioRe.FindAllIndex(data, -1)) > 1 {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// requestPreservesCoverage reports whether requestText asks to preserve/retain
-// unrelated or valid coverage.
-func requestPreservesCoverage(requestText string) bool {
-	return historyPreserveRe.MatchString(requestText)
 }
 
 // proseDirectiveLines returns lines of intentText that represent directive prose,
@@ -194,93 +126,147 @@ func proseDirectiveLines(intentText string) []string {
 
 var evidenceMarkerRe = regexp.MustCompile(`\(evidence:[^)]*\)`)
 
-// protectedHistoryProblems enforces Build a70bf6c3 protected-history rules on an Intent:
-//   - Whole deletions of existing historical files require standalone sentences
-//     "This change retires <exact repository-relative path>." in approved prose.
-//   - Edits to protected historical files are refused naming the file and requirement.
-//   - Retiring a historical file whose coverage mixes retired and retained behavior or
-//     conflicts with a preservation requirement (without explicit request authorization)
-//     is refused before approval.
-func protectedHistoryProblems(root, slug, intentText, requestText string) ([]string, error) {
+// protectedHistoryProblems checks what a package declares about earlier Intents' files. A change
+// to one is declared by a replacement row in the Intent's protected-changes.json, a whole
+// deletion by a standalone "This change retires <exact path>." sentence. It returns the problems
+// of an invalid replacement proposal, of a file both replaced and retired, and of an earlier
+// Intent's file the directive prose names without either declaration. overlay supplies the
+// proposal of a package that is not yet on disk.
+func protectedHistoryProblems(root, slug, intentText string, overlay map[string][]byte) ([]string, error) {
+	var problems []string
+	replaced := map[string]bool{}
+	diff, err := (&project.Intent{Root: root, Slug: slug, Overlay: overlay}).ProtectedDiff()
+	if err != nil {
+		problems = append(problems, err.Error())
+	} else if diff != nil {
+		rows, err := replacementRows(diff)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			replaced[r.Path] = true
+		}
+	}
 	hist, err := protectedHistoricalFiles(root, slug)
 	if err != nil {
 		return nil, err
 	}
-	if len(hist) == 0 {
+	kept, err := replacedOwnersCoverage(root, slug, replaced)
+	if err != nil {
+		return nil, err
+	}
+	retired := map[string]bool{}
+	for _, p := range standaloneRetirementPaths(intentText) {
+		retired[p] = true
+		if replaced[p] {
+			problems = append(problems, fmt.Sprintf("%s is both replaced in %s and retired by a sentence; declare one", p, protectedChangesPath(slug)))
+		} else if owner, ok := kept[p]; ok {
+			problems = append(problems, fmt.Sprintf("%s is retired, but Intent %s has a replaced file and keeps all its other files as they are: replace this file's content instead of retiring it, or retire every file of Intent %s and replace none of them", p, owner, owner))
+		}
+	}
+	for _, line := range proseDirectiveLines(intentText) {
+		for _, h := range hist {
+			if namesPath(line, h) && !replaced[h] && !retired[h] {
+				problems = append(problems, fmt.Sprintf("%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \"This change retires %s.\"; if the text only cites it, name the Intent instead of the file", h, h))
+			}
+		}
+	}
+	slices.Sort(problems)
+	return slices.Compact(problems), nil
+}
+
+// replacedOwnersCoverage maps every file of an earlier Intent that has a replaced file, its own
+// folder and its Acceptance paths, to that Intent: Build keeps all of them as approved.
+func replacedOwnersCoverage(root, slug string, replaced map[string]bool) (map[string]string, error) {
+	entries, err := os.ReadDir(filepath.Join(root, ".kogen", "intents"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	kept := map[string]string{}
+	for _, e := range entries {
+		owner := e.Name()
+		if !e.IsDir() || owner == slug || len(replaced) == 0 {
+			continue
+		}
+		intent, err := project.LoadIntent(root, owner)
+		if err != nil || strings.TrimSpace(intent.SlugLine) != owner {
+			continue
+		}
+		reached := false
+		for p := range replaced {
+			reached = reached || strings.HasPrefix(p, project.IntentDir(owner)+"/") || slices.Contains(intent.Acceptance, p)
+		}
+		if !reached {
+			continue
+		}
+		files := slices.Clone(intent.Acceptance)
+		err = filepath.WalkDir(filepath.Join(root, project.IntentDir(owner)), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				rel, _ := filepath.Rel(root, p)
+				files = append(files, filepath.ToSlash(rel))
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			kept[f] = owner
+		}
+	}
+	return kept, nil
+}
+
+// namesPath reports whether line holds p as a whole path, not as the start of a longer one.
+func namesPath(line, p string) bool {
+	for rest := line; ; {
+		i := strings.Index(rest, p)
+		if i < 0 {
+			return false
+		}
+		end := i + len(p)
+		if end == len(rest) || !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-/", rune(rest[end])) {
+			return true
+		}
+		rest = rest[end:]
+	}
+}
+
+func protectedChangesPath(slug string) string {
+	return project.IntentDir(slug) + "/protected-changes.json"
+}
+
+type replacementRow struct {
+	Path   string `json:"path"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+func replacementRows(data []byte) ([]replacementRow, error) {
+	var rows []replacementRow
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// retiredCardLines lists, for the approval card, every earlier Intent's file the Intent retires.
+func retiredCardLines(root, slug, intentText string) ([]string, error) {
+	hist, err := protectedHistoricalFiles(root, slug)
+	if err != nil {
+		return nil, err
+	}
+	var lines []string
+	for _, p := range standaloneRetirementPaths(intentText) {
+		if slices.Contains(hist, p) {
+			lines = append(lines, "  - "+p)
+		}
+	}
+	if len(lines) == 0 {
 		return nil, nil
 	}
-	histSet := map[string]bool{}
-	for _, h := range hist {
-		histSet[h] = true
-	}
-	retired := standaloneRetirementPaths(intentText)
-	retiredSet := map[string]bool{}
-	for _, r := range retired {
-		retiredSet[r] = true
-	}
-	preserves := requestPreservesCoverage(requestText)
-
-	var problems []string
-	seen := map[string]bool{}
-	addProblem := func(msg string) {
-		if !seen[msg] {
-			seen[msg] = true
-			problems = append(problems, msg)
-		}
-	}
-
-	// 1. Validate standalone retirement sentences.
-	requestAuthorizesDelete := strings.TrimSpace(requestText) == "" || historyDeleteVerbRe.MatchString(requestText)
-	for _, p := range retired {
-		if !histSet[p] {
-			continue
-		}
-		full := filepath.Join(root, p)
-		if _, err := os.Stat(full); err != nil {
-			continue
-		}
-		explicitlyNamed := strings.Contains(requestText, p)
-		if historicalFileIsMixed(root, slug, p) && (preserves || !explicitlyNamed) {
-			reason := "file mixes multiple scenarios/behaviors"
-			if preserves {
-				reason = "conflicts with request preservation requirement to retain unrelated or valid coverage"
-			}
-			addProblem(fmt.Sprintf("protected historical conflict for %s: cannot retire mixed historical file (%s); report blocked instead of discarding retained coverage", p, reason))
-		} else if preserves && !explicitlyNamed {
-			addProblem(fmt.Sprintf("protected historical conflict for %s: cannot infer authority to retire historical file while preserving unrelated or valid coverage; report blocked instead", p))
-		} else if !requestAuthorizesDelete {
-			addProblem(fmt.Sprintf("protected historical conflict for %s: request does not explicitly authorize removing historical coverage; report blocked instead", p))
-		}
-	}
-
-	// 2. Inspect directive prose for unexpressed deletions or forbidden edits.
-	directives := proseDirectiveLines(intentText)
-	for _, line := range directives {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "out of scope:") {
-			continue
-		}
-		cleaned := historyNegatedVerbRe.ReplaceAllString(line, "")
-		hasDelete := historyDeleteVerbRe.MatchString(cleaned)
-		hasEdit := historyEditVerbRe.MatchString(cleaned)
-		partialIdx := historyPartialFromRe.FindStringIndex(cleaned)
-		if !hasDelete && !hasEdit {
-			continue
-		}
-		for _, h := range hist {
-			if !strings.Contains(cleaned, h) {
-				continue
-			}
-			isPartialEdit := partialIdx != nil && strings.Contains(cleaned[partialIdx[1]:], h)
-			if hasEdit || isPartialEdit {
-				addProblem(fmt.Sprintf("protected historical conflict for %s: protected historical files cannot be edited (%s); report blocked naming the file and requirement", h, line))
-				continue
-			}
-			if hasDelete && !retiredSet[h] {
-				addProblem(fmt.Sprintf("protected historical file %s: unexpressed deletion; express authorized whole deletion as standalone sentence \"This change retires %s.\" or report blocked", h, h))
-			}
-		}
-	}
-
-	slices.Sort(problems)
-	return problems, nil
+	return append([]string{"Retired earlier Intent files"}, lines...), nil
 }

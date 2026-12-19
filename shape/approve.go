@@ -174,14 +174,12 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	if err != nil {
 		return 0, err
 	}
-	approveRequest := ""
 	if source != nil {
 		r := &refine{root: root, slug: slug, source: source}
 		bound, err := r.contractReviewSource()
 		if err != nil {
 			return 0, err
 		}
-		approveRequest = bound.request
 		problems, err := boundaryProblemsAt(root, slug, bound.request)
 		if err != nil {
 			return 0, err
@@ -197,7 +195,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		}
 	}
 	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil {
-		histProblems, err := protectedHistoryProblems(root, slug, string(intentBytes), approveRequest)
+		histProblems, err := protectedHistoryProblems(root, slug, string(intentBytes), nil)
 		if err != nil {
 			return 0, err
 		}
@@ -267,6 +265,13 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		if protectedLines, err = protectedCardLines(protectedDiff); err != nil {
 			return 0, sys.Fail("intent", "protected_changes", err.Error(), 1)
 		}
+	}
+	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil {
+		retiredLines, err := retiredCardLines(root, slug, string(intentBytes))
+		if err != nil {
+			return 0, err
+		}
+		protectedLines = append(protectedLines, retiredLines...)
 	}
 
 	if approval != nil && approval.Base != "" && approval.Base != ready.Head && approval.SHA256 != sha {

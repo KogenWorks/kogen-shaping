@@ -1,6 +1,8 @@
 package shape
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,6 +73,11 @@ func TestStandaloneRetirementPaths(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "indented four spaces or a character outside Build's path alphabet ignored",
+			text: "    This change retires a/b.js.\nThis change retires a/b c.js.\nThis change retires ./a/b.js.\n",
+			want: nil,
+		},
+		{
 			name: "deduplicates repeated path",
 			text: "This change retires a/b.js.\nThis change retires a/b.js.\n",
 			want: []string{"a/b.js"},
@@ -88,6 +95,7 @@ func TestStandaloneRetirementPaths(t *testing.T) {
 
 func TestProtectedHistoryProblems(t *testing.T) {
 	root := t.TempDir()
+	writeHistoryFile(t, root, ".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n")
 	writeHistoryFile(t, root, ".kogen/intents/old-context/intent.md",
 		"# Old\n\nSlug: old-context\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/old-context/acceptance.feature\n- features/steps/old-context__steps.js\n\nOld.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old: test (scenario)\n\n## Feasibility\n- none\n")
 	writeHistoryFile(t, root, ".kogen/intents/old-context/acceptance.feature",
@@ -104,90 +112,101 @@ func TestProtectedHistoryProblems(t *testing.T) {
 		"# Setup\n\nSlug: setup-merge\nModel: not applicable — test\nAcceptance:\n- features/steps/setup-merge__steps.js\n\nSetup.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Setup: test (scenario)\n\n## Feasibility\n- none\n")
 	writeHistoryFile(t, root, "features/steps/setup-merge__steps.js", "// setup\n")
 
+	replacement := func(path, after string) map[string][]byte {
+		before, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := []replacementRow{{path, base64.StdEncoding.EncodeToString(before), base64.StdEncoding.EncodeToString([]byte(after))}}
+		b, err := json.Marshal(rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string][]byte{protectedChangesPath("cur"): b}
+	}
+
 	cases := []struct {
 		name     string
 		intent   string
-		request  string
+		overlay  map[string][]byte
 		wantSub  string
 		wantNone bool
 	}{
 		{
-			name:    "unexpressed deletion refused",
+			name:    "undeclared deletion is a problem",
 			intent:  "Delete .kogen/intents/old-context/acceptance.feature and features/steps/old-context__steps.js.",
-			request: "Remove obsolete old-context coverage.",
 			wantSub: "This change retires .kogen/intents/old-context/acceptance.feature.",
 		},
 		{
-			name:     "authorized whole deletion accepted",
+			name:    "undeclared edit is a problem",
+			intent:  "Edit features/steps/setup-merge__steps.js to remove Merge.",
+			wantSub: "submit its complete new content as a file at that path",
+		},
+		{
+			name:     "whole retirement accepted",
 			intent:   "This change retires .kogen/intents/old-context/intent.md.\nThis change retires .kogen/intents/old-context/acceptance.feature.\nThis change retires features/steps/old-context__steps.js.\n",
-			request:  "Retire .kogen/intents/old-context/intent.md, .kogen/intents/old-context/acceptance.feature, and features/steps/old-context__steps.js.",
 			wantNone: true,
 		},
 		{
-			name:    "mixed coverage retirement refused when preserving",
-			intent:  "This change retires .kogen/intents/mixed-canon/acceptance.feature.",
-			request: "Remove Merge while preserving unrelated valid coverage in historical acceptance files.",
-			wantSub: ".kogen/intents/mixed-canon/acceptance.feature",
+			name:     "retirement of a multi-scenario file accepted",
+			intent:   "This change retires .kogen/intents/mixed-canon/acceptance.feature.\nThis change retires features/steps/mixed-canon__steps.js.\n",
+			wantNone: true,
 		},
 		{
-			name:    "forbidden edit refused",
-			intent:  "Edit features/steps/setup-merge__steps.js to remove Merge.",
-			request: "Remove Merge from Setup.",
-			wantSub: "features/steps/setup-merge__steps.js",
+			name:     "declared replacement accepted",
+			intent:   "Edit features/steps/setup-merge__steps.js to remove Merge.",
+			overlay:  replacement("features/steps/setup-merge__steps.js", "// setup without merge\n"),
+			wantNone: true,
+		},
+		{
+			name:    "replaced and retired is a problem",
+			intent:  "This change retires features/steps/setup-merge__steps.js.\n",
+			overlay: replacement("features/steps/setup-merge__steps.js", "// setup without merge\n"),
+			wantSub: "both replaced in",
+		},
+		{
+			name:    "retiring a file of an Intent with a replaced file is a problem",
+			intent:  "This change retires .kogen/intents/old-context/acceptance.feature.\n",
+			overlay: replacement("features/steps/old-context__steps.js", "// old without obsolete\n"),
+			wantSub: "replace this file's content instead of retiring it",
+		},
+		{
+			name:     "retiring a file of another Intent than the replaced one is accepted",
+			intent:   "This change retires .kogen/intents/old-context/acceptance.feature.\n",
+			overlay:  replacement("features/steps/setup-merge__steps.js", "// setup without merge\n"),
+			wantNone: true,
+		},
+		{
+			name:    "replacement against changed bytes is a problem",
+			intent:  "Add a normal feature.",
+			overlay: map[string][]byte{protectedChangesPath("cur"): []byte(`[{"path":"features/steps/setup-merge__steps.js","before":"eA==","after":"eQ=="}]`)},
+			wantSub: "before bytes do not match the original file",
 		},
 		{
 			name:     "evidence citation ignored",
 			intent:   "## Decisions\n- Leave it alone. (evidence: features/steps/setup-merge__steps.js) (source: request)\n",
-			request:  "Add a normal feature.",
+			wantNone: true,
+		},
+		{
+			name:     "citation in the tests section ignored",
+			intent:   "## Tests\n- Still passes: features/steps/setup-merge__steps.js (existing)\n",
+			wantNone: true,
+		},
+		{
+			name:     "longer path is not the earlier file",
+			intent:   "Write features/steps/setup-merge__steps.json.",
 			wantNone: true,
 		},
 		{
 			name:     "ordinary prose unaffected",
 			intent:   "Add calc.is_even(n) returning true for even integers.",
-			request:  "Add calc.is_even(n).",
-			wantNone: true,
-		},
-		{
-			name:    "retirement refused on unrelated request",
-			intent:  "This change retires .kogen/intents/old-context/acceptance.feature.\n",
-			request: "Add calc.is_even(n).",
-			wantSub: "does not explicitly authorize removing historical coverage",
-		},
-		{
-			name:    "mixed step file retirement refused even when named",
-			intent:  "This change retires features/steps/mixed-canon__steps.js.\n",
-			request: "Remove Merge and retire features/steps/mixed-canon__steps.js while preserving unrelated valid coverage.",
-			wantSub: "cannot retire mixed historical file",
-		},
-		{
-			name:    "partial remove from historical file refused as forbidden edit",
-			intent:  "Remove Merge from features/steps/setup-merge__steps.js without modifying other files.",
-			request: "Remove Merge from Setup.",
-			wantSub: "protected historical files cannot be edited",
-		},
-		{
-			name:     "negated edit in prose ignored",
-			intent:   "Do not edit or delete features/steps/setup-merge__steps.js.",
-			request:  "Add calc.is_even(n).",
-			wantNone: true,
-		},
-		{
-			name:     "negated delete in prose ignored",
-			intent:   "Never delete .kogen/intents/old-context/acceptance.feature.",
-			request:  "Add calc.is_even(n).",
-			wantNone: true,
-		},
-		{
-			name:     "out of scope negation ignored",
-			intent:   "Out of scope: deleting .kogen/intents/old-context/intent.md.",
-			request:  "Add calc.is_even(n).",
 			wantNone: true,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := protectedHistoryProblems(root, "cur", tc.intent, tc.request)
+			got, err := protectedHistoryProblems(root, "cur", tc.intent, tc.overlay)
 			if err != nil {
 				t.Fatal(err)
 			}

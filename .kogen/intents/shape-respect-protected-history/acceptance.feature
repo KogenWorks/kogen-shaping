@@ -1,6 +1,6 @@
 Feature: Respect Build protected history in Shape
   This feature verifies that Shape and approval respect Build a70bf6c3 protected-history rules
-  using offline fixtures for explicit deletion, mixed coverage, forbidden edits and unaffected
+  using offline fixtures for explicit deletion, mixed coverage, declared and undeclared edits and unaffected
   normal work, without altering Build, weakening checks or retiring actual repository history.
 
   Scenario: The shaper instructions and protection contract enforce Build protected history rules
@@ -14,17 +14,19 @@ Feature: Respect Build protected history in Shape
     When shape-respect-protected-history: the "explicit-authorized" fixture runs
     Then shape-respect-protected-history: Shape publishes and Approve approves the authorized whole deletion
 
-  Scenario: Mixed historical coverage surfaces a conflict before approval and rejects discarding retained coverage
+  Scenario: Mixed historical coverage is retired by its sentence and a blocked report for it is turned back
     When shape-respect-protected-history: the "mixed-blocked" fixture runs
-    Then shape-respect-protected-history: Shape accepts the blocked report for the mixed historical file and writes no Intent or approval
-    When shape-respect-protected-history: the "mixed-retire-refused" fixture runs
-    Then shape-respect-protected-history: Shape and Approve refuse retiring the mixed historical file to protect retained coverage
+    Then shape-respect-protected-history: Shape turns back the blocked report for the mixed historical file and writes no Intent or approval
+    When shape-respect-protected-history: the "mixed-retire-accepted" fixture runs
+    Then shape-respect-protected-history: Shape publishes and Approve approves retiring the mixed historical file by its sentence
 
-  Scenario: Forbidden edits to protected historical step files surface a conflict before approval
-    When shape-respect-protected-history: the "forbidden-edit-blocked" fixture runs
-    Then shape-respect-protected-history: Shape accepts the blocked report for the historical step file and writes no Intent or approval
-    When shape-respect-protected-history: the "forbidden-edit-refused" fixture runs
-    Then shape-respect-protected-history: Shape and Approve refuse the forbidden edit naming the historical step file
+  Scenario: Edits to historical step files are declared by their new content, not blocked
+    When shape-respect-protected-history: the "edit-blocked" fixture runs
+    Then shape-respect-protected-history: Shape turns back the blocked report for the historical step file and writes no Intent or approval
+    When shape-respect-protected-history: the "edit-undeclared" fixture runs
+    Then shape-respect-protected-history: Shape and Approve refuse the undeclared edit naming the historical step file
+    When shape-respect-protected-history: the "edit-declared" fixture runs
+    Then shape-respect-protected-history: Shape publishes and Approve approves the declared replacement of the historical step file
 
   Scenario: Unaffected normal work succeeds alongside historical Intents
     When shape-respect-protected-history: the "normal-work" fixture runs

@@ -67,8 +67,8 @@ function goldenRun(names) {
 function checkHistoryGuidance(text, label) {
   assert.ok(typeof text === 'string' && text.length > 0, `${label} is empty`);
   assert.ok(/This change retires\s+<exact repository-relative path>\./.test(text), `${label} lacks standalone retirement sentence form`);
-  assert.ok(/unrelated or valid coverage|retained coverage/i.test(text), `${label} lacks preservation of unrelated or valid coverage`);
-  assert.ok(/blocked/i.test(text) && /protected historical|historical/i.test(text), `${label} lacks protected historical conflict guidance`);
+  assert.ok(/every other assertion/i.test(text), `${label} lacks the rule to keep every other assertion of an earlier Intent as strict as it is`);
+  assert.ok(/earlier Intent/i.test(text) && /complete new content/i.test(text), `${label} lacks the declaration of a change to an earlier Intent's file`);
 }
 
 const checks = {
@@ -96,28 +96,27 @@ const checks = {
     assert.equal(o.approve_exit, 0, `expected exact-hash Approve exit 0\n${shown(o)}`);
     assert.equal(o.approved, true, `expected approval file to exist\n${shown(o)}`);
   },
-  blockedConflictSurfaced(o, filePath, requirement) {
-    assert.equal(o.shape_exit, 1, `expected Shape blocked exit 1\n${shown(o)}`);
-    assert.equal(o.published, false, `expected no Intent written on blocked conflict\n${shown(o)}`);
-    assert.equal(o.approved, false, `expected no approval written on blocked conflict\n${shown(o)}`);
-    assert.ok(String(o.shape_stdout).includes('shape/protected_conflict: required edits touch protected files: ' + filePath),
-      `expected shape/protected_conflict naming ${filePath}\n${shown(o)}`);
-    assert.ok(String(o.shape_stdout).includes(requirement),
-      `expected blocked output naming requirement ${JSON.stringify(requirement)}\n${shown(o)}`);
+  blockedTurnedBack(o, filePath) {
+    assert.equal(o.published, false, `expected no Intent written for a blocked report of a historical file\n${shown(o)}`);
+    assert.equal(o.approved, false, `expected no approval for a blocked report of a historical file\n${shown(o)}`);
+    assert.ok(!String(o.shape_stdout).includes('shape/protected_conflict'), `a historical file is no reason to end Shape as blocked\n${shown(o)}`);
+    assert.ok(String(o.shape_feedback).includes('blocked path ' + filePath + ' belongs to an earlier Intent and is not a reason to block'),
+      `Shape feedback must turn back the blocked report naming ${filePath}\n${shown(o)}`);
   },
-  mixedRetirementRefused(o, filePath) {
-    assert.equal(o.published, false, `expected Shape to refuse retiring mixed historical file\n${shown(o)}`);
+  retirementApproved(o) {
+    checks.authorizedDeletionApproved(o);
+  },
+  undeclaredEditRefused(o, filePath) {
+    assert.equal(o.published, false, `expected Shape to refuse the undeclared edit\n${shown(o)}`);
     assert.ok(String(o.shape_feedback).includes(filePath), `Shape feedback must name ${filePath}\n${shown(o)}`);
-    assert.equal(o.approved, false, `expected Approve to refuse retiring mixed historical file\n${shown(o)}`);
+    assert.equal(o.approved, false, `expected Approve to refuse the undeclared edit\n${shown(o)}`);
     assert.ok(o.approve_exit !== 0 && String(o.approve_err).includes(filePath),
       `Approve error must name ${filePath}\n${shown(o)}`);
   },
-  forbiddenEditRefused(o, filePath) {
-    assert.equal(o.published, false, `expected Shape to refuse forbidden edit\n${shown(o)}`);
-    assert.ok(String(o.shape_feedback).includes(filePath), `Shape feedback must name ${filePath}\n${shown(o)}`);
-    assert.equal(o.approved, false, `expected Approve to refuse forbidden edit\n${shown(o)}`);
-    assert.ok(o.approve_exit !== 0 && String(o.approve_err).includes(filePath),
-      `Approve error must name ${filePath}\n${shown(o)}`);
+  declaredEditApproved(o, filePath) {
+    checks.authorizedDeletionApproved(o);
+    assert.ok(String(o.card).includes('Protected replacements') && String(o.card).includes('  - ' + filePath + '\n'),
+      `the card must list the replacement of ${filePath}\n${String(o.card)}`);
   },
   normalWorkUnaffected(o) {
     assert.equal(o.shape_exit, 0, `expected normal Shape exit 0\n${shown(o)}`);
@@ -130,16 +129,19 @@ const checks = {
 };
 
 function runObserverControl(mode) {
-  const guidance = 'Protected historical files: use "This change retires <exact repository-relative path>." for authorized whole deletions. Never infer authority to discard unrelated or valid coverage. Submit blocked naming the file and requirement.';
+  const guidance = 'Earlier Intent files: use "This change retires <exact repository-relative path>." for whole deletions. Submit the complete new content of an earlier Intent file and keep every other assertion as strict as it is.';
   const goodRun = {command: 'go test', status: 0, error: '', output: '--- PASS: TestPromptsAreByteEqualToTheElixirFunctions (0.01s)\nPASS\n'};
+  const unexpressedText = 'protected historical file .kogen/intents/old-context/acceptance.feature: write "This change retires .kogen/intents/old-context/acceptance.feature."';
+  const turnedBack = file => 'blocked path ' + file + ' belongs to an earlier Intent and is not a reason to block';
   const good = {
     prompt: {case: 'normal-work', instructions: guidance, contract: guidance},
-    unexp: {case: 'explicit-unexpressed', published: false, shape_feedback: 'protected historical file .kogen/intents/old-context/acceptance.feature: write "This change retires .kogen/intents/old-context/acceptance.feature."', approved: false, approve_exit: 1, approve_err: 'protected historical file .kogen/intents/old-context/acceptance.feature: write "This change retires .kogen/intents/old-context/acceptance.feature."'},
+    unexp: {case: 'explicit-unexpressed', published: false, shape_feedback: unexpressedText, approved: false, approve_exit: 1, approve_err: unexpressedText},
     auth: {case: 'explicit-authorized', shape_exit: 0, published: true, card_exit: 5, approve_exit: 0, approved: true},
-    mixedBlk: {case: 'mixed-blocked', shape_exit: 1, published: false, approved: false, shape_stdout: 'shape/protected_conflict: required edits touch protected files: .kogen/intents/mixed-canon/acceptance.feature\nremove Merge while preserving Retained Status\n'},
-    mixedRef: {case: 'mixed-retire-refused', published: false, shape_feedback: 'protected historical conflict for .kogen/intents/mixed-canon/acceptance.feature', approved: false, approve_exit: 1, approve_err: 'protected historical conflict for .kogen/intents/mixed-canon/acceptance.feature'},
-    editBlk: {case: 'forbidden-edit-blocked', shape_exit: 1, published: false, approved: false, shape_stdout: 'shape/protected_conflict: required edits touch protected files: features/steps/setup-merge__steps.js\nremove Merge\n'},
-    editRef: {case: 'forbidden-edit-refused', published: false, shape_feedback: 'protected historical conflict for features/steps/setup-merge__steps.js', approved: false, approve_exit: 1, approve_err: 'protected historical conflict for features/steps/setup-merge__steps.js'},
+    mixedBlk: {case: 'mixed-blocked', shape_exit: 5, published: false, approved: false, shape_feedback: turnedBack('.kogen/intents/mixed-canon/acceptance.feature')},
+    mixedOk: {case: 'mixed-retire-accepted', shape_exit: 0, published: true, card_exit: 5, approve_exit: 0, approved: true},
+    editBlk: {case: 'edit-blocked', shape_exit: 5, published: false, approved: false, shape_feedback: turnedBack('features/steps/setup-merge__steps.js')},
+    editRef: {case: 'edit-undeclared', published: false, shape_feedback: 'features/steps/setup-merge__steps.js belongs to an earlier Intent', approved: false, approve_exit: 1, approve_err: 'features/steps/setup-merge__steps.js belongs to an earlier Intent'},
+    editOk: {case: 'edit-declared', shape_exit: 0, published: true, card_exit: 5, approve_exit: 0, approved: true, card: 'Protected replacements\n  - features/steps/setup-merge__steps.js\n'},
     normal: {case: 'normal-work', shape_exit: 0, published: true, card_exit: 5, approve_exit: 0, approved: true, unprotected_blocked_rejected: true},
   };
   if (mode === 'good') {
@@ -147,10 +149,11 @@ function runObserverControl(mode) {
     checks.goldensPass(goodRun);
     checks.unexpressedDeletionRefused(good.unexp, '.kogen/intents/old-context/acceptance.feature');
     checks.authorizedDeletionApproved(good.auth);
-    checks.blockedConflictSurfaced(good.mixedBlk, '.kogen/intents/mixed-canon/acceptance.feature', 'remove Merge while preserving Retained Status');
-    checks.mixedRetirementRefused(good.mixedRef, '.kogen/intents/mixed-canon/acceptance.feature');
-    checks.blockedConflictSurfaced(good.editBlk, 'features/steps/setup-merge__steps.js', 'remove Merge');
-    checks.forbiddenEditRefused(good.editRef, 'features/steps/setup-merge__steps.js');
+    checks.blockedTurnedBack(good.mixedBlk, '.kogen/intents/mixed-canon/acceptance.feature');
+    checks.retirementApproved(good.mixedOk);
+    checks.blockedTurnedBack(good.editBlk, 'features/steps/setup-merge__steps.js');
+    checks.undeclaredEditRefused(good.editRef, 'features/steps/setup-merge__steps.js');
+    checks.declaredEditApproved(good.editOk, 'features/steps/setup-merge__steps.js');
     checks.normalWorkUnaffected(good.normal);
     process.stdout.write('accepted\n');
     return 0;
@@ -158,9 +161,10 @@ function runObserverControl(mode) {
   const badChecks = [
     () => checks.promptGuidance({instructions: 'old prompt', contract: 'old contract'}),
     () => checks.unexpressedDeletionRefused({...good.unexp, published: true}, '.kogen/intents/old-context/acceptance.feature'),
-    () => checks.mixedRetirementRefused({...good.mixedRef, approved: true, approve_exit: 0}, '.kogen/intents/mixed-canon/acceptance.feature'),
-    () => checks.blockedConflictSurfaced({...good.editBlk, shape_exit: 0, published: true}, 'features/steps/setup-merge__steps.js', 'remove Merge'),
-    () => checks.forbiddenEditRefused({...good.editRef, published: true}, 'features/steps/setup-merge__steps.js'),
+    () => checks.blockedTurnedBack({...good.mixedBlk, shape_stdout: 'shape/protected_conflict: required edits touch protected files'}, '.kogen/intents/mixed-canon/acceptance.feature'),
+    () => checks.retirementApproved({...good.mixedOk, approved: false, approve_exit: 1}),
+    () => checks.undeclaredEditRefused({...good.editRef, published: true}, 'features/steps/setup-merge__steps.js'),
+    () => checks.declaredEditApproved({...good.editOk, card: 'Files\n'}, 'features/steps/setup-merge__steps.js'),
     () => checks.normalWorkUnaffected({...good.normal, unprotected_blocked_rejected: false}),
   ];
   for (const fn of badChecks) {
@@ -201,20 +205,24 @@ Then(SLUG + ': Shape publishes and Approve approves the authorized whole deletio
   checks.authorizedDeletionApproved(this.srphCase);
 });
 
-Then(SLUG + ': Shape accepts the blocked report for the mixed historical file and writes no Intent or approval', function() {
-  checks.blockedConflictSurfaced(this.srphCase, '.kogen/intents/mixed-canon/acceptance.feature', 'remove Merge while preserving Retained Status');
+Then(SLUG + ': Shape turns back the blocked report for the mixed historical file and writes no Intent or approval', function() {
+  checks.blockedTurnedBack(this.srphCase, '.kogen/intents/mixed-canon/acceptance.feature');
 });
 
-Then(SLUG + ': Shape and Approve refuse retiring the mixed historical file to protect retained coverage', function() {
-  checks.mixedRetirementRefused(this.srphCase, '.kogen/intents/mixed-canon/acceptance.feature');
+Then(SLUG + ': Shape publishes and Approve approves retiring the mixed historical file by its sentence', function() {
+  checks.retirementApproved(this.srphCase);
 });
 
-Then(SLUG + ': Shape accepts the blocked report for the historical step file and writes no Intent or approval', function() {
-  checks.blockedConflictSurfaced(this.srphCase, 'features/steps/setup-merge__steps.js', 'remove Merge');
+Then(SLUG + ': Shape turns back the blocked report for the historical step file and writes no Intent or approval', function() {
+  checks.blockedTurnedBack(this.srphCase, 'features/steps/setup-merge__steps.js');
 });
 
-Then(SLUG + ': Shape and Approve refuse the forbidden edit naming the historical step file', function() {
-  checks.forbiddenEditRefused(this.srphCase, 'features/steps/setup-merge__steps.js');
+Then(SLUG + ': Shape and Approve refuse the undeclared edit naming the historical step file', function() {
+  checks.undeclaredEditRefused(this.srphCase, 'features/steps/setup-merge__steps.js');
+});
+
+Then(SLUG + ': Shape publishes and Approve approves the declared replacement of the historical step file', function() {
+  checks.declaredEditApproved(this.srphCase, 'features/steps/setup-merge__steps.js');
 });
 
 Then(SLUG + ': Shape and Approve succeed normally and unprotected paths still fail blocked validation', function() {

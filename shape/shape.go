@@ -6,6 +6,7 @@ package shape
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3014,11 +3015,6 @@ func (sh *shaping) validateBlocked(blocked any) (submission, []string, error) {
 	if err != nil {
 		return submission{}, nil, err
 	}
-	for _, h := range historical {
-		if !slices.Contains(protected, h) {
-			protected = append(protected, h)
-		}
-	}
 	recovery, err := recoveryOwnedPaths(sh.root, sh.slug, sh.cfg)
 	if err != nil {
 		return submission{}, nil, err
@@ -3033,6 +3029,9 @@ func (sh *shaping) validateBlocked(blocked any) (submission, []string, error) {
 				problems = append(problems, "blocked path "+p.(string)+" belongs to this unapproved draft; repair it through propose_files and submit, resubmitting every declared owned acceptance helper even when unchanged")
 			} else if slices.Contains(protected, p.(string)) {
 				anyProtected = true
+			} else if slices.Contains(historical, p.(string)) {
+				unprotected = true
+				problems = append(problems, "blocked path "+p.(string)+" belongs to an earlier Intent and is not a reason to block: replace it by submitting its complete new content as a file at that path, or delete it whole with the standalone sentence \"This change retires "+p.(string)+".\"")
 			} else {
 				unprotected = true
 				problems = append(problems, "blocked path "+p.(string)+" is not protected by the current contract: the builder may edit it, so it is no reason to block")
@@ -3185,8 +3184,13 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 	if sh.cfg.Acceptance != nil {
 		steps = sh.cfg.Acceptance.StepsDir
 	}
+	earlier, err := protectedHistoricalFiles(sh.root, slug)
+	if err != nil {
+		return submission{}, nil, err
+	}
 	var problems []string
 	var files []proposedFile
+	replacements := map[string]string{}
 	seen := map[string]bool{}
 	extra := map[string]bool{}
 	for p := range sh.proposed {
@@ -3205,6 +3209,11 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 		switch {
 		case !normalPath(p):
 			problems = append(problems, p+": paths must be relative and normal")
+		case slices.Contains(earlier, p):
+			if len(c) > maxIntentFolderFileBytes {
+				problems = append(problems, fmt.Sprintf("%s: a replacement of an earlier Intent's file may hold at most %d bytes", p, maxIntentFolderFileBytes))
+			}
+			replacements[p] = c
 		case slices.Contains(own, p):
 		case intentFolderFile(slug, own, p):
 			if len(c) > maxIntentFolderFileBytes {
@@ -3223,7 +3232,9 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 			problems = append(problems, p+": shaping may write only files under "+project.IntentDir(slug)+"/ and step files under "+where+"/")
 		}
 		seen[p] = true
-		files = append(files, proposedFile{p, c})
+		if _, replaces := replacements[p]; !replaces {
+			files = append(files, proposedFile{p, c})
+		}
 	}
 	if len(extra) > maxIntentFolderFiles {
 		problems = append(problems, fmt.Sprintf("shaping may write at most %d files under %s/ besides intent.md, acceptance.feature, model.qnt and controls.json", maxIntentFolderFiles, project.IntentDir(slug)))
@@ -3234,8 +3245,60 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 	if len(seen) != len(list) {
 		return submission{}, []string{"file paths must be unique; no proposals from this submission were retained"}, nil
 	}
+	if len(replacements) > 0 {
+		var replaced []string
+		if files, replaced = sh.withReplacements(files, replacements); replaced != nil {
+			return submission{}, replaced, nil
+		}
+	}
 	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
 	return submission{files: files}, nil, nil
+}
+
+// withReplacements turns submitted new contents of earlier Intents' files into rows of the
+// Intent's protected-changes.json, which Kogen writes from the files as they are on disk; the
+// earlier files themselves are never written. Rows already proposed, or submitted in files, are kept.
+func (sh *shaping) withReplacements(files []proposedFile, replacements map[string]string) ([]proposedFile, []string) {
+	sidecar := protectedChangesPath(sh.slug)
+	current, held := sh.proposed[sidecar]
+	if i := slices.IndexFunc(files, func(f proposedFile) bool { return f.path == sidecar }); i >= 0 {
+		current, held = files[i].content, true
+		files = slices.Delete(slices.Clone(files), i, i+1)
+	}
+	var rows []replacementRow
+	if held {
+		var err error
+		if rows, err = replacementRows([]byte(current)); err != nil {
+			return nil, []string{sidecar + ": not a JSON array of path, before and after rows; submit it again or remove it from this call: " + err.Error()}
+		}
+	}
+	var problems []string
+	for _, p := range sortedKeys(replacements) {
+		before, err := os.ReadFile(filepath.Join(sh.root, p))
+		if err != nil {
+			problems = append(problems, p+": cannot read the file to replace: "+err.Error())
+			continue
+		}
+		if string(before) == replacements[p] {
+			problems = append(problems, p+": the submitted content equals the file as it is; submit only files that change")
+			continue
+		}
+		row := replacementRow{p, base64.StdEncoding.EncodeToString(before), base64.StdEncoding.EncodeToString([]byte(replacements[p]))}
+		if i := slices.IndexFunc(rows, func(r replacementRow) bool { return r.Path == p }); i >= 0 {
+			rows[i] = row
+		} else {
+			rows = append(rows, row)
+		}
+	}
+	if problems != nil {
+		return nil, problems
+	}
+	slices.SortFunc(rows, func(a, b replacementRow) int { return strings.Compare(a.Path, b.Path) })
+	data, err := json.MarshalIndent(rows, "", "  ")
+	if err != nil {
+		return nil, []string{err.Error()}
+	}
+	return append(files, proposedFile{sidecar, string(data) + "\n"}), nil
 }
 
 // The bounds of the extra files shaping may write under the Intent's own folder.

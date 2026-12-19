@@ -1,7 +1,7 @@
 'use strict';
 // Go test source compiled as an overlay inside package shape by
 // shape-respect-protected-history__steps.js. Exercises offline Shape and Approve fixtures for
-// explicit deletion, mixed coverage, forbidden edit and unaffected normal work.
+// explicit deletion, mixed coverage, declared and undeclared edits and unaffected normal work.
 const BT = '`';
 module.exports = String.raw`package shape
 
@@ -30,6 +30,7 @@ type srphObs struct {
 	ApproveErr                 string ${BT}json:"approve_err,omitempty"${BT}
 	Approved                   bool   ${BT}json:"approved"${BT}
 	UnprotectedBlockedRejected bool   ${BT}json:"unprotected_blocked_rejected"${BT}
+	Card                       string ${BT}json:"card,omitempty"${BT}
 }
 
 func srphErrText(err error) string {
@@ -114,7 +115,7 @@ func srphApproveDirect(t *testing.T, intentBody, requestText string) (int, strin
 	return exit, srphErrText(err), f.exists(".kogen/local/approvals/is-even.json")
 }
 
-func srphApprovePublished(t *testing.T, f *shpFx) (int, int, string, bool) {
+func srphApprovePublished(t *testing.T, f *shpFx) (int, int, string, bool, string) {
 	t.Helper()
 	f.Stdout.Reset()
 	cardExit, cardErr := Approve(context.Background(), f.S, ApproveInput{
@@ -123,8 +124,9 @@ func srphApprovePublished(t *testing.T, f *shpFx) (int, int, string, bool) {
 		Tools:   fixtureTools(f.S),
 	})
 	if cardErr != nil {
-		return cardExit, cardExit, srphErrText(cardErr), f.exists(".kogen/local/approvals/is-even.json")
+		return cardExit, cardExit, srphErrText(cardErr), f.exists(".kogen/local/approvals/is-even.json"), f.Stdout.String()
 	}
+	card := f.Stdout.String()
 	cfg, err := project.LoadConfig(f.Root)
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +143,7 @@ func srphApprovePublished(t *testing.T, f *shpFx) (int, int, string, bool) {
 		Hash:    sha,
 		Tools:   fixtureTools(f.S),
 	})
-	return cardExit, appExit, srphErrText(appErr), f.exists(".kogen/local/approvals/is-even.json")
+	return cardExit, appExit, srphErrText(appErr), f.exists(".kogen/local/approvals/is-even.json"), card
 }
 
 func TestShapeRespectProtectedHistoryAcceptance(t *testing.T) {
@@ -208,12 +210,12 @@ func TestShapeRespectProtectedHistoryAcceptance(t *testing.T) {
 				Published:   exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
 			}
 			if obs.Published {
-				obs.CardExit, obs.ApproveExit, obs.ApproveErr, obs.Approved = srphApprovePublished(t, f)
+				obs.CardExit, obs.ApproveExit, obs.ApproveErr, obs.Approved, obs.Card = srphApprovePublished(t, f)
 			}
 			record("explicit-authorized", obs)
 		})
 
-		// 3a. Mixed coverage surfaced via blocked before approval (Canon 38046288 / Doctor 68141eeb).
+		// 3a. A blocked report for a historical file is turned back to the shaper (Canon 38046288 / Doctor 68141eeb).
 		t.Run("mixed-blocked", func(t *testing.T) {
 			req := "Remove Merge while preserving unrelated valid coverage in historical acceptance files."
 			f := newShpFx(t,
@@ -226,25 +228,53 @@ func TestShapeRespectProtectedHistoryAcceptance(t *testing.T) {
 			)
 			srphCommitHistory(f)
 			exit, err := f.shape(req)
+			reqs := shpShaperRequests(f.Prov.requests())
+			fb := ""
+			if len(reqs) >= 2 {
+				fb = shpOutputs(reqs[len(reqs)-1])["b1"]
+			}
 			record("mixed-blocked", srphObs{
-				Case:        "mixed-blocked",
-				ShapeExit:   exit,
-				ShapeErr:    srphErrText(err),
-				ShapeStdout: f.Stdout.String(),
-				Published:   f.exists(".kogen/intents/is-even/intent.md"),
-				Approved:    f.exists(".kogen/local/approvals/is-even.json"),
+				Case:          "mixed-blocked",
+				ShapeExit:     exit,
+				ShapeErr:      srphErrText(err),
+				ShapeStdout:   f.Stdout.String(),
+				ShapeFeedback: fb,
+				Published:     f.exists(".kogen/intents/is-even/intent.md"),
+				Approved:      f.exists(".kogen/local/approvals/is-even.json"),
 			})
 		})
 
-		// 3b. Mixed coverage: retiring the mixed historical file is refused by Shape and Approve.
-		t.Run("mixed-retire-refused", func(t *testing.T) {
+		// 3b. Mixed coverage: its retirement sentence is accepted, whatever the request says about preserving coverage.
+		t.Run("mixed-retire-accepted", func(t *testing.T) {
 			req := "Remove Merge while preserving unrelated valid coverage in historical acceptance files."
 			intent := strings.Replace(shpScopedIntentMD,
 				"calc.is_even(n) returns True for even integers.",
 				"This change retires .kogen/intents/mixed-canon/acceptance.feature.", 1)
+			f := newShpFx(t, shpSubmit("c1", srphCandidateFiles(intent)), shpAck("c2"))
+			srphCommitHistory(f)
+			exit, err := f.shape(req)
+			obs := srphObs{
+				Case:        "mixed-retire-accepted",
+				ShapeExit:   exit,
+				ShapeErr:    srphErrText(err),
+				ShapeStdout: f.Stdout.String(),
+				Published:   exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
+			}
+			if obs.Published {
+				obs.CardExit, obs.ApproveExit, obs.ApproveErr, obs.Approved, obs.Card = srphApprovePublished(t, f)
+			}
+			record("mixed-retire-accepted", obs)
+		})
+
+		// 4a. A blocked report for a historical step file is turned back to the shaper (Setup 4d0bef6a).
+		t.Run("edit-blocked", func(t *testing.T) {
+			req := "Remove Merge from Setup."
 			f := newShpFx(t,
-				shpSubmit("c1", srphCandidateFiles(intent)),
-				shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("Confirm?")}}),
+				shpSubmit("b1", map[string]any{"blocked": map[string]any{
+					"paths":  []any{"features/steps/setup-merge__steps.js"},
+					"reason": "remove Merge requires editing historical step file features/steps/setup-merge__steps.js",
+				}}),
+				shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("Fallback?")}}),
 				shpUI(1),
 			)
 			srphCommitHistory(f)
@@ -252,46 +282,21 @@ func TestShapeRespectProtectedHistoryAcceptance(t *testing.T) {
 			reqs := shpShaperRequests(f.Prov.requests())
 			fb := ""
 			if len(reqs) >= 2 {
-				fb = shpOutputs(reqs[len(reqs)-1])["c1"]
+				fb = shpOutputs(reqs[len(reqs)-1])["b1"]
 			}
-			appExit, appErr, approved := srphApproveDirect(t, intent, req)
-			record("mixed-retire-refused", srphObs{
-				Case:          "mixed-retire-refused",
+			record("edit-blocked", srphObs{
+				Case:          "edit-blocked",
 				ShapeExit:     exit,
 				ShapeErr:      srphErrText(err),
+				ShapeStdout:   f.Stdout.String(),
 				ShapeFeedback: fb,
-				Published:     exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
-				ApproveExit:   appExit,
-				ApproveErr:    appErr,
-				Approved:      approved,
+				Published:     f.exists(".kogen/intents/is-even/intent.md"),
+				Approved:      f.exists(".kogen/local/approvals/is-even.json"),
 			})
 		})
 
-		// 4a. Forbidden edit surfaced via blocked before approval (Setup 4d0bef6a).
-		t.Run("forbidden-edit-blocked", func(t *testing.T) {
-			req := "Remove Merge from Setup."
-			f := newShpFx(t,
-				shpSubmit("b1", map[string]any{"blocked": map[string]any{
-					"paths":  []any{"features/steps/setup-merge__steps.js"},
-					"reason": "remove Merge requires editing protected historical step file features/steps/setup-merge__steps.js",
-				}}),
-				shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("Fallback?")}}),
-				shpUI(1),
-			)
-			srphCommitHistory(f)
-			exit, err := f.shape(req)
-			record("forbidden-edit-blocked", srphObs{
-				Case:        "forbidden-edit-blocked",
-				ShapeExit:   exit,
-				ShapeErr:    srphErrText(err),
-				ShapeStdout: f.Stdout.String(),
-				Published:   f.exists(".kogen/intents/is-even/intent.md"),
-				Approved:    f.exists(".kogen/local/approvals/is-even.json"),
-			})
-		})
-
-		// 4b. Forbidden edit directed in intent.md is refused by Shape and Approve.
-		t.Run("forbidden-edit-refused", func(t *testing.T) {
+		// 4b. An edit directed in intent.md and declared nowhere is refused by Shape and Approve.
+		t.Run("edit-undeclared", func(t *testing.T) {
 			req := "Remove Merge from Setup."
 			intent := strings.Replace(shpScopedIntentMD,
 				"calc.is_even(n) returns True for even integers.",
@@ -309,8 +314,8 @@ func TestShapeRespectProtectedHistoryAcceptance(t *testing.T) {
 				fb = shpOutputs(reqs[len(reqs)-1])["c1"]
 			}
 			appExit, appErr, approved := srphApproveDirect(t, intent, req)
-			record("forbidden-edit-refused", srphObs{
-				Case:          "forbidden-edit-refused",
+			record("edit-undeclared", srphObs{
+				Case:          "edit-undeclared",
 				ShapeExit:     exit,
 				ShapeErr:      srphErrText(err),
 				ShapeFeedback: fb,
@@ -319,6 +324,30 @@ func TestShapeRespectProtectedHistoryAcceptance(t *testing.T) {
 				ApproveErr:    appErr,
 				Approved:      approved,
 			})
+		})
+
+		// 4c. The same edit declared by the new content of the file is ready, on the card and approved.
+		t.Run("edit-declared", func(t *testing.T) {
+			req := "Remove Merge from Setup."
+			intent := strings.Replace(shpScopedIntentMD,
+				"calc.is_even(n) returns True for even integers.",
+				"Edit features/steps/setup-merge__steps.js to remove Merge.", 1)
+			files := srphCandidateFiles(intent)
+			files["files"] = append(files["files"].([]any), map[string]any{"path": "features/steps/setup-merge__steps.js", "content": "// setup-merge steps without merge\n"})
+			f := newShpFx(t, shpSubmit("c1", files), shpAck("c2"))
+			srphCommitHistory(f)
+			exit, err := f.shape(req)
+			obs := srphObs{
+				Case:        "edit-declared",
+				ShapeExit:   exit,
+				ShapeErr:    srphErrText(err),
+				ShapeStdout: f.Stdout.String(),
+				Published:   exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
+			}
+			if obs.Published {
+				obs.CardExit, obs.ApproveExit, obs.ApproveErr, obs.Approved, obs.Card = srphApprovePublished(t, f)
+			}
+			record("edit-declared", obs)
 		})
 
 		// 5. Unaffected normal work alongside committed historical Intents.
@@ -342,7 +371,7 @@ func TestShapeRespectProtectedHistoryAcceptance(t *testing.T) {
 				Published:    exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
 			}
 			if obs.Published {
-				obs.CardExit, obs.ApproveExit, obs.ApproveErr, obs.Approved = srphApprovePublished(t, f)
+				obs.CardExit, obs.ApproveExit, obs.ApproveErr, obs.Approved, obs.Card = srphApprovePublished(t, f)
 			}
 			// Verify unprotected source paths are still rejected by validateBlocked.
 			f2 := newShpFx(t,

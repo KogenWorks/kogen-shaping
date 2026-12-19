@@ -236,7 +236,7 @@ func (sh *shaping) lintPackage(args map[string]any) (*packageLint, error) {
 	out.add(scopeGate, sh.lintScope(merged, intent, scenarios)...)
 
 	text, _ := sh.lintText(merged, intentPath)
-	if histProblems, err := protectedHistoryProblems(sh.root, sh.slug, text, sh.request); err != nil {
+	if histProblems, err := protectedHistoryProblems(sh.root, sh.slug, text, overlayOf(merged)); err != nil {
 		return nil, err
 	} else {
 		out.add("protected_history", histProblems...)
