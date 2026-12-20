@@ -1,0 +1,191 @@
+package shape
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+func rrcesErrText(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if e, ok := sys.AsError(err); ok {
+		if e.Detail != "" {
+			msg += "\n" + e.Detail
+		}
+		if len(e.Lines) > 0 {
+			msg += "\n" + strings.Join(e.Lines, "\n")
+		}
+	}
+	return msg
+}
+
+func TestReferenceRunCoversEveryScenarioObservation(t *testing.T) {
+	outPath := os.Getenv("RRCES_OUT")
+	if outPath == "" {
+		t.Fatal("RRCES_OUT must be set")
+	}
+	modules := os.Getenv("KOGEN_CUCUMBER")
+	if modules == "" {
+		t.Fatal("KOGEN_CUCUMBER must be set")
+	}
+	node := os.Getenv("KOGEN_NODE")
+	if node == "" {
+		node = "node"
+	}
+
+	const request = "Update first and second checks."
+	const feature = "Feature: Sample checks\n  Scenario: First scenario\n    Then is-even: first check passes\n  Scenario: Second scenario\n    Then is-even: second check passes\n"
+	const steps = `const {Then} = require('@cucumber/cucumber');
+const assert = require('node:assert/strict');
+Then('is-even: first check passes', function () {
+  assert.strictEqual(require('../../app').first(), 'ok');
+});
+Then('is-even: second check passes', function () {
+  const got = require('../../app').second();
+  if (got !== 'ok') {
+    assert.fail(got);
+  }
+});
+`
+	intent := strings.ReplaceAll(shpScopedIntentMD, "calc.is_even(n) returns True for even integers.", request)
+
+	makePkg := func(correctJS string, wrongs []any) map[string]any {
+		controls, err := json.Marshal(map[string]any{
+			"correct": map[string]any{"files": map[string]any{"app.js": correctJS}},
+			"wrong":   wrongs,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"files": []any{
+			map[string]any{"path": ccIntentPath, "content": intent},
+			map[string]any{"path": ccFeaturePath, "content": feature},
+			map[string]any{"path": ccStepsPath, "content": steps},
+			map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(controls)},
+		}}
+	}
+	ackOnly := map[string]any{"files": []any{
+		map[string]any{"path": ccFeaturePath, "content": feature},
+	}}
+	oneWrong := []any{map[string]any{
+		"name":     "breaks first",
+		"scenario": "First scenario",
+		"step":     "Then is-even: first check passes",
+		"files":    map[string]any{"app.js": "exports.first = () => 'bad';\nexports.second = () => 'ok';\n"},
+	}}
+
+	runCase := func(props []any, correctJS string, wrongs []any, expectRefusal bool) map[string]any {
+		f := newShpFx(t)
+		f.write("app.js", "exports.first = () => 'old';\nexports.second = () => 'old';\n")
+		f.write("features/steps/calc_steps.js", "// existing\n")
+		f.write("accept.sh", fmt.Sprintf("#!/bin/sh\ncase \"$KOGEN_ACCEPTANCE_FEATURES\" in */check.feature) : > \"$KOGEN_ACCEPTANCE_REPORT\"; exit 0;; esac\nNODE_PATH='%s' '%s' '%s' --strict --require 'features/steps/*.js' --format \"message:$KOGEN_ACCEPTANCE_REPORT\" \"$KOGEN_ACCEPTANCE_FEATURES\"\n",
+			modules, node, filepath.Join(modules, "@cucumber/cucumber/bin/cucumber.js")))
+		f.git("add", "-A")
+		f.git("commit", "-qm", "sample fixture")
+		for i := 0; i < 8; i++ {
+			f.Prov.contract = append(f.Prov.contract, shpAnswer(shpCall(fmt.Sprintf("rev%d", i), SubmitContractReviewTool, map[string]any{
+				"findings":    []any{},
+				"environment": []any{},
+				"properties":  props,
+			})))
+		}
+		pkg := makePkg(correctJS, wrongs)
+		if expectRefusal {
+			f.Prov.seq = []shpStep{
+				shpSubmit("s1", pkg),
+				shpSubmit("s2", ackOnly),
+				shpSubmit("s3", pkg),
+				shpSubmit("s4", pkg),
+				shpSubmit("s5", pkg),
+			}
+		} else {
+			f.Prov.seq = []shpStep{
+				shpSubmit("s1", pkg),
+				shpSubmit("s2", ackOnly),
+			}
+		}
+		exit, err := f.shape(request)
+		events := f.events()
+		ctrlEvents := shpNamed(events, "wrong_implementation_check")
+		controlResult := ""
+		controlRuns := 0
+		wrongTested := 0
+		if len(ctrlEvents) > 0 {
+			last := ctrlEvents[len(ctrlEvents)-1]
+			controlResult, _ = last["result"].(string)
+			if r, ok := last["runs"].(float64); ok {
+				controlRuns = int(r)
+			}
+			if list, ok := last["controls"].([]any); ok {
+				wrongTested = len(list)
+			}
+		}
+		refusalOutput := ""
+		if len(shpNamed(events, "submission_refused")) > 0 {
+			for _, req := range shpShaperRequests(f.Prov.requests()) {
+				if out, ok := shpOutputs(req)["s1"]; ok {
+					refusalOutput = out
+					break
+				}
+			}
+		}
+		return map[string]any{
+			"offered":        exit == 0 && err == nil && f.exists(".kogen/intents/is-even/intent.md"),
+			"exit":           exit,
+			"error":          rrcesErrText(err),
+			"refusal_output": refusalOutput,
+			"control_events": len(ctrlEvents),
+			"control_result": controlResult,
+			"control_runs":   controlRuns,
+			"wrong_tested":   wrongTested,
+		}
+	}
+
+	firstProp := []any{map[string]any{
+		"property":   "first check",
+		"request":    request,
+		"kind":       "new",
+		"observable": true,
+		"scenarios":  []any{"First scenario"},
+		"decision":   "",
+		"issues":     []any{},
+		"kept_steps": []any{},
+	}}
+
+	obs := map[string]any{
+		"unchecked_passes": runCase(
+			[]any{},
+			"exports.first = () => 'ok';\nexports.second = () => 'ok';\n",
+			oneWrong,
+			false,
+		),
+		"unchecked_fails": runCase(
+			[]any{},
+			"exports.first = () => 'ok';\nexports.second = () => 'Finding already exists: c-001';\n",
+			oneWrong,
+			true,
+		),
+		"outside_checked_property_fails": runCase(
+			firstProp,
+			"exports.first = () => 'ok';\nexports.second = () => 'outside property failure';\n",
+			oneWrong,
+			true,
+		),
+	}
+
+	raw, err := json.MarshalIndent(obs, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

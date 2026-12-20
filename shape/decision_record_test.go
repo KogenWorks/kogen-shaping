@@ -461,6 +461,11 @@ func TestShapeSyntheticWebRequestFirstPackage(t *testing.T) {
 	files = append(files, map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": `{"correct":{"files":{"web/app.js":"correct","web/view.js":"correct"}},"wrong":[{"name":"navigation wrong","scenario":"Even numbers","step":"Then is-even: it is even","files":{"web/view.js":"wrong"}}]}`})
 	pkg["files"] = files
 	f := newShpFx(t, shpAnswer(dlRead("calc.js")), shpSubmit("package", pkg), shpAck("ack"))
+	f.setFeatureReport("green", shpFeature, "PASSED", 0)
+	f.setReport("FAILED", 1)
+	f.write("accept.sh", fmt.Sprintf("#!/bin/sh\necho run >> '%[1]s/trace'\ncase \"$KOGEN_ACCEPTANCE_FEATURES\" in */check.feature) : > \"$KOGEN_ACCEPTANCE_REPORT\"; exit 0;; esac\nif [ -f web/app.js ]; then cp '%[1]s/green' \"$KOGEN_ACCEPTANCE_REPORT\"; exit 0; fi\ncp '%[1]s/report' \"$KOGEN_ACCEPTANCE_REPORT\"\nexit 1\n", f.Aux))
+	f.git("add", "-A")
+	f.git("commit", "-qm", "reference-aware acceptance runner")
 	exit, err := f.shape("Update the web application across its routing and view files, preserving navigation and showing the requested page.")
 	if err != nil || exit != 0 {
 		t.Fatalf("exit %d: %v\n%s", exit, err, f.Stderr)

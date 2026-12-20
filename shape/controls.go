@@ -1364,6 +1364,43 @@ func controlsUnreachable(props []controlsProp, scenarios []project.Scenario, fea
 	return lines
 }
 
+// controlsReferenceDetailLines bounds the lines of a failure message a reference refusal keeps: the
+// first and the last ones, where a test runner puts the failing assertion.
+const controlsReferenceDetailLines = 60
+
+// controlsReferenceLines are the problem lines of the scenarios that did not pass in the correct
+// run: acceptance that the reference implementation fails cannot be passed by any implementation.
+func controlsReferenceLines(scenarios []project.Scenario, feature []string, correct controlsRunResult) []string {
+	if !correct.complete {
+		return []string{"- no pass is reachable: with the correct implementation in place, the run did not report every scenario as passed or failed"}
+	}
+	var lines []string
+	for _, sc := range scenarios {
+		c := correct.cases[sc.Line]
+		if c.status() == "passed" {
+			continue
+		}
+		first := c.firstUnpassed()
+		var detail []string
+		if first != nil {
+			for _, line := range strings.Split(first.message, "\n") {
+				if line = normalizeWhitespace(line); line != "" {
+					detail = append(detail, line)
+				}
+			}
+		}
+		if len(detail) > controlsReferenceDetailLines {
+			detail = append(detail[:1], detail[len(detail)-controlsReferenceDetailLines+1:]...)
+		}
+		line := fmt.Sprintf("- no pass is reachable: with the correct implementation in place, scenario \"%s\" fails at \"%s\"", normalizeWhitespace(sc.Name), controlsStepLabel(first, feature))
+		for _, d := range detail {
+			line += "\n    | " + d
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
 // referenceFailureLines are the lines that tell the shaper its reference or its test is at fault,
 // given the correct run of a candidate whose checked properties it did not pass: the failing
 // command, its exit code and the first failing assertion lines. They are nil when the correct run
@@ -1425,7 +1462,7 @@ func wrongHeadline(n int, slug string, seconds int) string {
 // controls.json, for the checked properties of the review. It returns the refusal, empty when
 // the candidate may go on. It makes no model request.
 func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (contractConfirmed, error) {
-	if sh.ready == nil || (len(sh.reviewProps) == 0 && len(sh.requiredControls) == 0) {
+	if sh.ready == nil {
 		return contractConfirmed{}, nil
 	}
 	featureBytes, err := os.ReadFile(filepath.Join(sh.root, project.FeaturePath(sh.slug)))
@@ -1437,7 +1474,7 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 		return contractConfirmed{}, err
 	}
 	props := sh.checkedControlProps(scenarios)
-	if len(props) == 0 && len(sh.requiredControls) == 0 {
+	if _, err := os.Stat(filepath.Join(sh.root, project.IntentDir(sh.slug), "controls.json")); len(props) == 0 && len(sh.requiredControls) == 0 && err != nil {
 		return contractConfirmed{}, nil
 	}
 	intent, err := project.ReadIntent(sh.root, sh.slug, nil)
@@ -1634,7 +1671,7 @@ func controlsFinishedRejected(props []controlsProp, cf *controlsFile, scenarios 
 
 // controlsFile reads the candidate's controls.json. The problem lines are those that need no
 // run: the file does not exist, or it violates the schema parseControls enforces.
-func (sh *shaping) controlsFile(intent *project.Intent, scenarios []project.Scenario, feature []string) (*controlsFile, []string, error) {
+func (sh *shaping) controlsFile(intent *project.Intent, scenarios []project.Scenario, feature []string, referenceOnly bool) (*controlsFile, []string, error) {
 	rel := project.IntentDir(sh.slug) + "/controls.json"
 	raw, err := os.ReadFile(filepath.Join(sh.root, rel))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -1643,12 +1680,30 @@ func (sh *shaping) controlsFile(intent *project.Intent, scenarios []project.Scen
 	if err != nil {
 		return nil, nil, err
 	}
+	if referenceOnly {
+		raw = controlsWithoutWrong(raw)
+	}
 	rules := controlsRules{acceptance: intent.Acceptance, protect: sh.cfg.Protect, checks: controlsCheckNames(sh.cfg)}
 	if sh.cfg.Acceptance != nil {
 		rules.steps = sh.cfg.Acceptance.StepsDir
 	}
 	cf, problems := parseControls(raw, scenarios, feature, rules)
 	return cf, problems, nil
+}
+
+// controlsWithoutWrong is raw with an empty list of wrong implementations: with no checked property
+// nothing judges them, so only the correct implementation is read.
+func controlsWithoutWrong(raw []byte) []byte {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil || top["wrong"] == nil {
+		return raw
+	}
+	top["wrong"] = json.RawMessage("[]")
+	out, err := json.Marshal(top)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 // controlsCheckNames are the names of the configured checks of cfg.
@@ -1729,7 +1784,7 @@ func (sh *shaping) withControlsProblems(confirmed contractConfirmed) (contractCo
 	if err != nil {
 		return confirmed, err
 	}
-	_, lines, err := sh.controlsFile(intent, scenarios, strings.Split(string(featureBytes), "\n"))
+	_, lines, err := sh.controlsFile(intent, scenarios, strings.Split(string(featureBytes), "\n"), false)
 	if err != nil || len(lines) == 0 {
 		return confirmed, err
 	}
@@ -1765,7 +1820,7 @@ func (sh *shaping) submissionControlsRunCap() []string {
 	if err != nil {
 		return nil
 	}
-	cf, problems, err := sh.controlsFile(intent, scenarios, strings.Split(string(feature), "\n"))
+	cf, problems, err := sh.controlsFile(intent, scenarios, strings.Split(string(feature), "\n"), false)
 	if err != nil || len(problems) > 0 || cf == nil || cf.deferred != "" {
 		return nil
 	}
@@ -1775,7 +1830,7 @@ func (sh *shaping) submissionControlsRunCap() []string {
 // controlsCheck is controlsLines with the time cap and the planned runs it applied.
 func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, scenarios []project.Scenario, feature, stepFiles []string, props []controlsProp, base time.Duration, started *int) ([]string, []controlsEvidence, controlsPlan, error) {
 	var plan controlsPlan
-	cf, lines, err := sh.controlsFile(intent, scenarios, feature)
+	cf, lines, err := sh.controlsFile(intent, scenarios, feature, len(props) == 0 && len(sh.requiredControls) == 0)
 	if err != nil {
 		return nil, nil, plan, err
 	}
@@ -1834,7 +1889,11 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	// wrong witnesses. The full reference is always a batch of one.
 	paired := sh.trialWrongPair && len(cf.wrong) == 2
 	concurrent := min(runtime.GOMAXPROCS(0), len(cf.wrong)) > 1
+	referenceOnly := len(props) == 0 && len(sh.requiredControls) == 0
 	timeLine := func(completed int) []string {
+		if referenceOnly {
+			return nil
+		}
 		detail := fmt.Sprintf("the correct implementation's run did not finish within %d seconds", seconds)
 		if correctDone {
 			detail = fmt.Sprintf("the correct implementation's run took %d seconds, giving an allowance of %d seconds", int(correctTook.Seconds()), seconds)
@@ -2016,20 +2075,16 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 				plan.reference = referenceFailureLines(props, scenarios, feature, result)
 				return lines, evidence, plan, nil
 			}
-			if paired || (len(sh.requiredControls) > 0 && len(props) == 0) {
-				failed := !result.complete || (paired && result.acceptStatus != 0)
-				for _, sc := range scenarios {
-					if result.cases[sc.Line].status() != "passed" {
-						failed = true
-					}
+			if lines := controlsReferenceLines(scenarios, feature, result); len(lines) > 0 {
+				all := controlsProp{}
+				for k := range scenarios {
+					all.scenarios = append(all.scenarios, k)
 				}
-				if failed {
-					line := "- required executable controls: the correct reference did not pass acceptance"
-					if paired {
-						line = "- no pass is reachable: the correct reference did not pass full acceptance"
-					}
-					return []string{line}, evidence, plan, nil
-				}
+				plan.reference = referenceFailureLines([]controlsProp{all}, scenarios, feature, result)
+				return lines, evidence, plan, nil
+			}
+			if paired && result.acceptStatus != 0 {
+				return []string{"- no pass is reachable: the correct reference did not pass full acceptance"}, evidence, plan, nil
 			}
 		}
 		if cutOff {

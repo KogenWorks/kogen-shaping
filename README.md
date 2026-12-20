@@ -100,6 +100,11 @@ with `package` equal to `passed.json`'s `package_sha256` in the same directory.
 Check its result, run count and individual controls. An earlier candidate's
 result says nothing about the published package.
 
+The `correct` implementation of `controls.json` runs the whole acceptance and
+must pass every scenario, also when the contract review found no checked
+property; with no checked property no wrong implementation is read or run. A
+deferred `controls.json` is not run.
+
 ## Reading Shape usage
 
 In `events.ndjson`, `usage_totals.known` sums the reported counters for native

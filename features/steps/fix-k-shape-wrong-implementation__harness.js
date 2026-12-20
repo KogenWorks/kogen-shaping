@@ -108,6 +108,9 @@ func TestFixKShapeWrongImplementationAcceptance(t *testing.T) {
 	if err := os.Remove(filepath.Join(f.Root, project.IntentMDPath(shpSlug))); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Remove(filepath.Join(f.Root, project.IntentDir(shpSlug), "controls.json")); err != nil {
+		t.Fatal(err)
+	}
 	_, cerr := sh.contractCheck(context.Background(), "h-stale", "")
 	stale := map[string]any{"contract_error": cerr != nil, "review_properties": len(sh.reviewProps)}
 	for k, v := range fkswiCheck(f, sh, "h-stale", nil) {

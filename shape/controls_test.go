@@ -931,11 +931,12 @@ func TestContractCheckClearsReviewPropertiesWhenItReturnsEarly(t *testing.T) {
 	if sh.reviewProps != nil {
 		t.Fatalf("reviewProps = %v", sh.reviewProps)
 	}
+	f.write(project.IntentMDPath(shpSlug), controlsIntentText)
 	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
 	if err != nil || !confirmed.empty() {
 		t.Fatalf("confirmed = %+v, err %v", confirmed, err)
 	}
-	if events := shpNamed(f.events(), "wrong_implementation_check"); len(events) != 0 || strings.Contains(f.Stderr.String(), "wrong-implementation check") {
+	if events := shpNamed(f.events(), "wrong_implementation_check"); len(events) != 1 || events[0]["runs"] != float64(1) || strings.Contains(f.Stderr.String(), "(wrong implementation ") {
 		t.Fatalf("events = %v, progress %s", events, f.Stderr.String())
 	}
 }
