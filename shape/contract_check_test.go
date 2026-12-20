@@ -1253,3 +1253,38 @@ func TestContractCheckUncoveredFailureModeUsesFailureModeHeadline(t *testing.T) 
 		}
 	})
 }
+
+func TestContractCheckUnevidencedOutsideCheckoutRecorded(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t, shpSubmit("c1", shpFiles()), ccIntentOnly("c2"))
+	f.Prov.contract = []shpStep{
+		shpAnswer(shpCall("r1", SubmitContractReviewTool, map[string]any{
+			"findings": []any{}, "environment": []any{},
+			"outside_checkout": []any{map[string]any{
+				"requirement":  map[string]any{"path": ccIntentPath, "quote": "quote not in intent"},
+				"outside_file": "/home/user/fix.patch",
+				"why":          "missing quote should stay unevidenced",
+			}},
+		})),
+	}
+	exit, err := f.shape("Add calc.is_even(n).")
+	if err != nil || exit != 0 {
+		t.Fatalf("got exit=%d err=%v, want exit=0 err=nil\n%s", exit, err, f.Stdout.String())
+	}
+	if got := len(f.Prov.contractRequests()); got != 1 {
+		t.Fatalf("got %d contract requests, want 1 (no confirmation)", got)
+	}
+	if got := len(ccRefused(f)); got != 0 {
+		t.Fatalf("got %d refusals, want 0", got)
+	}
+	events := shpNamed(f.events(), "contract_review")
+	ev := events[len(events)-1]
+	list, ok := ev["outside_checkout"].([]any)
+	if !ok || len(list) != 1 {
+		t.Fatalf("got contract_review outside_checkout=%v, want 1 item", ev["outside_checkout"])
+	}
+	item := list[0].(map[string]any)
+	if item["evidenced"] != false {
+		t.Fatalf("got evidenced=%v, want false", item["evidenced"])
+	}
+}

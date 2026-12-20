@@ -1,6 +1,7 @@
 package shape
 
 import (
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -53,7 +54,7 @@ func requestLiterals(request string) []literalItem {
 			continue
 		}
 		for _, m := range codeSpan.FindAllStringSubmatchIndex(line, -1) {
-			if !keepsWorking.MatchString(sentenceAround(line, m[0])) {
+			if !keepsWorking.MatchString(sentenceAround(line, m[0])) && !outsideCheckoutPath(line[m[2]:m[3]]) {
 				add(line[m[2]:m[3]], line[m[2]:m[3]], "the request writes this as code")
 			}
 		}
@@ -64,6 +65,20 @@ func requestLiterals(request string) []literalItem {
 		}
 	}
 	return items
+}
+
+// outsideCheckoutPath reports whether a code span is a host or parent-traversal file path, a file
+// outside the checkout. A repository-relative path and a URL route stay required literals.
+func outsideCheckoutPath(span string) bool {
+	span = strings.TrimSpace(span)
+	if strings.ContainsAny(span, " \t") {
+		return false
+	}
+	c := filepath.Clean(span)
+	return span == "~" || strings.HasPrefix(span, "~/") || c == ".." || strings.HasPrefix(c, "../") ||
+		strings.HasPrefix(span, "/home/") || strings.HasPrefix(span, "/Users/") || strings.HasPrefix(span, "/tmp/") ||
+		strings.HasPrefix(span, "/var/") || strings.HasPrefix(span, "/etc/") || strings.HasPrefix(span, "/opt/") ||
+		strings.HasPrefix(span, "/root/") || strings.HasPrefix(span, "/mnt/") || strings.HasPrefix(span, "/srv/")
 }
 
 // sentenceAround is the sentence of line that contains the byte offset at.

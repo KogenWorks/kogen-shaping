@@ -113,6 +113,7 @@ var contractReviewInstructions = strings.Join([]string{
 	"You check one candidate Intent before any Build is spent on it. Find acceptance expectations that no correct implementation of the Intent can pass.",
 	"Report explicit requirements in the exact Request or candidate Intent to supply and preflight executable wrong-implementation controls for this package in required_controls, with path <request> or the candidate intent.md path, an exact quote and the required control names (empty for an unnamed requirement). Do not report suggestions or requirements for another package. Use [] when none.",
 	"Read-only: use only read_file, list_files and search_text, then call " + SubmitContractReviewTool + " once.",
+	"Every requirement must be decidable from the checkout and the Intent: the Review reads only the checkout. In the array outside_checkout report, as {requirement, outside_file, why}, each requirement in the candidate intent.md or acceptance expectation in the candidate acceptance.feature or a step file the Intent lists under Acceptance that can be decided only by reading a file outside the checkout (a host path such as /home/user/fix.patch or a path above the repository root); requirement is {path, quote} with the exact text copied from that candidate file, outside_file the outside file and why the reason. A path mentioned only as background or evidence, or an Intent that states the requirement in its own words, is not a finding. When unsure, report nothing. Answer outside_checkout [] when there is none.",
 	"An expectation is an assertion, an expected value or output, or a call with its arguments, in the candidate acceptance.feature or in a step file the Intent lists under Acceptance. Report a finding only when the expectation contradicts the candidate intent.md (a rule, table, example or boundary it states) or another acceptance expectation in this candidate, or the original Request, or the behaviour of repository code or text that the candidate does not change and the Intent keeps unchanged (for example an output envelope, a required argument, or a file another command writes).",
 	"Compare expectations across all scenarios against the same finished implementation and the Request, including a file required to change in one scenario and stay unchanged in another. Different fixture inputs can validly give different results; do not report those as conflicts. For a cross-scenario finding name both scenarios in why and quote the conflicting expectation as contract; for a request conflict use contract.path <request> and quote the Request exactly.",
 	"Also report a finding when an expectation in a candidate step file cannot hold because of the same test's own earlier statements or the fixtures it relies on, in exactly three cases: (1) a record or value the test removed or replaced earlier in the same test is used again later (for example a fixture record destroyed at one line and looked up again at a later line); (2) a created or numbered record collides with a uniqueness rule that repository code the Intent keeps unchanged enforces and that the fixtures already occupy (for example a unique index on cards(account_id, number) with fixtures already owning numbers 1-3, or a counter reset that makes the next number repeat one already created); (3) an expected value is computed in a different request or tenant context than the one the checked output is produced in (for example an expected href built outside the untenanted block while the page renders untenanted). Give the expectation as expectation and, as contract, the exact earlier statement from a candidate file in the package (or the exact text of the unchanged repository file) that makes it impossible. A scenario that fails only because the requested feature is missing is not a finding. When unsure, report nothing.",
@@ -135,6 +136,7 @@ var contractConfirmationInstructions = strings.Join([]string{
 	"You independently verify reported contradictions in one candidate Intent before any Build is spent on it.",
 	"Read-only: use only read_file, list_files and search_text, then call " + SubmitContractConfirmationTool + " once.",
 	"For each numbered finding, inspect the cited expectation and contract yourself. Answer confirmed only when a correct implementation of the Intent cannot pass the expectation because of the cited contract; otherwise answer refuted. Give one verdict per finding with its number and a short why.",
+	"For an outside-checkout finding, answer confirmed only when the quoted requirement or expectation can be decided only by reading the named file outside the checkout, because the Review reads only the checkout; refute it when the file is mere background or evidence, or the Intent states the requirement in its own words.",
 	"For an environment finding, answer confirmed only when the cited fresh-copy output shows that the step failed because the copy was not prepared for it, not because the requested behaviour is missing.",
 	"For a property problem, answer confirmed only when the Request or the Questions and answers ask for that property and the candidate has the stated problem; otherwise answer refuted.",
 	"Refute a property problem about engineering procedure rather than requested product behaviour. Refute a missing-scenario or missing-witness problem for the routine condition that existing tests stay green when an actual Configured Build check runs that same requested suite and selection. Inspect its command, not its name; a partial or unrelated command is insufficient. Requested product behaviour still needs evidence even when test checks are configured.",
@@ -173,14 +175,21 @@ func contractReviewSchema() map[string]any {
 		"additionalProperties": false,
 	}
 	invented, guarantee, mode := auditSchemas()
+	outside := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"requirement": contractQuoteSchema(), "outside_file": s, "why": s},
+		"required":             []any{"requirement", "outside_file", "why"},
+		"additionalProperties": false,
+	}
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"findings": map[string]any{"type": "array", "items": item}, "environment": map[string]any{"type": "array", "items": env}, "properties": map[string]any{"type": "array", "items": propertySchema()},
 			"required_controls": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"path": s, "quote": s, "names": map[string]any{"type": "array", "items": s}}, "required": []any{"path", "quote", "names"}, "additionalProperties": false}},
 			"invented":          map[string]any{"type": "array", "items": invented}, "guarantees": map[string]any{"type": "array", "items": guarantee}, "failure_modes": map[string]any{"type": "array", "items": mode},
+			"outside_checkout": map[string]any{"type": "array", "items": outside},
 		},
-		"required":             []any{"findings", "environment", "properties", "invented", "guarantees", "failure_modes", "required_controls"},
+		"required":             []any{"findings", "environment", "properties", "invented", "guarantees", "failure_modes", "required_controls", "outside_checkout"},
 		"additionalProperties": false,
 	}
 }
@@ -231,6 +240,150 @@ type contractFinding struct {
 // copy was not prepared for it.
 type contractEnvFinding struct {
 	scenario, output, why string
+}
+
+// contractOutsideFinding is a requirement or acceptance expectation the review reports as
+// decidable only by reading a file outside the checkout.
+type contractOutsideFinding struct {
+	requirement contractQuote
+	file, why   string
+}
+
+// contractOutsideItem is one outside-checkout finding with what Kogen decided about it.
+type contractOutsideItem struct {
+	finding      contractOutsideFinding
+	evidenced    bool
+	verdict      string
+	confirmation *string
+}
+
+func parseOutsideCheckout(v any) ([]contractOutsideFinding, string) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, "outside_checkout must be a list"
+	}
+	var out []contractOutsideFinding
+	for _, raw := range list {
+		m, ok := raw.(map[string]any)
+		if !ok || !exactKeys(m, "requirement", "outside_file", "why") {
+			return nil, "an outside_checkout item must be an object with exactly the fields requirement, outside_file, why"
+		}
+		var f contractOutsideFinding
+		var ok1, ok2, ok3 bool
+		f.requirement, ok1 = parseContractQuote(m["requirement"])
+		f.file, ok2 = m["outside_file"].(string)
+		f.why, ok3 = m["why"].(string)
+		if !ok1 || !ok2 || !ok3 {
+			return nil, "an outside_checkout item has a field of the wrong type"
+		}
+		out = append(out, f)
+	}
+	return out, ""
+}
+
+// evidencedOutside reports whether the quoted text is in the cited candidate file (intent.md or an
+// acceptance file) and the outside file and reason are not empty.
+func (e contractEvidence) evidencedOutside(f contractOutsideFinding) bool {
+	if strings.TrimSpace(f.file) == "" || strings.TrimSpace(f.why) == "" || normalizeWhitespace(f.requirement.quote) == "" {
+		return false
+	}
+	if f.requirement.path == e.intentPath {
+		return containsNormalized(e.intent, f.requirement.quote)
+	}
+	text, ok := e.expectations[f.requirement.path]
+	return ok && containsNormalized(text, f.requirement.quote)
+}
+
+func contractOutsideBody(f contractOutsideFinding) string {
+	nw := normalizeWhitespace
+	return fmt.Sprintf("requirement: %s: %s | outside file: %s | why: %s", nw(f.requirement.path), nw(f.requirement.quote), nw(f.file), nw(f.why))
+}
+
+func contractOutsideFindingLine(n int, f contractOutsideFinding) string {
+	return fmt.Sprintf("%d. %s", n, contractOutsideBody(f))
+}
+
+func contractOutsideItemLine(f contractOutsideFinding, confirmation string) string {
+	return fmt.Sprintf("- %s | confirmed: %s", contractOutsideBody(f), normalizeWhitespace(confirmation))
+}
+
+func contractOutsideFixLine(f contractOutsideFinding) string {
+	nw := normalizeWhitespace
+	return fmt.Sprintf("- fix for %s: the Review reads only the checkout and cannot read %s; state the requirement \"%s\" from the request in its own words, so that it is decidable from the checkout and the Intent, or report that you cannot because the request must carry the content itself",
+		nw(f.requirement.path), nw(f.file), nw(f.requirement.quote))
+}
+
+func outsideHeadline(n int) string {
+	return fmt.Sprintf("Outside-checkout check: %d requirement(s) can be decided only by reading a file outside the checkout, and the Review reads only the checkout; nothing was published. "+
+		"State each requirement from the request in your own words, or report that you cannot. "+
+		"Resubmitting this candidate unchanged is refused again.", n)
+}
+
+// applyOutsideVerdicts gives each evidenced item its counted verdict, the first verdict for its
+// number counting from first, and returns the item lines and fix lines of the confirmed ones.
+func applyOutsideVerdicts(items []contractOutsideItem, first int, verdicts []contractVerdict) (lines, fixes []string) {
+	counted := map[int]contractVerdict{}
+	for _, v := range verdicts {
+		if _, seen := counted[v.finding]; !seen {
+			counted[v.finding] = v
+		}
+	}
+	n := first
+	for i := range items {
+		it := &items[i]
+		if !it.evidenced {
+			continue
+		}
+		v, ok := counted[n]
+		n++
+		if !ok {
+			it.verdict = "refuted"
+			continue
+		}
+		it.verdict = v.verdict
+		why := v.why
+		it.confirmation = &why
+		if v.verdict == "confirmed" {
+			lines = append(lines, contractOutsideItemLine(it.finding, v.why))
+			fixes = append(fixes, contractOutsideFixLine(it.finding))
+		}
+	}
+	return lines, fixes
+}
+
+func countOutsideEvidenced(items []contractOutsideItem) int {
+	n := 0
+	for _, it := range items {
+		if it.evidenced {
+			n++
+		}
+	}
+	return n
+}
+
+func withOutsideEvent(event map[string]any, items []contractOutsideItem) map[string]any {
+	if len(items) > 0 {
+		event["outside_checkout"] = outsideEventList(items)
+	}
+	return event
+}
+
+func outsideEventList(items []contractOutsideItem) []any {
+	list := make([]any, len(items))
+	for i, it := range items {
+		var verdict, confirmation any
+		if it.verdict != "" {
+			verdict = it.verdict
+		}
+		if it.confirmation != nil {
+			confirmation = *it.confirmation
+		}
+		list[i] = map[string]any{
+			"requirement":  map[string]any{"path": it.finding.requirement.path, "quote": it.finding.requirement.quote},
+			"outside_file": it.finding.file, "why": it.finding.why, "evidenced": it.evidenced, "verdict": verdict, "confirmation": confirmation,
+		}
+	}
+	return list
 }
 
 type contractVerdict struct {
@@ -450,7 +603,9 @@ type contractConfirmed struct {
 	// the same order; a fix line follows its item line wherever the lines are shown or recorded.
 	failureModeFixes []string
 	environment      []string
-	properties       []string
+	// outside are the item lines of the confirmed outside-checkout findings, outsideFixes their fix lines.
+	outside, outsideFixes []string
+	properties            []string
 	// wrong are the lines of the wrong-implementation check, with their headline.
 	wrong         []string
 	wrongHeadline string
@@ -465,12 +620,12 @@ type contractConfirmed struct {
 }
 
 func (c contractConfirmed) empty() bool {
-	return len(c.contradictions) == 0 && len(c.failureModes) == 0 && len(c.environment) == 0 && len(c.properties) == 0 && len(c.wrong) == 0
+	return len(c.contradictions) == 0 && len(c.failureModes) == 0 && len(c.environment) == 0 && len(c.outside) == 0 && len(c.properties) == 0 && len(c.wrong) == 0
 }
 
 // all is every line, contradictions first, as the contradictions record keeps them.
 func (c contractConfirmed) all() []string {
-	return slices.Concat(c.contradictionLines(), c.failureModeLines(), c.environment, c.properties, c.wrong)
+	return slices.Concat(c.contradictionLines(), c.failureModeLines(), c.environment, interleaveFixes(c.outside, c.outsideFixes), c.properties, c.wrong)
 }
 
 func interleaveFixes(items, fixes []string) []string {
@@ -570,6 +725,9 @@ func contractFeedback(c contractConfirmed) string {
 	}
 	if len(c.environment) > 0 {
 		out = append(append(out, environmentHeadline(len(c.environment))), c.environment...)
+	}
+	if len(c.outside) > 0 {
+		out = append(append(out, outsideHeadline(len(c.outside))), interleaveFixes(c.outside, c.outsideFixes)...)
 	}
 	if len(c.properties) > 0 {
 		out = append(append(out, propertyHeadline(countProblemLines(c.properties))), c.properties...)
@@ -841,9 +999,9 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	if len(repair.targets) > 0 || len(repair.refusals) > 0 {
 		sh.ev.Record(map[string]any{"event": "repair_declared", "package": hash, "targets": nonNilStrings(repair.targets), "not_failing": len(repair.refusals)})
 	}
-	incomplete := func(reason string, findings, evidenced int, items []contractItem, envItems []contractEnvItem) (contractConfirmed, error) {
+	incomplete := func(reason string, findings, evidenced int, items []contractItem, envItems []contractEnvItem, outsideItems []contractOutsideItem) (contractConfirmed, error) {
 		sh.progress("kogen: contract check incomplete (" + reason + "); the candidate goes on")
-		recordReview(contractEvent(hash, "incomplete", reason, findings, evidenced, 0, items, envItems))
+		recordReview(withOutsideEvent(contractEvent(hash, "incomplete", reason, findings, evidenced, 0, items, envItems), outsideItems))
 		out := audited
 		out.incomplete = true
 		out.properties = append(slices.Clone(out.properties), repair.refusals...)
@@ -856,7 +1014,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	}
 	sh.reviewProps = nil
 	if why != "" {
-		return incomplete(why, 0, 0, nil, nil)
+		return incomplete(why, 0, 0, nil, nil, nil)
 	}
 	findings, envFindings, props, audit := args.findings, args.environment, args.properties, args.audit
 	if raw, exists := args.raw["required_controls"]; exists {
@@ -973,7 +1131,15 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 			evidenced = append(evidenced, contractEnvFindingLine(len(evidenced)+1, f))
 		}
 	}
-	total := len(findings) + len(envFindings)
+	outsideItems := make([]contractOutsideItem, len(args.outside))
+	for i, f := range args.outside {
+		outsideItems[i] = contractOutsideItem{finding: f, evidenced: ev.evidencedOutside(f)}
+		if outsideItems[i].evidenced {
+			evidenced = append(evidenced, contractOutsideFindingLine(len(evidenced)+1, f))
+		}
+	}
+	firstOutside := len(evidenced) - countOutsideEvidenced(outsideItems) + 1
+	total := len(findings) + len(envFindings) + len(outsideItems)
 	sent := len(evidenced)
 	counted := make([]bool, len(props))
 	for i, p := range props {
@@ -996,7 +1162,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		if !proven.empty() {
 			result = "refused"
 		}
-		recordReview(contractEvent(hash, result, "", total, 0, len(repair.refusals)+len(baselineRefusals)+len(audited.contradictions)+len(audited.failureModes), items, envItems))
+		recordReview(withOutsideEvent(contractEvent(hash, result, "", total, 0, len(repair.refusals)+len(baselineRefusals)+len(audited.contradictions)+len(audited.failureModes), items, envItems), outsideItems))
 		recordProperties()
 		return proven, nil
 	}
@@ -1005,20 +1171,21 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		return contractConfirmed{}, err
 	}
 	if why != "" {
-		out, err := incomplete(why, total, sent, items, envItems)
+		out, err := incomplete(why, total, sent, items, envItems, outsideItems)
 		recordProperties()
 		return out, err
 	}
 	verdicts := args.verdicts
 	lines := applyVerdicts(items, envItems, verdicts)
 	lines.addAudit(audited)
+	lines.outside, lines.outsideFixes = applyOutsideVerdicts(outsideItems, firstOutside, verdicts)
 	lines.properties = append(applyPropertyVerdicts(props, problems, sent+1, verdicts), slices.Concat(repair.refusals, baselineRefusals)...)
 	result := "clean"
-	confirmed := len(lines.contradictions) + len(lines.failureModes) + len(lines.environment)
+	confirmed := len(lines.contradictions) + len(lines.failureModes) + len(lines.environment) + len(lines.outside)
 	if !lines.empty() {
 		result = "refused"
 	}
-	recordReview(contractEvent(hash, result, "", total, sent, confirmed, items, envItems))
+	recordReview(withOutsideEvent(contractEvent(hash, result, "", total, sent, confirmed, items, envItems), outsideItems))
 	recordProperties()
 	return lines, nil
 }
@@ -1029,6 +1196,7 @@ type contractAnswer struct {
 	environment []contractEnvFinding
 	properties  []propertyReport
 	audit       auditReport
+	outside     []contractOutsideFinding
 	verdicts    []contractVerdict
 }
 
@@ -1043,6 +1211,12 @@ func (a *contractAnswer) parse(kind string, args map[string]any) error {
 	} else {
 		var rest map[string]any
 		rest, a.audit, why = auditPayload(args)
+		if why == "" {
+			if v, has := rest["outside_checkout"]; has {
+				delete(rest, "outside_checkout")
+				a.outside, why = parseOutsideCheckout(v)
+			}
+		}
 		if why == "" {
 			delete(rest, "required_controls")
 			a.findings, a.environment, a.properties, why = parseContractReviewProperties(rest)

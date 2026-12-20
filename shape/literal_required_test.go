@@ -123,3 +123,35 @@ func TestShapingRequiresRequestLiteralsWhenTheModelListsNone(t *testing.T) {
 		t.Fatalf("feedback lacks the missing request literal:\n%s", fed)
 	}
 }
+
+func TestRequestLiteralsSkipsOutsideCheckoutPaths(t *testing.T) {
+	parallel(t)
+	cases := []struct {
+		name string
+		span string
+		want bool
+	}{
+		{"host_home", "/home/user/fix.patch", false},
+		{"host_tmp", "/tmp/fix.patch", false},
+		{"tilde", "~/notes.md", false},
+		{"parent_prefix", "../other/fix.patch", false},
+		{"parent_nested", "foo/../../bar.patch", false},
+		{"parent_only", "..", false},
+		{"url_route", "/api/v1/users", true},
+		{"url_home", "/home", true},
+		{"repo_relative", "shape/contract.go", true},
+		{"product_literal", "4242", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, it := range requestLiterals("See `" + tc.span + "`.") {
+				got = append(got, it.literal)
+			}
+			present := slices.Contains(got, tc.span)
+			if present != tc.want {
+				t.Errorf("span %q: got present=%v (%q), want %v", tc.span, present, got, tc.want)
+			}
+		})
+	}
+}

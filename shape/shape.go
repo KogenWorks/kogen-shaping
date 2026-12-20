@@ -3033,7 +3033,10 @@ func (sh *shaping) validateBlocked(blocked any) (submission, []string, error) {
 	var unprotected, anyProtected bool
 	for _, p := range list {
 		if isText(p) {
-			if recovery[p.(string)] {
+			if outsideCheckout(sh.root, p.(string)) {
+				// A file outside the checkout is never protected or buildable; the report says the
+				// request must carry its content.
+			} else if recovery[p.(string)] {
 				unprotected = true
 				problems = append(problems, "blocked path "+p.(string)+" belongs to this unapproved draft; repair it through propose_files and submit, resubmitting every declared owned acceptance helper even when unchanged")
 			} else if slices.Contains(protected, p.(string)) {
@@ -3335,7 +3338,38 @@ func normalPath(p string) bool {
 
 // ---- output (SHP-8) ----
 
+// outsideCheckout reports whether p names a file outside the checkout: a home or absolute path
+// beyond root, or a path that climbs above it.
+func outsideCheckout(root, p string) bool {
+	switch {
+	case p == "~" || strings.HasPrefix(p, "~/"):
+		return true
+	case filepath.IsAbs(p):
+		rel, err := filepath.Rel(root, p)
+		return err != nil || rel == ".." || strings.HasPrefix(rel, "../")
+	}
+	c := filepath.Clean(p)
+	return c == ".." || strings.HasPrefix(c, "../")
+}
+
 func (sh *shaping) printBlocked(res outcome) int {
+	var outside, protected []string
+	for _, p := range res.paths {
+		if outsideCheckout(sh.root, p) {
+			outside = append(outside, p)
+		} else {
+			protected = append(protected, p)
+		}
+	}
+	if len(outside) > 0 {
+		sh.s.Puts("shape/outside_checkout: the request makes the content of " + strings.Join(outside, ", ") + " the requirement, but that file is outside the checkout and the Review reads only the checkout; the request must carry the content itself.")
+		sh.s.Puts(res.reason)
+		sh.s.Puts("Next: revise the request to state what must be true afterwards, or to include the content itself, then shape again.")
+		if len(protected) == 0 {
+			return 1
+		}
+	}
+	res.paths = protected
 	sh.s.Puts("shape/protected_conflict: required edits touch protected files: " + strings.Join(res.paths, ", "))
 	sh.s.Puts(res.reason)
 	sh.s.Puts("Next: revise the request so it needs no edit to the files listed above, or review and commit those files outside Build, then shape again; preserve checks and actual check configuration. There is no protected-edit override.")
