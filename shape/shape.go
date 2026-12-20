@@ -2528,6 +2528,10 @@ func readinessRefusal(err error) (gate string, problems []string, text string, o
 	if errors.As(err, &observer) {
 		return "runner_observer", observer.items, observer.text(), true
 	}
+	var foreign *foreignHookError
+	if errors.As(err, &foreign) {
+		return "step_file_collision", foreign.items, foreign.text(), true
+	}
 	var preparation *preparationError
 	if errors.As(err, &preparation) {
 		return "preparation", preparation.items, preparation.text(), true

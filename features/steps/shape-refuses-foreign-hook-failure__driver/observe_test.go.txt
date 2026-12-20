@@ -1,0 +1,228 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+// This supplied harness observes Shape with real Cucumber on synthetic repositories,
+// not a test the implementation must invent.
+func TestForeignHookCollisionObservation(t *testing.T) {
+	const cucumberRun = `'NODE_PATH="$KOGEN_CUCUMBER" "$KOGEN_NODE" "$KOGEN_CUCUMBER/@cucumber/cucumber/bin/cucumber.js" --strict --require ''features/steps/*.js'' --format "message:$KOGEN_ACCEPTANCE_REPORT" "$KOGEN_ACCEPTANCE_FEATURES"'`
+	type observation struct {
+		Exit     int      `json:"exit"`
+		Stdout   string   `json:"stdout"`
+		Output1  string   `json:"output1"`
+		Output2  string   `json:"output2"`
+		Requests int      `json:"requests"`
+		Refused  []string `json:"refused"`
+		Failed   int      `json:"failed"`
+		Passed   int      `json:"passed"`
+		Err      string   `json:"err"`
+	}
+
+	const calcJS = "module.exports = { add(a, b) { return a + b; } };\n"
+	const afterOld = `const { After, Then } = require('@cucumber/cucumber');
+After(function () {
+  if (this.repos) {
+    const object = this.repos;
+    for (const r of object) {}
+  }
+});
+Then('old: result is ready', function () {
+  const calc = require('../../calc');
+  if (typeof calc.isEven !== 'function') throw new Error('old reused step missing feature');
+});
+`
+	const beforeOld = `const { Before } = require('@cucumber/cucumber');
+Before(function () {
+  throw new Error('before hook collided');
+});
+`
+	const beforeAllOld = `const fs = require('node:fs');
+const { BeforeAll } = require('@cucumber/cucumber');
+BeforeAll(function () {
+  if (fs.existsSync('features/steps/is-even__steps.js')) {
+    throw new Error('beforeall hook collided');
+  }
+});
+`
+	const collidingSteps = `const { Given, Then } = require('@cucumber/cucumber');
+const calc = require('../../calc');
+Given('is-even: the number {int}', function (n) { this.n = n; this.repos = { a: 1 }; });
+Then('is-even: it is even', function () { if (!calc.isEven(this.n)) throw new Error('expected even'); });
+Then('is-even: it is not even', function () { if (calc.isEven(this.n)) throw new Error('expected odd'); });
+`
+	const renamedSteps = `const { Given, Then } = require('@cucumber/cucumber');
+const calc = require('../../calc');
+Given('is-even: the number {int}', function (n) { this.n = n; this.isEvenRepos = { a: 1 }; });
+Then('is-even: it is even', function () { if (!calc.isEven(this.n)) throw new Error('expected even'); });
+Then('is-even: it is not even', function () { if (calc.isEven(this.n)) throw new Error('expected odd'); });
+`
+	const ownHookSteps = `const { Given, Then, After } = require('@cucumber/cucumber');
+const calc = require('../../calc');
+Given('is-even: the number {int}', function (n) { this.n = n; });
+Then('is-even: it is even', function () { if (!calc.isEven(this.n)) throw new Error('expected even'); });
+Then('is-even: it is not even', function () { if (calc.isEven(this.n)) throw new Error('expected odd'); });
+After(function () { throw new Error('own cleanup failed'); });
+`
+	const extraHookSteps = `const { After } = require('@cucumber/cucumber');
+After(function () { throw new Error('listed cleanup failed'); });
+`
+	listedIntentMD := strings.Replace(shpScopedIntentMD,
+		"- features/steps/is-even__steps.js\n",
+		"- features/steps/is-even__steps.js\n- features/steps/is-even__extra.js\n", 1)
+	const reusedFeature = "Feature: Is even\n  Scenario: Even numbers\n    Given is-even: the number 4\n    Then old: result is ready\n  Scenario: Odd numbers\n    Given is-even: the number 3\n    Then old: result is ready\n"
+
+	pkg := func(intent, feature string, extraSteps map[string]string) map[string]any {
+		files := []any{
+			map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intent},
+			map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": feature},
+		}
+		for p, c := range extraSteps {
+			files = append(files, map[string]any{"path": p, "content": c})
+		}
+		return map[string]any{"files": files}
+	}
+
+	var mu sync.Mutex
+	out := map[string]observation{}
+	t.Cleanup(func() {
+		b, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Getenv("FOREIGN_HOOK_OUT"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	cases := []struct {
+		name  string
+		old   string
+		steps []shpStep
+	}{
+		{
+			name: "after-collision",
+			old:  afterOld,
+			steps: []shpStep{
+				shpSubmit("c1", pkg(shpScopedIntentMD, shpFeature, map[string]string{"features/steps/is-even__steps.js": collidingSteps})),
+				shpSubmit("c2", pkg(shpScopedIntentMD, shpFeature, map[string]string{"features/steps/is-even__steps.js": renamedSteps})),
+				shpAck("c3"),
+			},
+		},
+		{
+			name: "before-hook",
+			old:  beforeOld,
+			steps: []shpStep{
+				shpSubmit("c1", pkg(shpScopedIntentMD, shpFeature, map[string]string{"features/steps/is-even__steps.js": renamedSteps})),
+				shpAck("c2"),
+			},
+		},
+		{
+			name: "before-all",
+			old:  beforeAllOld,
+			steps: []shpStep{
+				shpSubmit("c1", pkg(shpScopedIntentMD, shpFeature, map[string]string{"features/steps/is-even__steps.js": renamedSteps})),
+				shpAck("c2"),
+			},
+		},
+		{
+			name: "own-hook",
+			old:  afterOld,
+			steps: []shpStep{
+				shpSubmit("c1", pkg(shpScopedIntentMD, shpFeature, map[string]string{"features/steps/is-even__steps.js": ownHookSteps})),
+				shpAck("c2"),
+			},
+		},
+		{
+			name: "listed-hook",
+			old:  afterOld,
+			steps: []shpStep{
+				shpSubmit("c1", pkg(listedIntentMD, shpFeature, map[string]string{
+					"features/steps/is-even__steps.js": renamedSteps,
+					"features/steps/is-even__extra.js": extraHookSteps,
+				})),
+				shpAck("c2"),
+			},
+		},
+		{
+			name: "reused-step",
+			old:  afterOld,
+			steps: []shpStep{
+				shpSubmit("c1", pkg(shpScopedIntentMD, reusedFeature, map[string]string{"features/steps/is-even__steps.js": renamedSteps})),
+				shpAck("c2"),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		if tc.name == "reused-step" {
+			t.Run(tc.name, func(t *testing.T) {
+				parallel(t)
+				f := newShpFxRun(t, cucumberRun)
+				f.write("calc.js", calcJS)
+				f.write("features/steps/calc_steps.js", "const { Given } = require('@cucumber/cucumber');\nGiven('a calculator', function () {});\n")
+				f.write("features/steps/old_steps.js", tc.old)
+				f.git("add", "-A")
+				f.git("commit", "-qm", "real cucumber fixture")
+				f.write(".kogen/intents/is-even/intent.md", shpScopedIntentMD)
+				f.write(".kogen/intents/is-even/acceptance.feature", reusedFeature)
+				f.write("features/steps/is-even__steps.js", renamedSteps)
+				sh := f.shaping()
+				sh.rd = &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: sh.cfg, Tools: fixtureTools(f.S), Evidence: sh.ev, BoundShapeAcceptance: true}
+				cert, err := sh.certify(context.Background(), nil, sh.rd, nil)
+				o := observation{}
+				if err != nil {
+					o.Exit = 1
+					o.Err = err.Error()
+					if _, _, txt, ok := readinessRefusal(err); ok {
+						o.Output1 = txt
+					} else {
+						o.Output1 = err.Error()
+					}
+				} else if cert.ready != nil {
+					for _, sc := range cert.ready.Scenarios {
+						if sc.Status == "failed" {
+							o.Failed++
+						} else if sc.Status == "passed" {
+							o.Passed++
+						}
+					}
+					o.Stdout = cert.text
+				}
+				mu.Lock()
+				out[tc.name] = o
+				mu.Unlock()
+			})
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			parallel(t)
+			f := newShpFxRun(t, cucumberRun, tc.steps...)
+			f.write("calc.js", calcJS)
+			f.write("features/steps/calc_steps.js", "const { Given } = require('@cucumber/cucumber');\nGiven('a calculator', function () {});\n")
+			f.write("features/steps/old_steps.js", tc.old)
+			f.git("add", "-A")
+			f.git("commit", "-qm", "real cucumber fixture")
+			exit, _ := f.shape("Add calc.is_even(n). Non-integers raise TypeError.")
+			reqs := f.Prov.requests()
+			o := observation{Exit: exit, Stdout: f.Stdout.String(), Requests: len(reqs), Refused: shpRefused(f)}
+			if len(reqs) > 1 {
+				o.Output1 = shpOutputs(reqs[1])["c1"]
+			}
+			if len(reqs) > 2 {
+				o.Output2 = shpOutputs(reqs[2])["c2"]
+			}
+			mu.Lock()
+			out[tc.name] = o
+			mu.Unlock()
+		})
+	}
+}

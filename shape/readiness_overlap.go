@@ -2,6 +2,7 @@ package shape
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -335,6 +336,23 @@ func (sh *shaping) certify(ctx context.Context, files []string, rd *verify.Readi
 	var ready *verify.Ready
 	auditRD, auditFile, discardAudit := captureGeneratedDriverReport(rd)
 	defer discardAudit()
+	checkForeign := func() error {
+		intent, lerr := project.LoadIntent(sh.root, sh.slug)
+		if lerr != nil {
+			return nil
+		}
+		return foreignHookFailures(auditFile, sh.root, intent.Acceptance)
+	}
+	baseGate := auditRD.Gate
+	auditRD.Gate = func(r *verify.Ready) error {
+		if ferr := checkForeign(); ferr != nil {
+			return ferr
+		}
+		if baseGate != nil {
+			return baseGate(r)
+		}
+		return nil
+	}
 	err = sh.ev.Timed("readiness", func() error {
 		var err error
 		ready, err = auditRD.Check(ctx, sh.s, sh.slug)
@@ -342,6 +360,15 @@ func (sh *shaping) certify(ctx context.Context, files []string, rd *verify.Readi
 	})
 	sh.reportGeneratedDriverAudit(rd.Evidence, auditFile)
 	if err != nil {
+		var foreign *foreignHookError
+		if !errors.As(err, &foreign) {
+			if ferr := checkForeign(); ferr != nil {
+				if fx != nil {
+					*fx = gateEffects{}
+				}
+				return certification{}, ferr
+			}
+		}
 		return certification{}, err
 	}
 	c := certification{ready: ready, toolchain: key.toolchain}
