@@ -1461,6 +1461,11 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 		} else if text != "" {
 			return r.refused(attempt, "step_selfcheck", text)
 		}
+		if text, err := checks.replacementLoadCheck(ctx); err != nil {
+			return "", refineOutcome{}, err
+		} else if text != "" {
+			return r.refused(attempt, "replacement_load", text)
+		}
 	}
 	hash, err := checks.packageHash()
 	if err != nil {

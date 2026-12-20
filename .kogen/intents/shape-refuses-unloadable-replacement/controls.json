@@ -1,0 +1,78 @@
+{
+  "correct": {
+    "files": {
+      "shape/replacement_load.go": "package shape\n\nimport (\n\t\"bytes\"\n\t\"context\"\n\t\"encoding/base64\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"os\"\n\t\"os/exec\"\n\t\"path/filepath\"\n\t\"slices\"\n\t\"strings\"\n\n\t\"github.com/KogenAI/kogen-coordinator/project\"\n\t\"github.com/KogenAI/kogen-verification/verify\"\n)\n\nconst replacementLoadHeadline = \"replacement does not load: a replaced step file failed to load; nothing was published. Submit the complete new content of each failing file again so that it loads.\"\n\nconst replacementLoadScript = `\nconst fs = require('node:fs');\nconst path = require('node:path');\nlet cc;\ntry { cc = require('@cucumber/cucumber'); } catch (e) { process.exit(0); }\nlet input = '';\nprocess.stdin.setEncoding('utf8');\nprocess.stdin.on('data', chunk => { input += chunk; });\nprocess.stdin.on('end', () => {\n  const files = JSON.parse(input);\n  const b = cc.supportCodeLibraryBuilder;\n  let n = 0;\n  b.reset(process.cwd(), () => String(n++));\n  const failures = [];\n  for (const f of files) {\n    let abs = path.resolve(f);\n    try { abs = fs.realpathSync(abs); } catch (e) {}\n    try {\n      require(abs);\n    } catch (e) {\n      let msg = '';\n      if (e && typeof e === 'object') {\n        const first = String(e.message || '').split('\\n')[0].trim();\n        const name = e.name ? String(e.name).trim() : '';\n        msg = name && first ? name + ': ' + first : (first || name || String(e).split('\\n')[0].trim());\n      } else {\n        msg = String(e).split('\\n')[0].trim();\n      }\n      let line = 0;\n      if (e && typeof e.stack === 'string') {\n        const esc = abs.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');\n        const m = e.stack.match(new RegExp(esc + ':(\\\\d+)'));\n        if (m) line = Number(m[1]);\n      }\n      failures.push({file: f, line, message: msg});\n    }\n  }\n  process.stdout.write('\\nKOGEN_REPLACEMENT_LOAD:' + JSON.stringify(failures) + '\\n');\n});\n`\n\ntype replacementLoadFailure struct {\n\tFile    string `json:\"file\"`\n\tLine    int    `json:\"line\"`\n\tMessage string `json:\"message\"`\n}\n\nfunc isStepFile(stepsDir, p string) bool {\n\treturn filepath.ToSlash(filepath.Dir(p)) == filepath.ToSlash(stepsDir) && filepath.Ext(p) == \".js\"\n}\n\n// replacementStepLoadCheck loads every replaced step file in a scratch copy of the tree\n// with all replacements of the package applied. It returns empty feedback when no step file\n// is replaced, when Node or Cucumber is unavailable, or when every replaced step file loads.\nfunc (sh *shaping) replacementStepLoadCheck(ctx context.Context) (string, error) {\n\tdiff, err := (&project.Intent{Root: sh.root, Slug: sh.slug}).ProtectedDiff()\n\tif err != nil || len(diff) == 0 {\n\t\treturn \"\", nil\n\t}\n\trows, err := replacementRows(diff)\n\tif err != nil {\n\t\treturn \"\", nil\n\t}\n\tstepsDir := sh.stepsDir()\n\tvar stepFiles []string\n\tfor _, r := range rows {\n\t\tif isStepFile(stepsDir, r.Path) {\n\t\t\tstepFiles = append(stepFiles, r.Path)\n\t\t}\n\t}\n\tif len(stepFiles) == 0 {\n\t\treturn \"\", nil\n\t}\n\tvar cfgNode, cfgCucumber string\n\tif sh.rd != nil {\n\t\tcfgNode, cfgCucumber = sh.rd.Tools.Node, sh.rd.Tools.Cucumber\n\t}\n\tnode := sh.stepTool(cfgNode, \"KOGEN_NODE\")\n\tcucumber := sh.stepTool(cfgCucumber, \"KOGEN_CUCUMBER\")\n\tif node == \"\" || cucumber == \"\" {\n\t\treturn \"\", nil\n\t}\n\tif _, err := os.Stat(filepath.Join(cucumber, \"@cucumber/cucumber\")); err != nil {\n\t\treturn \"\", nil\n\t}\n\tscratch, err := os.MkdirTemp(\"\", \"kogen-repl-load-\")\n\tif err != nil {\n\t\treturn \"\", err\n\t}\n\tdefer os.RemoveAll(scratch)\n\tif err := verify.CopyTree(sh.root, scratch); err != nil {\n\t\treturn \"\", err\n\t}\n\tfor _, r := range rows {\n\t\tafter, err := base64.StdEncoding.DecodeString(r.After)\n\t\tif err != nil {\n\t\t\treturn \"\", err\n\t\t}\n\t\tdst := filepath.Join(scratch, filepath.FromSlash(r.Path))\n\t\tif err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {\n\t\t\treturn \"\", err\n\t\t}\n\t\tif err := os.WriteFile(dst, after, 0o644); err != nil {\n\t\t\treturn \"\", err\n\t\t}\n\t}\n\trunCtx, cancel := context.WithTimeout(ctx, verify.StepTimeout)\n\tdefer cancel()\n\tin, _ := json.Marshal(stepFiles)\n\tcmd := exec.CommandContext(runCtx, node, \"-e\", replacementLoadScript)\n\tcmd.Dir = scratch\n\tcmd.Env = append(slices.Clone(sh.s.Env), \"NODE_PATH=\"+cucumber)\n\tcmd.Stdin = bytes.NewReader(in)\n\tvar out bytes.Buffer\n\tcmd.Stdout = &out\n\t_ = cmd.Run()\n\tif ctx.Err() != nil {\n\t\treturn \"\", ctx.Err()\n\t}\n\tvar failures []replacementLoadFailure\n\tfound := false\n\tfor _, line := range strings.Split(out.String(), \"\\n\") {\n\t\tif raw, ok := strings.CutPrefix(line, \"KOGEN_REPLACEMENT_LOAD:\"); ok {\n\t\t\tif json.Unmarshal([]byte(raw), &failures) == nil {\n\t\t\t\tfound = true\n\t\t\t}\n\t\t}\n\t}\n\tif !found || len(failures) == 0 {\n\t\treturn \"\", nil\n\t}\n\tlines := make([]string, 0, len(failures))\n\tfor _, f := range failures {\n\t\tloc := f.File\n\t\tif f.Line > 0 {\n\t\t\tloc = fmt.Sprintf(\"%s:%d\", f.File, f.Line)\n\t\t}\n\t\tlines = append(lines, fmt.Sprintf(\"- %s: %s\", loc, f.Message))\n\t}\n\treturn replacementLoadHeadline + \"\\n\" + strings.Join(lines, \"\\n\"), nil\n}\n",
+      "shape/checkorder.go": {
+        "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -297,6 +297,12 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash\n \t\tsh.refused(\"step_selfcheck\", strings.Split(feedback, \"\\n\")[1:])\n \t\tsh.holdText(feedback)\n \t}\n+\tif replFeedback, err := sh.replacementStepLoadCheck(ctx); err != nil {\n+\t\treturn err\n+\t} else if replFeedback != \"\" {\n+\t\tsh.refused(\"replacement_load\", strings.Split(replFeedback, \"\\n\")[1:])\n+\t\tsh.holdText(replFeedback)\n+\t}\n \t// Any held rule refusal still runs static checks, but never calls a model.\n \teligible := len(sh.batch) == 0 && sh.heldRecord == nil\n \tctx, cancel := context.WithCancel(ctx)\n"
+      },
+      "shape/refine.go": {
+        "patch": "--- a/shape/refine.go\n+++ b/shape/refine.go\n@@ -1461,6 +1461,11 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string\n \t\t} else if text != \"\" {\n \t\t\treturn r.refused(attempt, \"step_selfcheck\", text)\n \t\t}\n+\t\tif text, err := checks.replacementStepLoadCheck(ctx); err != nil {\n+\t\t\treturn \"\", refineOutcome{}, err\n+\t\t} else if text != \"\" {\n+\t\t\treturn r.refused(attempt, \"replacement_load\", text)\n+\t\t}\n \t}\n \thash, err := checks.packageHash()\n \tif err != nil {\n"
+      },
+      "shape/history_replace_test.go": {
+        "patch": "--- a/shape/history_replace_test.go\n+++ b/shape/history_replace_test.go\n@@ -16,7 +16,7 @@ func (f *shpFx) withOldCalc() {\n \tf.t.Helper()\n \tf.write(oldCalcIntent, \"# Old\\n\\nSlug: old-calc\\nModel: not applicable — test\\nAcceptance:\\n- \"+oldCalcFeature+\"\\n- \"+oldCalcSteps+\"\\n\\nOld.\\n\\n## Decisions\\n- Keep. (source: request)\\n\\n## Source comparison\\n- Done.\\n\\n## Tests\\n- Old: test (scenario)\\n\\n## Feasibility\\n- none\\n\")\n \tf.write(oldCalcFeature, \"Feature: Old\\n  Scenario: Add\\n    Then old-calc: add\\n  Scenario: Merge\\n    Then old-calc: merge\\n\")\n-\tf.write(oldCalcSteps, \"Then('old-calc: add', function () {});\\nThen('old-calc: merge', function () {});\\n\")\n+\tf.write(oldCalcSteps, \"const { Then } = require('@cucumber/cucumber');\\nThen('old-calc: add', function () {});\\nThen('old-calc: merge', function () {});\\n\")\n \tf.git(\"add\", \"-A\")\n \tf.git(\"commit\", \"-qm\", \"earlier Intent\")\n }\n@@ -37,7 +37,7 @@ func replacementOf(path, content string) map[string]any {\n // the card shows the exact replacement.\n func TestShapeDeclaredEditOfAnEarlierIntentFileEndsReadyAndIsOnTheCard(t *testing.T) {\n \tparallel(t)\n-\tnewSteps := \"Then('old-calc: add', function () {});\\n\"\n+\tnewSteps := \"const { Then } = require('@cucumber/cucumber');\\nThen('old-calc: add', function () {});\\n\"\n \tf := newShpFx(t,\n \t\tshpSubmit(\"c1\", isEvenWith(\"The merge step in \"+oldCalcSteps+\" no longer holds.\")),\n \t\tshpSubmit(\"c2\", replacementOf(oldCalcSteps, newSteps)),\n@@ -118,7 +118,7 @@ func TestShapeReturnsAnUndeclaredDeletionAndABlockedEarlierFile(t *testing.T) {\n // A replacement whose content is the file as it is, is returned as a problem.\n func TestShapeReturnsAReplacementThatChangesNothing(t *testing.T) {\n \tparallel(t)\n-\tf := newShpFx(t, shpSubmit(\"c1\", replacementOf(oldCalcSteps, \"Then('old-calc: add', function () {});\\nThen('old-calc: merge', function () {});\\n\")), shpSubmit(\"c2\", shpFiles()), shpAck(\"c3\"))\n+\tf := newShpFx(t, shpSubmit(\"c1\", replacementOf(oldCalcSteps, \"const { Then } = require('@cucumber/cucumber');\\nThen('old-calc: add', function () {});\\nThen('old-calc: merge', function () {});\\n\")), shpSubmit(\"c2\", shpFiles()), shpAck(\"c3\"))\n \tf.withOldCalc()\n \tif exit, err := f.shape(\"Add calc.is_even(n).\"); err != nil || exit != 0 {\n \t\tt.Fatalf(\"exit %d, err %v\\n%s\", exit, err, f.Stderr)\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "No replacement load check",
+      "scenario": "Syntax error in replaced step file is refused and a loadable resubmission ends ready",
+      "step": "Then shape-refuses-unloadable-replacement: the \"syntax-and-fix\" refusal starts with \"replacement does not load:\", says nothing was published, and names \"features/steps/old-calc__steps.js\", line 3, and \"SyntaxError: await is only valid in async functions\"",
+      "files": {
+        "shape/replacement_load.go": {
+          "patch": "--- a/shape/replacement_load.go\n+++ b/shape/replacement_load.go\n@@ -73,6 +73,7 @@ func isStepFile(stepsDir, p string) bool {\n // with all replacements of the package applied. It returns empty feedback when no step file\n // is replaced, when Node or Cucumber is unavailable, or when every replaced step file loads.\n func (sh *shaping) replacementStepLoadCheck(ctx context.Context) (string, error) {\n+\treturn \"\", nil\n \tdiff, err := (&project.Intent{Root: sh.root, Slug: sh.slug}).ProtectedDiff()\n \tif err != nil || len(diff) == 0 {\n \t\treturn \"\", nil\n"
+        }
+      }
+    },
+    {
+      "name": "Omit line number from refusal",
+      "scenario": "Syntax error in replaced step file is refused and a loadable resubmission ends ready",
+      "step": "Then shape-refuses-unloadable-replacement: the \"syntax-and-fix\" refusal starts with \"replacement does not load:\", says nothing was published, and names \"features/steps/old-calc__steps.js\", line 3, and \"SyntaxError: await is only valid in async functions\"",
+      "files": {
+        "shape/replacement_load.go": {
+          "patch": "--- a/shape/replacement_load.go\n+++ b/shape/replacement_load.go\n@@ -152,9 +152,7 @@ func (sh *shaping) replacementStepLoadCheck(ctx context.Context) (string, error)\n \tlines := make([]string, 0, len(failures))\n \tfor _, f := range failures {\n \t\tloc := f.File\n-\t\tif f.Line > 0 {\n-\t\t\tloc = fmt.Sprintf(\"%s:%d\", f.File, f.Line)\n-\t\t}\n+\t\t_ = f.Line\n \t\tlines = append(lines, fmt.Sprintf(\"- %s: %s\", loc, f.Message))\n \t}\n \treturn replacementLoadHeadline + \"\\n\" + strings.Join(lines, \"\\n\"), nil\n"
+        }
+      }
+    },
+    {
+      "name": "Skip runtime throws on load",
+      "scenario": "Replaced step file that throws on load is refused",
+      "step": "Then shape-refuses-unloadable-replacement: the \"throws-on-load\" refusal starts with \"replacement does not load:\", says nothing was published, and names \"features/steps/old-calc__steps.js\", line 2, and \"Cannot find module './missing-helper'\"",
+      "files": {
+        "shape/replacement_load.go": {
+          "patch": "--- a/shape/replacement_load.go\n+++ b/shape/replacement_load.go\n@@ -52,7 +52,7 @@ process.stdin.on('end', () => {\n         const m = e.stack.match(new RegExp(esc + ':(\\\\d+)'));\n         if (m) line = Number(m[1]);\n       }\n-      failures.push({file: f, line, message: msg});\n+      if (e && e.name === 'SyntaxError') failures.push({file: f, line, message: msg});\n     }\n   }\n   process.stdout.write('\\nKOGEN_REPLACEMENT_LOAD:' + JSON.stringify(failures) + '\\n');\n"
+        }
+      }
+    },
+    {
+      "name": "Load without applying non-step replacements in scratch",
+      "scenario": "Coupled helper replacements, non-step replacements, and unavailable tools behave as specified",
+      "step": "Then shape-refuses-unloadable-replacement: the \"coupled-helper\" case ends ready with exit 0 and no \"replacement does not load:\" text",
+      "files": {
+        "shape/replacement_load.go": {
+          "patch": "--- a/shape/replacement_load.go\n+++ b/shape/replacement_load.go\n@@ -112,6 +112,9 @@ func (sh *shaping) replacementStepLoadCheck(ctx context.Context) (string, error)\n \t\treturn \"\", err\n \t}\n \tfor _, r := range rows {\n+\t\tif !isStepFile(stepsDir, r.Path) {\n+\t\t\tcontinue\n+\t\t}\n \t\tafter, err := base64.StdEncoding.DecodeString(r.After)\n \t\tif err != nil {\n \t\t\treturn \"\", err\n"
+        }
+      }
+    },
+    {
+      "name": "Load non-step replacements too",
+      "scenario": "Coupled helper replacements, non-step replacements, and unavailable tools behave as specified",
+      "step": "And shape-refuses-unloadable-replacement: the \"non-step-replacement\" case ends ready with exit 0 and no \"replacement does not load:\" text",
+      "files": {
+        "shape/replacement_load.go": {
+          "patch": "--- a/shape/replacement_load.go\n+++ b/shape/replacement_load.go\n@@ -84,9 +84,8 @@ func (sh *shaping) replacementStepLoadCheck(ctx context.Context) (string, error)\n \tstepsDir := sh.stepsDir()\n \tvar stepFiles []string\n \tfor _, r := range rows {\n-\t\tif isStepFile(stepsDir, r.Path) {\n-\t\t\tstepFiles = append(stepFiles, r.Path)\n-\t\t}\n+\t\t_ = stepsDir\n+\t\tstepFiles = append(stepFiles, r.Path)\n \t}\n \tif len(stepFiles) == 0 {\n \t\treturn \"\", nil\n"
+        }
+      }
+    },
+    {
+      "name": "Refuse when step library is unavailable",
+      "scenario": "Coupled helper replacements, non-step replacements, and unavailable tools behave as specified",
+      "step": "And shape-refuses-unloadable-replacement: the \"unavailable-tools\" case ends ready with exit 0 and no \"replacement does not load:\" text",
+      "files": {
+        "shape/replacement_load.go": {
+          "patch": "--- a/shape/replacement_load.go\n+++ b/shape/replacement_load.go\n@@ -98,7 +98,7 @@ func (sh *shaping) replacementStepLoadCheck(ctx context.Context) (string, error)\n \tnode := sh.stepTool(cfgNode, \"KOGEN_NODE\")\n \tcucumber := sh.stepTool(cfgCucumber, \"KOGEN_CUCUMBER\")\n \tif node == \"\" || cucumber == \"\" {\n-\t\treturn \"\", nil\n+\t\treturn replacementLoadHeadline + \"\\n- \" + stepFiles[0] + \": tool unavailable\", nil\n \t}\n \tif _, err := os.Stat(filepath.Join(cucumber, \"@cucumber/cucumber\")); err != nil {\n \t\treturn \"\", nil\n"
+        }
+      }
+    }
+  ]
+}

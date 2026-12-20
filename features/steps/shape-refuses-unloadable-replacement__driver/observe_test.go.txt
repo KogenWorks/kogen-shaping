@@ -1,0 +1,216 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+// This supplied harness observes Shape with real Node and Cucumber on synthetic repositories,
+// not a test the implementation must invent.
+func TestReplacementLoadObservation(t *testing.T) {
+	type observation struct {
+		Exit          int    `json:"exit"`
+		Output1       string `json:"output1"`
+		Output2       string `json:"output2"`
+		Published     bool   `json:"published"`
+		DiskUnchanged bool   `json:"disk_unchanged"`
+		Err           string `json:"err"`
+	}
+
+	const oldIntent = ".kogen/intents/old-calc/intent.md"
+	const oldFeature = ".kogen/intents/old-calc/acceptance.feature"
+	const oldSteps = "features/steps/old-calc__steps.js"
+	const oldHelper = "features/steps/old-calc__driver/helper.js"
+	const initialOldSteps = "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\nThen('old-calc: merge', function () {});\n"
+	const initialOldHelper = "module.exports = { ready: false };\n"
+
+	seedOld := func(f *shpFx) {
+		f.t.Helper()
+		f.write(oldIntent, "# Old\n\nSlug: old-calc\nModel: not applicable — test\nAcceptance:\n- "+oldFeature+"\n- "+oldSteps+"\n- "+oldHelper+"\n\nOld.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old: test (scenario)\n\n## Feasibility\n- none\n")
+		f.write(oldFeature, "Feature: Old\n  Scenario: Add\n    Then old-calc: add\n  Scenario: Merge\n    Then old-calc: merge\n")
+		f.write(oldSteps, initialOldSteps)
+		f.write(oldHelper, initialOldHelper)
+		f.git("add", "-A")
+		f.git("commit", "-qm", "earlier Intent")
+	}
+
+	withExtra := func(prose string, extra map[string]string) map[string]any {
+		files := shpFiles()
+		text := strings.Replace(shpScopedIntentMD,
+			"calc.is_even(n) returns True for even integers.\n",
+			"calc.is_even(n) returns True for even integers.\n\n"+prose+"\n", 1)
+		list := files["files"].([]any)
+		list[0] = map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": text}
+		for p, c := range extra {
+			list = append(list, map[string]any{"path": p, "content": c})
+		}
+		files["files"] = list
+		return files
+	}
+
+	const syntaxErrSteps = "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {\n  await Promise.resolve();\n});\n"
+	const fixedSteps = "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', async function () {\n  await Promise.resolve();\n});\n"
+	const throwingSteps = "const { Then } = require('@cucumber/cucumber');\nrequire('./missing-helper');\nThen('old-calc: add', function () {});\n"
+	const coupledSteps = "const { Then } = require('@cucumber/cucumber');\nconst h = require('./old-calc__driver/helper');\nif (!h.ready) throw new Error('helper not replaced');\nThen('old-calc: add', function () {});\n"
+	const coupledHelper = "module.exports = { ready: true };\n"
+	const updatedFeature = "Feature: Old\n  Scenario: Add\n    Then old-calc: add\n"
+	const oneTimeIntent = "# Remove old merge\n\nSlug: is-even\nModel: not applicable — removal only\nAcceptance:\n\nRemove merge and update " + oldSteps + ".\n\n## Decisions\n- Remove merge. (source: request)\n\n## Source comparison\n- Addressed.\n\n## Tests\n- none: pure removal\n\n## One-time proofs\n- absent: `true`\n\n## Feasibility\n- none\n"
+
+	var mu sync.Mutex
+	out := map[string]observation{}
+	t.Cleanup(func() {
+		b, err := json.Marshal(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Getenv("REPL_LOAD_OUT"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	record := func(name string, o observation) {
+		mu.Lock()
+		out[name] = o
+		mu.Unlock()
+	}
+
+	t.Run("cases", func(t *testing.T) {
+		t.Run("syntax-and-fix", func(t *testing.T) {
+			f := newShpFx(t,
+				shpSubmit("c1", withExtra("Update "+oldSteps+".", map[string]string{oldSteps: syntaxErrSteps})),
+				shpSubmit("c2", map[string]any{"files": []any{map[string]any{"path": oldSteps, "content": fixedSteps}}}),
+				shpAck("c3"),
+			)
+			seedOld(f)
+			exit, err := f.shape("Add calc.is_even(n) and update old-calc.")
+			reqs := shpShaperRequests(f.Prov.requests())
+			o := observation{
+				Exit:          exit,
+				Published:     exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
+				DiskUnchanged: f.read(oldSteps) == initialOldSteps,
+			}
+			if err != nil {
+				o.Err = err.Error()
+			}
+			if len(reqs) > 1 {
+				o.Output1 = shpOutputs(reqs[1])["c1"]
+			}
+			if len(reqs) > 2 {
+				o.Output2 = shpOutputs(reqs[2])["c2"]
+			}
+			record("syntax-and-fix", o)
+		})
+
+		t.Run("throws-on-load", func(t *testing.T) {
+			f := newShpFx(t,
+				shpSubmit("c1", withExtra("Update "+oldSteps+".", map[string]string{oldSteps: throwingSteps})),
+				shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("Confirm?")}}),
+				shpUI(1),
+			)
+			seedOld(f)
+			exit, err := f.shape("Add calc.is_even(n) and update old-calc.")
+			reqs := shpShaperRequests(f.Prov.requests())
+			o := observation{
+				Exit:          exit,
+				Published:     exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
+				DiskUnchanged: f.read(oldSteps) == initialOldSteps,
+			}
+			if err != nil {
+				o.Err = err.Error()
+			}
+			if len(reqs) > 1 {
+				o.Output1 = shpOutputs(reqs[1])["c1"]
+			}
+			record("throws-on-load", o)
+		})
+
+		t.Run("coupled-helper", func(t *testing.T) {
+			f := newShpFx(t,
+				shpSubmit("c1", withExtra("Update "+oldSteps+" and "+oldHelper+".", map[string]string{
+					oldSteps:  coupledSteps,
+					oldHelper: coupledHelper,
+				})),
+				shpAck("c2"),
+			)
+			seedOld(f)
+			exit, err := f.shape("Add calc.is_even(n) and update old-calc.")
+			reqs := shpShaperRequests(f.Prov.requests())
+			o := observation{
+				Exit:          exit,
+				Published:     exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
+				DiskUnchanged: f.read(oldSteps) == initialOldSteps,
+			}
+			if err != nil {
+				o.Err = err.Error()
+			}
+			if len(reqs) > 1 {
+				o.Output1 = shpOutputs(reqs[1])["c1"]
+			}
+			record("coupled-helper", o)
+		})
+
+		t.Run("non-step-replacement", func(t *testing.T) {
+			f := newShpFx(t,
+				shpSubmit("c1", withExtra("Update "+oldFeature+".", map[string]string{oldFeature: updatedFeature})),
+				shpAck("c2"),
+			)
+			seedOld(f)
+			exit, err := f.shape("Add calc.is_even(n) and update old-calc.")
+			reqs := shpShaperRequests(f.Prov.requests())
+			o := observation{
+				Exit:          exit,
+				Published:     exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
+				DiskUnchanged: f.read(oldSteps) == initialOldSteps,
+			}
+			if err != nil {
+				o.Err = err.Error()
+			}
+			if len(reqs) > 1 {
+				o.Output1 = shpOutputs(reqs[1])["c1"]
+			}
+			record("non-step-replacement", o)
+		})
+
+		t.Run("unavailable-tools", func(t *testing.T) {
+			f := newShpFx(t,
+				shpSubmit("c1", map[string]any{"files": []any{
+					map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": oneTimeIntent},
+					map[string]any{"path": oldSteps, "content": syntaxErrSteps},
+				}}),
+			)
+			seedOld(f)
+			f.newSession()
+			var cleanEnv []string
+			for _, kv := range f.S.Env {
+				if strings.HasPrefix(kv, "KOGEN_NODE=") || strings.HasPrefix(kv, "KOGEN_CUCUMBER=") {
+					continue
+				}
+				cleanEnv = append(cleanEnv, kv)
+			}
+			f.S.Env = cleanEnv
+			exit, err := Shape(context.Background(), f.S, ShapeInput{
+				Project: f.Root, Tools: verify.Tools{}, Slug: shpSlug,
+				Request: "Remove merge.", Client: f.Client, Now: f.Now,
+			})
+			reqs := shpShaperRequests(f.Prov.requests())
+			o := observation{
+				Exit:          exit,
+				Published:     exit == 0 && f.exists(".kogen/intents/is-even/intent.md"),
+				DiskUnchanged: f.read(oldSteps) == initialOldSteps,
+			}
+			if err != nil {
+				o.Err = err.Error()
+			}
+			if len(reqs) > 1 {
+				o.Output1 = shpOutputs(reqs[1])["c1"]
+			}
+			record("unavailable-tools", o)
+		})
+	})
+}

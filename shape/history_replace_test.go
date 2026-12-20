@@ -16,7 +16,7 @@ func (f *shpFx) withOldCalc() {
 	f.t.Helper()
 	f.write(oldCalcIntent, "# Old\n\nSlug: old-calc\nModel: not applicable — test\nAcceptance:\n- "+oldCalcFeature+"\n- "+oldCalcSteps+"\n\nOld.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old: test (scenario)\n\n## Feasibility\n- none\n")
 	f.write(oldCalcFeature, "Feature: Old\n  Scenario: Add\n    Then old-calc: add\n  Scenario: Merge\n    Then old-calc: merge\n")
-	f.write(oldCalcSteps, "Then('old-calc: add', function () {});\nThen('old-calc: merge', function () {});\n")
+	f.write(oldCalcSteps, "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\nThen('old-calc: merge', function () {});\n")
 	f.git("add", "-A")
 	f.git("commit", "-qm", "earlier Intent")
 }
@@ -37,7 +37,7 @@ func replacementOf(path, content string) map[string]any {
 // the card shows the exact replacement.
 func TestShapeDeclaredEditOfAnEarlierIntentFileEndsReadyAndIsOnTheCard(t *testing.T) {
 	parallel(t)
-	newSteps := "Then('old-calc: add', function () {});\n"
+	newSteps := "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\n"
 	f := newShpFx(t,
 		shpSubmit("c1", isEvenWith("The merge step in "+oldCalcSteps+" no longer holds.")),
 		shpSubmit("c2", replacementOf(oldCalcSteps, newSteps)),
@@ -118,7 +118,7 @@ func TestShapeReturnsAnUndeclaredDeletionAndABlockedEarlierFile(t *testing.T) {
 // A replacement whose content is the file as it is, is returned as a problem.
 func TestShapeReturnsAReplacementThatChangesNothing(t *testing.T) {
 	parallel(t)
-	f := newShpFx(t, shpSubmit("c1", replacementOf(oldCalcSteps, "Then('old-calc: add', function () {});\nThen('old-calc: merge', function () {});\n")), shpSubmit("c2", shpFiles()), shpAck("c3"))
+	f := newShpFx(t, shpSubmit("c1", replacementOf(oldCalcSteps, "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\nThen('old-calc: merge', function () {});\n")), shpSubmit("c2", shpFiles()), shpAck("c3"))
 	f.withOldCalc()
 	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
 		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)

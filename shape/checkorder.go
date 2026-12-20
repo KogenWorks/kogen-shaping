@@ -297,6 +297,14 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 		sh.refused("step_selfcheck", strings.Split(feedback, "\n")[1:])
 		sh.holdText(feedback)
 	}
+	loadFeedback, err := sh.replacementLoadCheck(ctx)
+	if err != nil {
+		return err
+	}
+	if loadFeedback != "" {
+		sh.refused("replacement_load", strings.Split(loadFeedback, "\n")[1:])
+		sh.holdText(loadFeedback)
+	}
 	// Any held rule refusal still runs static checks, but never calls a model.
 	eligible := len(sh.batch) == 0 && sh.heldRecord == nil
 	ctx, cancel := context.WithCancel(ctx)
