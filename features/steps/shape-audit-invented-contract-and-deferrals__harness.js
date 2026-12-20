@@ -53,9 +53,10 @@ func ksaidModes(directions ...string) map[string]any {
 }
 
 type ksaidRun struct {
-	exit    int
-	feed    string
-	reviews int
+	exit     int
+	feed     string
+	reviews  int
+	refusals int
 }
 
 // ksaidShape runs Shape on the fixture. The fixture's unchanged tree reports every scenario
@@ -81,10 +82,10 @@ func ksaidShape(t *testing.T, request string, red bool, submits []shpStep, revie
 			n++
 		}
 	}
-	return ksaidRun{exit: exit, feed: feed, reviews: n}
+	return ksaidRun{exit: exit, feed: feed, reviews: n, refusals: len(ccRefused(f))}
 }
 
-func (r ksaidRun) refused() bool { return strings.Contains(r.feed, "Contract check:") }
+func (r ksaidRun) refused() bool { return r.refusals > 0 }
 
 func TestShapeAuditInventedContractAcceptance(t *testing.T) {
 	obs := map[string]any{}

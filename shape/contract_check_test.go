@@ -307,6 +307,16 @@ func TestContractFormats(t *testing.T) {
 	if got := contractFeedback(contractConfirmed{contradictions: []string{"- x"}, environment: []string{"- e1", "- e2"}}); got != contractHeadline(1)+"\n- x\n"+wantEnvHead+"\n- e1\n- e2" {
 		t.Errorf("combined feedback %q", got)
 	}
+	wantFMHead := failureModeHeadline(1)
+	if strings.Contains(wantFMHead, "contradict the Intent") {
+		t.Errorf("failureModeHeadline got %q, want no 'contradict the Intent'", wantFMHead)
+	}
+	if got, want := contractFeedback(contractConfirmed{failureModes: []string{"- fm"}, failureModeFixes: []string{"- fix"}}), wantFMHead+"\n- fm\n- fix"; got != want {
+		t.Errorf("failure-mode-only feedback got %q, want %q", got, want)
+	}
+	if got, want := contractFeedback(contractConfirmed{contradictions: []string{"- x"}, fixes: []string{"- fx"}, failureModes: []string{"- fm"}, failureModeFixes: []string{"- ffm"}}), contractHeadline(1)+"\n- x\n- fx\n"+wantFMHead+"\n- fm\n- ffm"; got != want {
+		t.Errorf("contradiction + failure-mode feedback got %q, want %q", got, want)
+	}
 	ef := contractEnvFinding{scenario: " Even\nnumbers ", output: "no  table\n", why: "unprepared"}
 	if got, want := contractEnvFindingLine(3, ef), "3. scenario: Even numbers | fresh-copy output: no table | why: unprepared"; got != want {
 		t.Errorf("environment finding line %q", got)
@@ -1179,6 +1189,67 @@ func TestContractCheckExternalShape(t *testing.T) {
 		reviews := ccReviews(f)
 		if len(reviews) != 2 || reviews[0]["result"] != "incomplete" || reviews[1]["result"] != "clean" {
 			t.Fatalf("events %v", reviews)
+		}
+	})
+}
+
+func TestContractCheckUncoveredFailureModeUsesFailureModeHeadline(t *testing.T) {
+	parallel(t)
+	filesWithDeferral := func() map[string]any {
+		m := shpFiles()
+		m["files"] = append(m["files"].([]any), map[string]any{
+			"path":    ".kogen/intents/is-even/controls.json",
+			"content": "{\"deferred\":\"too large to write within the shaping budget\"}\n",
+		})
+		return m
+	}
+	review := func(findings []any, assertion string) shpStep {
+		return shpAnswer(shpCall("r1", SubmitContractReviewTool, map[string]any{
+			"findings":    findings,
+			"environment": []any{},
+			"properties":  []any{},
+			"guarantees":  []any{map[string]any{"property": "deliver exactly once", "request": "deliver exactly once", "needs_interrupted": false}},
+			"failure_modes": []any{
+				map[string]any{"property": "deliver exactly once", "direction": directionTooMuch, "wrong_implementation": "twice", "scenario": "Even numbers", "assertion": assertion},
+				map[string]any{"property": "deliver exactly once", "direction": directionTooLittle, "wrong_implementation": "never", "scenario": "Even numbers", "assertion": "is-even: it is even"},
+			},
+		}))
+	}
+
+	t.Run("uncovered failure mode only omits contradiction headline", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t, shpSubmit("c1", filesWithDeferral()))
+		f.Prov.contract = []shpStep{review([]any{}, "Then is-even: nonexistent")}
+		_, _ = f.shape("Deliver exactly once.")
+		if got := len(ccRefused(f)); got == 0 {
+			t.Fatalf("got %d refusals, want >= 1", got)
+		}
+		feed := shpOutputs(f.Prov.requests()[1])["c1"]
+		if !strings.HasPrefix(feed, failureModeHeadline(1)+"\n") {
+			t.Fatalf("got feedback %q, want prefix %q", feed, failureModeHeadline(1))
+		}
+		if !strings.Contains(feed, "uncovered_failure_mode") {
+			t.Fatalf("got feedback %q, want uncovered_failure_mode", feed)
+		}
+		if strings.Contains(feed, "contradict the Intent") {
+			t.Fatalf("got feedback %q, want no 'contradict the Intent'", feed)
+		}
+	})
+
+	t.Run("confirmed contradiction keeps contractHeadline", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t, shpSubmit("c1", shpFiles()))
+		f.Prov.contract = []shpStep{
+			ccReview("r1", ccContradiction()),
+			ccConfirm("v1", ccVerdict(1, "confirmed", "four is even")),
+		}
+		_, _ = f.shape("Add calc.is_even(n).")
+		if got := len(ccRefused(f)); got == 0 {
+			t.Fatalf("got %d refusals, want >= 1", got)
+		}
+		feed := shpOutputs(f.Prov.requests()[1])["c1"]
+		if !strings.HasPrefix(feed, contractHeadline(1)+"\n") || !strings.Contains(feed, "contradict the Intent") {
+			t.Fatalf("got feedback %q, want contractHeadline containing 'contradict the Intent'", feed)
 		}
 	})
 }

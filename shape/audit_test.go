@@ -66,6 +66,68 @@ func TestAuditFailureLinesCountOnlyFailingScenariosWithThenAssertions(t *testing
 	}
 }
 
+func TestAuditFailureLinesStepKeywords(t *testing.T) {
+	parallel(t)
+	feature := strings.Join([]string{
+		"Feature: Endpoint",
+		"  Scenario: Start once",
+		"    Given x: the service starts",
+		"    Then x: the endpoint is started exactly 1 time",
+		"    And x: no duplicate job runs",
+		"    But x: no retry is scheduled",
+		"    * x: the counter stays at 1",
+		"",
+	}, "\n")
+	scenarios, err := project.ParseGherkin(feature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := contractEvidence{
+		request:  "The endpoint is started exactly 1 time.",
+		failures: map[string][]string{"Start once": {"boom"}},
+	}
+	g := []auditGuarantee{{"start once", "started exactly 1 time", false}}
+	sh := &shaping{}
+	cases := []struct {
+		name      string
+		assertion string
+		wantRefus bool
+	}{
+		{"then keyword full step", "Then x: the endpoint is started exactly 1 time", false},
+		{"then keyword normalized whitespace", "Then   x: the endpoint\tis started exactly 1 time", false},
+		{"then keyword substring", "Then x: the endpoint is started", false},
+		{"plain text without keyword", "x: the endpoint is started exactly 1 time", false},
+		{"and keyword on and step", "And x: no duplicate job runs", false},
+		{"but keyword on but step", "But x: no retry is scheduled", false},
+		{"star keyword on star step", "* x: the counter stays at 1", false},
+		{"wrong keyword then on and step", "Then x: no duplicate job runs", true},
+		{"wrong keyword and on then step", "And x: the endpoint is started exactly 1 time", true},
+		{"given step with keyword", "Given x: the service starts", true},
+		{"keyword only", "Then   ", true},
+		{"unmatched text with then keyword", "Then x: never happens", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, _ := sh.auditFailureLines(ev, scenarios, auditReport{
+				guarantees: g,
+				modes: []auditFailureMode{
+					{"start once", directionTooMuch, "starts twice", "Start once", tc.assertion},
+					{"start once", directionTooLittle, "never starts", "Start once", "x: the endpoint is started exactly 1 time"},
+				},
+			}, "")
+			if tc.wantRefus {
+				if len(lines) != 1 || !strings.Contains(lines[0], "its assertion is not the text of a Then step of the scenario") {
+					t.Fatalf("got lines %q, want 1 refusal mentioning 'its assertion is not the text of a Then step of the scenario'", lines)
+				}
+				return
+			}
+			if len(lines) != 0 {
+				t.Fatalf("got lines %q, want 0", lines)
+			}
+		})
+	}
+}
+
 func TestAuditInventedFixChoosesRemedyByLiteralKind(t *testing.T) {
 	parallel(t)
 	defaultFix := func(l string) string {

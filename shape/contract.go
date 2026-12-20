@@ -444,9 +444,13 @@ type contractConfirmed struct {
 	contradictions []string
 	// fixes are the fix lines of the contradictions, one per item line and in the same order; a
 	// fix line follows its item line wherever the lines are shown or recorded.
-	fixes       []string
-	environment []string
-	properties  []string
+	fixes        []string
+	failureModes []string
+	// failureModeFixes are the fix lines of the uncovered failure modes, one per item line and in
+	// the same order; a fix line follows its item line wherever the lines are shown or recorded.
+	failureModeFixes []string
+	environment      []string
+	properties       []string
 	// wrong are the lines of the wrong-implementation check, with their headline.
 	wrong         []string
 	wrongHeadline string
@@ -461,24 +465,33 @@ type contractConfirmed struct {
 }
 
 func (c contractConfirmed) empty() bool {
-	return len(c.contradictions) == 0 && len(c.environment) == 0 && len(c.properties) == 0 && len(c.wrong) == 0
+	return len(c.contradictions) == 0 && len(c.failureModes) == 0 && len(c.environment) == 0 && len(c.properties) == 0 && len(c.wrong) == 0
 }
 
 // all is every line, contradictions first, as the contradictions record keeps them.
 func (c contractConfirmed) all() []string {
-	return slices.Concat(c.contradictionLines(), c.environment, c.properties, c.wrong)
+	return slices.Concat(c.contradictionLines(), c.failureModeLines(), c.environment, c.properties, c.wrong)
+}
+
+func interleaveFixes(items, fixes []string) []string {
+	out := make([]string, 0, 2*len(items))
+	for i, line := range items {
+		out = append(out, line)
+		if i < len(fixes) {
+			out = append(out, fixes[i])
+		}
+	}
+	return out
 }
 
 // contradictionLines are the item lines of the contradictions, each followed by its fix line.
 func (c contractConfirmed) contradictionLines() []string {
-	out := make([]string, 0, 2*len(c.contradictions))
-	for i, line := range c.contradictions {
-		out = append(out, line)
-		if i < len(c.fixes) {
-			out = append(out, c.fixes[i])
-		}
-	}
-	return out
+	return interleaveFixes(c.contradictions, c.fixes)
+}
+
+// failureModeLines are the item lines of the uncovered failure modes, each followed by its fix line.
+func (c contractConfirmed) failureModeLines() []string {
+	return interleaveFixes(c.failureModes, c.failureModeFixes)
 }
 
 // contractFindingLine is the confirmation input's line for finding n (from 1), values normalized.
@@ -527,6 +540,14 @@ func contractHeadline(n int) string {
 		"Resubmitting this candidate unchanged is refused again.", n)
 }
 
+// failureModeHeadline is the first line of the refusal of n uncovered failure modes when
+// controls.json is deferred.
+func failureModeHeadline(n int) string {
+	return fmt.Sprintf("Failure mode check: %d failure mode(s) of a requested guarantee have no Then step that rejects them; nothing was published. "+
+		"Add or update a scenario that fails on the unchanged tree with a Then step rejecting each listed failure mode, or supply runnable wrong-implementation controls in controls.json instead of deferring them. "+
+		"Resubmitting this candidate unchanged is refused again.", n)
+}
+
 // environmentHeadline is the first line of the environment part of a refusal of n confirmed
 // environment findings.
 func environmentHeadline(n int) string {
@@ -536,12 +557,16 @@ func environmentHeadline(n int) string {
 }
 
 // contractFeedback is the refusal text: the contract headline and one line per confirmed
-// contradiction, then the environment headline and one line per confirmed environment finding,
-// then the property headline and one line per confirmed property problem.
+// contradiction, then the failure-mode headline and one line per uncovered failure mode, then the
+// environment headline and one line per confirmed environment finding, then the property headline
+// and one line per confirmed property problem.
 func contractFeedback(c contractConfirmed) string {
 	var out []string
 	if len(c.contradictions) > 0 {
 		out = append(append(out, contractHeadline(len(c.contradictions))), c.contradictionLines()...)
+	}
+	if len(c.failureModes) > 0 {
+		out = append(append(out, failureModeHeadline(len(c.failureModes))), c.failureModeLines()...)
 	}
 	if len(c.environment) > 0 {
 		out = append(append(out, environmentHeadline(len(c.environment))), c.environment...)
@@ -971,7 +996,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		if !proven.empty() {
 			result = "refused"
 		}
-		recordReview(contractEvent(hash, result, "", total, 0, len(repair.refusals)+len(baselineRefusals)+len(audited.contradictions), items, envItems))
+		recordReview(contractEvent(hash, result, "", total, 0, len(repair.refusals)+len(baselineRefusals)+len(audited.contradictions)+len(audited.failureModes), items, envItems))
 		recordProperties()
 		return proven, nil
 	}
@@ -989,7 +1014,7 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	lines.addAudit(audited)
 	lines.properties = append(applyPropertyVerdicts(props, problems, sent+1, verdicts), slices.Concat(repair.refusals, baselineRefusals)...)
 	result := "clean"
-	confirmed := len(lines.contradictions) + len(lines.environment)
+	confirmed := len(lines.contradictions) + len(lines.failureModes) + len(lines.environment)
 	if !lines.empty() {
 		result = "refused"
 	}

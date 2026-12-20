@@ -377,10 +377,10 @@ func (sh *shaping) auditDeferred() bool {
 	return isDeferred && len(problems) == 0
 }
 
-// auditThenSteps are the texts of the Then steps of a scenario, with the And and But steps that
-// follow a Then, in the scenario's own steps (Background steps included).
-func auditThenSteps(sc project.Scenario) []string {
-	var out []string
+// auditThenSteps are the Then steps of a scenario, with the And, But and * steps that follow a
+// Then, in the scenario's own steps (Background steps included).
+func auditThenSteps(sc project.Scenario) []project.Step {
+	var out []project.Step
 	then := false
 	for _, st := range sc.Steps {
 		switch strings.TrimSpace(st.Keyword) {
@@ -391,10 +391,29 @@ func auditThenSteps(sc project.Scenario) []string {
 			then = false
 		}
 		if then {
-			out = append(out, st.Text)
+			out = append(out, st)
 		}
 	}
 	return out
+}
+
+// auditStepMatches reports whether assertion matches a Then-group step by its parsed structure:
+// the normalized assertion is non-empty and contained in st.Text, or starts with the step's own
+// trimmed keyword plus a space and the non-empty remainder is contained in st.Text.
+func auditStepMatches(st project.Step, assertion string) bool {
+	norm := normalizeWhitespace(assertion)
+	if norm == "" {
+		return false
+	}
+	if containsNormalized(st.Text, norm) {
+		return true
+	}
+	kw := strings.TrimSpace(st.Keyword)
+	if kw == "" {
+		return false
+	}
+	rest, ok := strings.CutPrefix(norm, kw+" ")
+	return ok && rest != "" && containsNormalized(st.Text, rest)
 }
 
 // auditFailureLines are the refusal lines and fix lines of the guarantees of the request that the
@@ -410,8 +429,8 @@ func (sh *shaping) auditFailureLines(ev contractEvidence, scenarios []project.Sc
 			failed[normalizeWhitespace(sc.Outline.Name)] = true
 		}
 	}
-	steps := func(name string) ([]string, bool) {
-		var out []string
+	steps := func(name string) ([]project.Step, bool) {
+		var out []project.Step
 		found := false
 		for _, sc := range scenarios {
 			if normalizeWhitespace(sc.Name) == name || (sc.Outline != nil && normalizeWhitespace(sc.Outline.Name) == name) {
@@ -463,7 +482,7 @@ func (sh *shaping) auditFailureLines(ev contractEvidence, scenarios []project.Sc
 					problem = "the wrong implementation is not described"
 				case !declared:
 					problem = "the scenario is not in acceptance.feature"
-				case normalizeWhitespace(m.assertion) == "" || !slices.ContainsFunc(thens, func(t string) bool { return containsNormalized(t, m.assertion) }):
+				case !slices.ContainsFunc(thens, func(st project.Step) bool { return auditStepMatches(st, m.assertion) }):
 					problem = "its assertion is not the text of a Then step of the scenario"
 				case !failed[name]:
 					problem = "the scenario passes on the unchanged tree, so it is a happy path"
@@ -518,14 +537,16 @@ func (sh *shaping) auditConfirmed(ev contractEvidence, scenarios []project.Scena
 	out.invented = len(lines) > 0
 	if sh.auditDeferred() {
 		lines, fixes = sh.auditFailureLines(ev, scenarios, audit, questions)
-		out.contradictions, out.fixes = append(out.contradictions, lines...), append(out.fixes, fixes...)
+		out.failureModes, out.failureModeFixes = append(out.failureModes, lines...), append(out.failureModeFixes, fixes...)
 	}
 	return out
 }
 
-// addAudit appends the audit's lines to the contradictions of c.
+// addAudit appends the audit's lines to c.
 func (c *contractConfirmed) addAudit(a contractConfirmed) {
 	c.invented = c.invented || a.invented
 	c.contradictions = append(c.contradictions, a.contradictions...)
 	c.fixes = append(c.fixes, a.fixes...)
+	c.failureModes = append(c.failureModes, a.failureModes...)
+	c.failureModeFixes = append(c.failureModeFixes, a.failureModeFixes...)
 }
