@@ -903,18 +903,140 @@ func TestWrongImplementationCheckRefusesAWrongImplementationWhoseSetupFails(t *t
 
 func TestControlsSetupLineQuotesTheLastLinesOfOutput(t *testing.T) {
 	impl := `wrong implementation "w"`
-	got := controlsSetupLine(impl, &controlsSetupError{command: "mix deps.get", status: 1, output: "a\n\nb\nc\nd\ne\nf\n"})
-	want := `- controls.json: wrong implementation "w" could not be set up: setup command "mix deps.get" exited with status 1 (b / c / d / e / f); choose a wrong implementation that installs and runs, so the acceptance itself rejects it`
-	if got != want {
-		t.Fatalf("got %q\nwant %q", got, want)
+	tests := []struct {
+		name        string
+		err         *controlsSetupError
+		wantErr     string
+		wantWrong   string
+		wantCorrect string
+	}{
+		{
+			name:        "last five non-blank lines",
+			err:         &controlsSetupError{command: "mix deps.get", status: 1, output: "a\n\nb\nc\nd\ne\nf\n"},
+			wantErr:     `setup command "mix deps.get" exited with status 1 (b / c / d / e / f)`,
+			wantWrong:   `- controls.json: wrong implementation "w" could not be set up: setup command "mix deps.get" exited with status 1 (b / c / d / e / f); choose a wrong implementation that installs and runs, so the acceptance itself rejects it`,
+			wantCorrect: `- controls.json: the correct implementation could not be set up: setup command "mix deps.get" exited with status 1 (b / c / d / e / f); fix the correct implementation so that setup passes`,
+		},
+		{
+			name:        "empty output appends nothing",
+			err:         &controlsSetupError{command: "x", status: 2},
+			wantErr:     `setup command "x" exited with status 2`,
+			wantWrong:   `- controls.json: wrong implementation "w" could not be set up: setup command "x" exited with status 2; choose a wrong implementation that installs and runs, so the acceptance itself rejects it`,
+			wantCorrect: `- controls.json: the correct implementation could not be set up: setup command "x" exited with status 2; fix the correct implementation so that setup passes`,
+		},
+		{
+			name:        "whitespace-only output appends nothing",
+			err:         &controlsSetupError{command: "x", status: 2, output: "  \n\t\n"},
+			wantErr:     `setup command "x" exited with status 2`,
+			wantWrong:   `- controls.json: wrong implementation "w" could not be set up: setup command "x" exited with status 2; choose a wrong implementation that installs and runs, so the acceptance itself rejects it`,
+			wantCorrect: `- controls.json: the correct implementation could not be set up: setup command "x" exited with status 2; fix the correct implementation so that setup passes`,
+		},
 	}
-	if got := controlsSetupLine(impl, &controlsSetupError{command: "x", status: 2}); strings.Contains(got, "(") {
-		t.Fatalf("no output quoted: %q", got)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.err.Error(); got != tc.wantErr {
+				t.Errorf("Error() = %q, want %q", got, tc.wantErr)
+			}
+			if got := controlsSetupLine(impl, tc.err); got != tc.wantWrong {
+				t.Errorf("controlsSetupLine() = %q, want %q", got, tc.wantWrong)
+			}
+			if got := controlsCorrectSetupLine(tc.err); got != tc.wantCorrect {
+				t.Errorf("controlsCorrectSetupLine() = %q, want %q", got, tc.wantCorrect)
+			}
+		})
 	}
-	got = controlsSetupLine(impl, &controlsSetupError{command: "x", status: 2, output: strings.Repeat("é", 1000)})
-	if !strings.Contains(got, "(...é") || !utf8.ValidString(got) {
-		t.Fatalf("long output not cut on a rune boundary: %q", got)
+	t.Run("long output bounded on a rune boundary", func(t *testing.T) {
+		e := &controlsSetupError{command: "x", status: 2, output: strings.Repeat("é", 1000)}
+		for name, got := range map[string]string{
+			"Error":                    e.Error(),
+			"controlsSetupLine":        controlsSetupLine(impl, e),
+			"controlsCorrectSetupLine": controlsCorrectSetupLine(e),
+		} {
+			if !strings.Contains(got, "(...é") || !utf8.ValidString(got) || strings.Contains(got, "\n") {
+				t.Errorf("%s long output not cut cleanly on a rune boundary: %q", name, got)
+			}
+		}
+	})
+}
+
+func TestWrongImplementationCheckCorrectSetupFailureRepair(t *testing.T) {
+	exact := "Then is-even: add of 2 and 3 is 5"
+	brokenCandidate := func() controlsCandidate {
+		return controlsCandidate{
+			feature: controlsCalcFeature(exact),
+			steps:   controlsExactDef,
+			correct: map[string]string{"calc.js": controlsCalc("add", "sub"), "broken.txt": "bad\n"},
+			wrong:   controlsWrongs(exact, controlsCalc("sub")),
+		}
 	}
+	writeScript := func(t *testing.T, body string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "setup.sh")
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return "sh " + p
+	}
+
+	t.Run("correct implementation breaking setup returns problem line and repairs in round 2", func(t *testing.T) {
+		f, sh := controlsReal(t, brokenCandidate())
+		countFile := filepath.Join(t.TempDir(), "setup-count")
+		cmd := writeScript(t, "echo x >> '"+countFile+"'\nif [ -f broken.txt ]; then echo 'compile error in added module'; exit 1; fi")
+		sh.cfg.Setup = []string{cmd}
+
+		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
+		if err != nil {
+			t.Fatalf("round 1 err = %v, want nil", err)
+		}
+		want := fmt.Sprintf(`- controls.json: the correct implementation could not be set up: setup command %q exited with status 1 (compile error in added module); fix the correct implementation so that setup passes`, cmd)
+		if len(confirmed.wrong) != 1 || confirmed.wrong[0] != want {
+			t.Fatalf("round 1 wrong = %q, want [%q]", confirmed.wrong, want)
+		}
+		if got := strings.Count(f.Stderr.String(), "wrong-implementation check: run "); got != 1 {
+			t.Fatalf("round 1 reported runs = %d, want 1", got)
+		}
+
+		// Round 2: shaper repairs controls.json; check completes with no extra untouched-tree setup run.
+		if err := os.WriteFile(countFile, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		repaired, err := json.Marshal(map[string]any{
+			"correct": map[string]any{"files": map[string]string{"calc.js": controlsCalc("add", "sub")}},
+			"wrong":   controlsWrongs(exact, controlsCalc("sub")),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write(project.IntentDir(shpSlug)+"/controls.json", string(repaired))
+		beforeRuns := strings.Count(f.Stderr.String(), "wrong-implementation check: run ")
+		confirmed, err = sh.wrongImplementationCheck(context.Background(), "h2")
+		if err != nil {
+			t.Fatalf("round 2 err = %v, want nil", err)
+		}
+		if !confirmed.empty() {
+			t.Fatalf("round 2 confirmed = %+v, want empty", confirmed)
+		}
+		round2Runs := strings.Count(f.Stderr.String(), "wrong-implementation check: run ") - beforeRuns
+		rawCount, err := os.ReadFile(countFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setupCalls := strings.Count(string(rawCount), "x")
+		if setupCalls != round2Runs {
+			t.Fatalf("round 2 setup calls = %d, want %d (no extra untouched-tree setup run)", setupCalls, round2Runs)
+		}
+	})
+
+	t.Run("setup failing on untouched candidate tree stays an internal error with output tail", func(t *testing.T) {
+		f, sh := controlsReal(t, controlsInfraCandidate())
+		cmd := writeScript(t, "echo 'host dependency missing'\nexit 1")
+		sh.cfg.Setup = []string{cmd}
+		err := controlsInfraStops(t, f, sh)
+		want := fmt.Sprintf("setup command %q exited with status 1 (host dependency missing)", cmd)
+		if got := err.Error(); got != want {
+			t.Fatalf("err = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestContractCheckClearsReviewPropertiesWhenItReturnsEarly(t *testing.T) {

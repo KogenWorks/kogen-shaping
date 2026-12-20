@@ -838,21 +838,16 @@ type controlsSetupError struct {
 	output  string
 }
 
-func (e *controlsSetupError) Error() string {
-	return fmt.Sprintf("setup command %q exited with status %d", e.command, e.status)
-}
-
-// controlsSetupTailLines and controlsSetupTailBytes bound the setup output a setup line quotes.
+// controlsSetupTailLines and controlsSetupTailBytes bound the setup output a setup error or line quotes.
 const (
 	controlsSetupTailLines = 5
 	controlsSetupTailBytes = 600
 )
 
-// controlsSetupLine is the problem line of a wrong implementation whose setup failed: the
-// command, its status and the last nonblank lines of its output on one line.
-func controlsSetupLine(impl string, e *controlsSetupError) string {
+// controlsSetupTail formats the last non-blank lines of setup output on one line, bounded in bytes.
+func controlsSetupTail(output string) string {
 	var shown []string
-	for _, l := range strings.Split(e.output, "\n") {
+	for _, l := range strings.Split(output, "\n") {
 		if l = strings.TrimSpace(l); l != "" {
 			shown = append(shown, l)
 		}
@@ -869,9 +864,25 @@ func controlsSetupLine(impl string, e *controlsSetupError) string {
 		tail = "..." + tail[cut:]
 	}
 	if tail != "" {
-		tail = " (" + tail + ")"
+		return " (" + tail + ")"
 	}
-	return fmt.Sprintf("- controls.json: %s could not be set up: %s%s; choose a wrong implementation that installs and runs, so the acceptance itself rejects it", impl, e.Error(), tail)
+	return ""
+}
+
+func (e *controlsSetupError) Error() string {
+	return fmt.Sprintf("setup command %q exited with status %d%s", e.command, e.status, controlsSetupTail(e.output))
+}
+
+// controlsSetupLine is the problem line of a wrong implementation whose setup failed: the
+// command, its status and the last nonblank lines of its output on one line.
+func controlsSetupLine(impl string, e *controlsSetupError) string {
+	return fmt.Sprintf("- controls.json: %s could not be set up: %s; choose a wrong implementation that installs and runs, so the acceptance itself rejects it", impl, e.Error())
+}
+
+// controlsCorrectSetupLine is the problem line of the correct implementation whose setup failed
+// while the untouched candidate tree passed setup.
+func controlsCorrectSetupLine(e *controlsSetupError) string {
+	return fmt.Sprintf("- controls.json: the correct implementation could not be set up: %s; fix the correct implementation so that setup passes", e.Error())
 }
 
 // controlsExec is what runs the acceptance of a tree: the copy it runs in, the project's
@@ -894,6 +905,9 @@ type controlsExec struct {
 	// check, when set, is the configured check command a run executes after setup instead of the
 	// acceptance, within acceptBound as the acceptance is.
 	check string
+	// setupOnly stops the run after the configured setup commands pass, without running a check
+	// or acceptance command.
+	setupOnly bool
 }
 
 // controlsRun runs the candidate's acceptance once in a fresh copy of the candidate tree with
@@ -911,6 +925,29 @@ func (sh *shaping) controlsRunCheck(ctx context.Context, command string, deadlin
 	x := sh.controlsRunner()
 	x.check = command
 	return x.run(ctx, nil, false, deadline, overlays...)
+}
+
+// controlsRunSetup runs only the configured setup commands once in a fresh copy of the untouched
+// candidate tree with no control overlay.
+func (sh *shaping) controlsRunSetup(ctx context.Context, deadline time.Time) (controlsRunResult, error) {
+	x := sh.controlsRunner()
+	x.setupOnly = true
+	return x.run(ctx, nil, false, deadline)
+}
+
+// controlsCorrectSetupFailure checks whether setup passes on a fresh copy of the untouched
+// candidate tree when setup failed with the correct implementation applied. If setup passes on
+// the untouched tree, the failure belongs to the correct implementation and becomes a problem
+// line; if setup fails there too, it stays an internal error.
+func (sh *shaping) controlsCorrectSetupFailure(ctx context.Context, deadline time.Time, setup *controlsSetupError) (line string, cutOff bool, err error) {
+	res, err := sh.controlsRunSetup(ctx, deadline)
+	if err != nil {
+		return "", false, err
+	}
+	if res.cutOff {
+		return "", true, nil
+	}
+	return controlsCorrectSetupLine(setup), false, nil
 }
 
 // controlsRunner runs the commands of the project in copies of the candidate tree.
@@ -1002,6 +1039,9 @@ func (x controlsExec) run(ctx context.Context, expected []project.Scenario, narr
 		if status != 0 {
 			return res, &controlsSetupError{command: cmd, status: status, output: lastOutput}
 		}
+	}
+	if x.setupOnly {
+		return res, nil
 	}
 	if x.check != "" {
 		status, ran, err := command(x.check, nil, x.acceptBound)
@@ -1954,6 +1994,17 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 				*started++
 				result, err := sh.controlsRunCheck(ctx, controlsCheckCommand(sh.cfg, name), deadline, cf.correct)
 				if err != nil {
+					var setup *controlsSetupError
+					if errors.As(err, &setup) {
+						line, cutOff, checkErr := sh.controlsCorrectSetupFailure(ctx, deadline, setup)
+						if checkErr != nil {
+							return nil, nil, plan, checkErr
+						}
+						if cutOff {
+							return timeLine(i + extra), evidence, plan, nil
+						}
+						return []string{line}, evidence, plan, nil
+					}
 					return nil, nil, plan, err
 				}
 				if result.cutOff {
@@ -2026,8 +2077,18 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			result := a.result
 			if a.err != nil {
 				var setup *controlsSetupError
-				if index == 0 || !errors.As(a.err, &setup) {
+				if !errors.As(a.err, &setup) {
 					return nil, nil, plan, a.err
+				}
+				if index == 0 {
+					line, cutOff, checkErr := sh.controlsCorrectSetupFailure(ctx, deadline, setup)
+					if checkErr != nil {
+						return nil, nil, plan, checkErr
+					}
+					if cutOff {
+						return timeLine(completed), evidence, plan, nil
+					}
+					return []string{line}, evidence, plan, nil
 				}
 				// A wrong implementation that cannot be set up was not rejected by the
 				// acceptance, so it is not evidence; the shaper must choose another one.

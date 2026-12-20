@@ -206,6 +206,29 @@ func TestWrongImplementationCheckWitnessRealRuns(t *testing.T) {
 			t.Fatalf("witnessed = %v", got)
 		}
 	})
+	t.Run("correct implementation breaking setup during a configured check returns a problem line", func(t *testing.T) {
+		broken := map[string]string{"calc.js": controlsCalc("add", "sub"), "broken.txt": "bad\n"}
+		f, sh := controlsReal(t, controlsUnitCandidate(t, feature, steps, broken, add("add keeps working", "unit", controlsCalc("sub")), sub))
+		marker := t.TempDir() + "/seen-accept"
+		script := t.TempDir() + "/setup.sh"
+		body := "#!/bin/sh\nif [ ! -f '" + marker + "' ]; then touch '" + marker + "'; exit 0; fi\nif [ -f broken.txt ]; then echo 'check setup compile error'; exit 1; fi\n"
+		if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := "sh " + script
+		sh.cfg.Setup = []string{cmd}
+		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h-check-setup")
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		want := fmt.Sprintf(`- controls.json: the correct implementation could not be set up: setup command %q exited with status 1 (check setup compile error); fix the correct implementation so that setup passes`, cmd)
+		if len(confirmed.wrong) != 1 || confirmed.wrong[0] != want {
+			t.Fatalf("wrong = %q, want [%q]", confirmed.wrong, want)
+		}
+		if got := strings.Count(f.Stderr.String(), "wrong-implementation check: run "); got != 2 {
+			t.Fatalf("reported runs = %d, want 2", got)
+		}
+	})
 }
 
 func TestControlsCandidateCapAddsCheckRuns(t *testing.T) {
