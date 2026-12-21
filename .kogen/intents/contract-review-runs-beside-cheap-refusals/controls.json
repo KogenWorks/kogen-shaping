@@ -1,0 +1,81 @@
+{
+  "correct": {
+    "files": {
+      "shape/shape.go": {
+        "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2442,13 +2442,45 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t\t}\n \t\t\tcert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)\n \t\t\tsh.applyCertification(cert)\n-\t\t\tsh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, \"\"\n \t\t\tif skipTimeout {\n \t\t\t\terr = nil\n \t\t\t}\n \t\t\tif gate, problems, text, ok := readinessRefusal(err); ok {\n \t\t\t\tcheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), items: problems, text: text})\n+\t\t\t} else if err == nil && sh.lastFresh && allHeldAllowContract(cheap.held) {\n+\t\t\t\tif _, _, oneTimeOnly := isOneTimeOnlyIntent(sh.root, sh.slug, nil); !oneTimeOnly {\n+\t\t\t\t\tkey, kerr := sh.contractKey()\n+\t\t\t\t\tif kerr != nil {\n+\t\t\t\t\t\tsh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, \"\"\n+\t\t\t\t\t\treturn \"\", outcome{}, kerr\n+\t\t\t\t\t}\n+\t\t\t\t\tcheckedKey := sh.contractCheckedKey(key)\n+\t\t\t\t\tif !sh.contractChecked[checkedKey] {\n+\t\t\t\t\t\tconfirmed, cerr := sh.runContractAndControls(ctx, hash, key)\n+\t\t\t\t\t\tif cerr != nil {\n+\t\t\t\t\t\t\tsh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, \"\"\n+\t\t\t\t\t\t\treturn \"\", outcome{}, cerr\n+\t\t\t\t\t\t}\n+\t\t\t\t\t\tif !confirmed.empty() {\n+\t\t\t\t\t\t\tlines := confirmed.all()\n+\t\t\t\t\t\t\tconfirmed.path = sh.lastObservationsPath\n+\t\t\t\t\t\t\tif sh.contractRefused == nil {\n+\t\t\t\t\t\t\t\tsh.contractRefused = map[string]contractConfirmed{}\n+\t\t\t\t\t\t\t}\n+\t\t\t\t\t\t\tsh.contractRefused[hash] = confirmed\n+\t\t\t\t\t\t\tsh.contractLines = lines\n+\t\t\t\t\t\t\tcheap.held = append(cheap.held, heldRefusal{\n+\t\t\t\t\t\t\t\tpath:     confirmed.path,\n+\t\t\t\t\t\t\t\tgate:     contractGate,\n+\t\t\t\t\t\t\t\tproblems: cutProblems(lines),\n+\t\t\t\t\t\t\t\titems:    lines,\n+\t\t\t\t\t\t\t\ttext:     contractFeedback(confirmed),\n+\t\t\t\t\t\t\t})\n+\t\t\t\t\t\t}\n+\t\t\t\t\t}\n+\t\t\t\t}\n \t\t\t}\n+\t\t\tsh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, \"\"\n \t\t}\n \t\ttext, out, _ := sh.settleHeld(cheap.held)\n \t\treturn text, out, nil\n@@ -2473,33 +2505,8 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \tcheckedKey := sh.contractCheckedKey(key)\n \tif sh.lastFresh && !sh.contractChecked[checkedKey] {\n \t\tbeforeContract := sh.ready\n-\t\tvar confirmed contractConfirmed\n-\t\tif err := sh.ev.Timed(\"contract\", func() (err error) {\n-\t\t\tif cached, ok := sh.contractReviews[key]; ok {\n-\t\t\t\tsh.reviewProps = slices.Clone(cached.reviewProps)\n-\t\t\t\tsh.requiredControls = slices.Clone(cached.requiredControls)\n-\t\t\t\tsh.progress(\"kogen: contract review reused: review input unchanged\")\n-\t\t\t} else {\n-\t\t\t\tif confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {\n-\t\t\t\t\treturn err\n-\t\t\t\t}\n-\t\t\t\tif confirmed.empty() && !confirmed.incomplete {\n-\t\t\t\t\tif sh.contractReviews == nil {\n-\t\t\t\t\t\tsh.contractReviews = map[string]cleanContractReview{}\n-\t\t\t\t\t}\n-\t\t\t\t\tsh.contractReviews[key] = cleanContractReview{\n-\t\t\t\t\t\treviewProps:      slices.Clone(sh.reviewProps),\n-\t\t\t\t\t\trequiredControls: slices.Clone(sh.requiredControls),\n-\t\t\t\t\t}\n-\t\t\t\t}\n-\t\t\t}\n-\t\t\tif confirmed.empty() {\n-\t\t\t\tconfirmed, err = sh.wrongImplementationCheck(ctx, hash)\n-\t\t\t} else {\n-\t\t\t\tconfirmed, err = sh.withControlsProblems(confirmed)\n-\t\t\t}\n-\t\t\treturn err\n-\t\t}); err != nil {\n+\t\tconfirmed, err := sh.runContractAndControls(ctx, hash, key)\n+\t\tif err != nil {\n \t\t\treturn \"\", outcome{}, err\n \t\t}\n \t\tif !confirmed.empty() {\n@@ -2532,6 +2539,48 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \treturn text, result, nil\n }\n \n+func allHeldAllowContract(held []heldRefusal) bool {\n+\tfor _, h := range held {\n+\t\tswitch h.gate {\n+\t\tcase staticGate, \"decision_check\", \"literal_check\", \"example_check\":\n+\t\tdefault:\n+\t\t\treturn false\n+\t\t}\n+\t}\n+\treturn len(held) > 0\n+}\n+\n+func (sh *shaping) runContractAndControls(ctx context.Context, hash, key string) (contractConfirmed, error) {\n+\tvar confirmed contractConfirmed\n+\terr := sh.ev.Timed(\"contract\", func() (err error) {\n+\t\tif cached, ok := sh.contractReviews[key]; ok {\n+\t\t\tsh.reviewProps = slices.Clone(cached.reviewProps)\n+\t\t\tsh.requiredControls = slices.Clone(cached.requiredControls)\n+\t\t\tsh.progress(\"kogen: contract review reused: review input unchanged\")\n+\t\t} else {\n+\t\t\tif confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {\n+\t\t\t\treturn err\n+\t\t\t}\n+\t\t\tif confirmed.empty() && !confirmed.incomplete {\n+\t\t\t\tif sh.contractReviews == nil {\n+\t\t\t\t\tsh.contractReviews = map[string]cleanContractReview{}\n+\t\t\t\t}\n+\t\t\t\tsh.contractReviews[key] = cleanContractReview{\n+\t\t\t\t\treviewProps:      slices.Clone(sh.reviewProps),\n+\t\t\t\t\trequiredControls: slices.Clone(sh.requiredControls),\n+\t\t\t\t}\n+\t\t\t}\n+\t\t}\n+\t\tif confirmed.empty() {\n+\t\t\tconfirmed, err = sh.wrongImplementationCheck(ctx, hash)\n+\t\t} else {\n+\t\t\tconfirmed, err = sh.withControlsProblems(confirmed)\n+\t\t}\n+\t\treturn err\n+\t})\n+\treturn confirmed, err\n+}\n+\n // readinessRefusal is the gate, problem lines and feedback text of the refusal a readiness error\n // stands for; ok is false for no error and for a failure that is not a refusal.\n func readinessRefusal(err error) (gate string, problems []string, text string, ok bool) {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "no-contract-beside-literal",
+      "scenario": "Literal refusal with clean readiness reports contract review refusal together",
+      "step": "Then contract-review-runs-beside-cheap-refusals: the first feedback contains \"Literal check: \" before \"Contract check: \"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2447,7 +2447,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t\t}\n \t\t\tif gate, problems, text, ok := readinessRefusal(err); ok {\n \t\t\t\tcheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), items: problems, text: text})\n-\t\t\t} else if err == nil && sh.lastFresh && allHeldAllowContract(cheap.held) {\n+\t\t\t} else if false {\n \t\t\t\tif _, _, oneTimeOnly := isOneTimeOnlyIntent(sh.root, sh.slug, nil); !oneTimeOnly {\n \t\t\t\t\tkey, kerr := sh.contractKey()\n \t\t\t\t\tif kerr != nil {\n"
+        }
+      }
+    },
+    {
+      "name": "contract-before-literal",
+      "scenario": "Literal refusal with clean readiness reports contract review refusal together",
+      "step": "Then contract-review-runs-beside-cheap-refusals: the first feedback contains \"Literal check: \" before \"Contract check: \"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2469,13 +2469,13 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t\t\t\t\t\t}\n \t\t\t\t\t\t\tsh.contractRefused[hash] = confirmed\n \t\t\t\t\t\t\tsh.contractLines = lines\n-\t\t\t\t\t\t\tcheap.held = append(cheap.held, heldRefusal{\n+\t\t\t\t\t\t\tcheap.held = append([]heldRefusal{{\n \t\t\t\t\t\t\t\tpath:     confirmed.path,\n \t\t\t\t\t\t\t\tgate:     contractGate,\n \t\t\t\t\t\t\t\tproblems: cutProblems(lines),\n \t\t\t\t\t\t\t\titems:    lines,\n \t\t\t\t\t\t\t\ttext:     contractFeedback(confirmed),\n-\t\t\t\t\t\t\t})\n+\t\t\t\t\t\t\t}}, cheap.held...)\n \t\t\t\t\t\t}\n \t\t\t\t\t}\n \t\t\t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "double-retry-budget",
+      "scenario": "Literal refusal with clean readiness reports contract review refusal together",
+      "step": "And contract-review-runs-beside-cheap-refusals: both submission_refused events of round 1 share the same total",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2469,13 +2469,10 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t\t\t\t\t\t}\n \t\t\t\t\t\t\tsh.contractRefused[hash] = confirmed\n \t\t\t\t\t\t\tsh.contractLines = lines\n-\t\t\t\t\t\t\tcheap.held = append(cheap.held, heldRefusal{\n-\t\t\t\t\t\t\t\tpath:     confirmed.path,\n-\t\t\t\t\t\t\t\tgate:     contractGate,\n-\t\t\t\t\t\t\t\tproblems: cutProblems(lines),\n-\t\t\t\t\t\t\t\titems:    lines,\n-\t\t\t\t\t\t\t\ttext:     contractFeedback(confirmed),\n-\t\t\t\t\t\t\t})\n+\t\t\t\t\t\t\tsh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, \"\"\n+\t\t\t\t\t\t\ttext, out, _ := sh.settleHeld(cheap.held)\n+\t\t\t\t\t\t\tsh.refusedWithPath(contractGate, lines, confirmed.path)\n+\t\t\t\t\t\t\treturn text + \"\\n\\n\" + contractFeedback(confirmed), outcome{kind: outInvalid, problems: append(out.problems, lines...)}, nil\n \t\t\t\t\t\t}\n \t\t\t\t\t}\n \t\t\t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "skip-wrong-impl-on-static",
+      "scenario": "Static refusal with clean readiness and clean review reports failing reference run and caches the review",
+      "step": "Then contract-review-runs-beside-cheap-refusals: the first feedback contains \"Static checks: \" before \"Wrong-implementation check: \"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2456,7 +2456,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t\t\t\t}\n \t\t\t\t\tcheckedKey := sh.contractCheckedKey(key)\n \t\t\t\t\tif !sh.contractChecked[checkedKey] {\n-\t\t\t\t\t\tconfirmed, cerr := sh.runContractAndControls(ctx, hash, key)\n+\t\t\t\t\t\tconfirmed, cerr := sh.contractCheck(ctx, hash, sh.lastObservations)\n \t\t\t\t\t\tif cerr != nil {\n \t\t\t\t\t\t\tsh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, \"\"\n \t\t\t\t\t\t\treturn \"\", outcome{}, cerr\n"
+        }
+      }
+    },
+    {
+      "name": "no-review-cache",
+      "scenario": "Static refusal with clean readiness and clean review reports failing reference run and caches the review",
+      "step": "And contract-review-runs-beside-cheap-refusals: the second round with unchanged review input reuses the cached review",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2561,7 +2561,7 @@ func (sh *shaping) runContractAndControls(ctx context.Context, hash, key string)\n \t\t\tif confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {\n \t\t\t\treturn err\n \t\t\t}\n-\t\t\tif confirmed.empty() && !confirmed.incomplete {\n+\t\t\tif false && confirmed.empty() && !confirmed.incomplete {\n \t\t\t\tif sh.contractReviews == nil {\n \t\t\t\t\tsh.contractReviews = map[string]cleanContractReview{}\n \t\t\t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "contract-runs-on-readiness-refusal",
+      "scenario": "Literal refusal with readiness refusal runs no contract review",
+      "step": "Then contract-review-runs-beside-cheap-refusals: no contract_review event is recorded",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2447,6 +2447,9 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t\t}\n \t\t\tif gate, problems, text, ok := readinessRefusal(err); ok {\n \t\t\t\tcheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), items: problems, text: text})\n+\t\t\t\tif allHeldAllowContract(cheap.held[:len(cheap.held)-1]) {\n+\t\t\t\t\t_, _ = sh.contractCheck(ctx, hash, sh.lastObservations)\n+\t\t\t\t}\n \t\t\t} else if err == nil && sh.lastFresh && allHeldAllowContract(cheap.held) {\n \t\t\t\tif _, _, oneTimeOnly := isOneTimeOnlyIntent(sh.root, sh.slug, nil); !oneTimeOnly {\n \t\t\t\t\tkey, kerr := sh.contractKey()\n"
+        }
+      }
+    },
+    {
+      "name": "contract-runs-on-held-rule-refusal",
+      "scenario": "Literal refusal with a held rule refusal runs no contract review",
+      "step": "Then contract-review-runs-beside-cheap-refusals: no contract_review event is recorded",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2447,7 +2447,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t\t}\n \t\t\tif gate, problems, text, ok := readinessRefusal(err); ok {\n \t\t\t\tcheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), items: problems, text: text})\n-\t\t\t} else if err == nil && sh.lastFresh && allHeldAllowContract(cheap.held) {\n+\t\t\t} else if err == nil && sh.lastFresh {\n \t\t\t\tif _, _, oneTimeOnly := isOneTimeOnlyIntent(sh.root, sh.slug, nil); !oneTimeOnly {\n \t\t\t\t\tkey, kerr := sh.contractKey()\n \t\t\t\t\tif kerr != nil {\n"
+        }
+      }
+    }
+  ]
+}

@@ -1,10 +1,16 @@
 package shape
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-verification/verify"
 )
 
 func refusalGates(f *shpFx) [][]string {
@@ -209,4 +215,182 @@ func TestRetryBudgetProgressIsComparedByProblems(t *testing.T) {
 	if !s.refuse("a") {
 		t.Fatalf("budget %+v", s)
 	}
+}
+
+func batchWithControls(base map[string]any, controls string) map[string]any {
+	files := append([]any{}, base["files"].([]any)...)
+	files = append(files, map[string]any{
+		"path":    ".kogen/intents/is-even/controls.json",
+		"content": controls,
+	})
+	return map[string]any{"files": files}
+}
+
+func TestLiteralRefusalWithCleanReadinessRunsContractReview(t *testing.T) {
+	parallel(t)
+	pkg := batchWithControls(shpFiles(), `{"correct":{"files":{"app.txt":"still-red\n"}},"wrong":[]}`)
+	f := newShpFx(t, shpSubmit("c1", pkg), shpSubmit("c2", pkg), shpSubmit("c3", pkg))
+	literal := orderLiteralRefusal()
+	f.Prov.route = func(req map[string]any) *shpStep {
+		if literalRequest(req) {
+			return &literal
+		}
+		return nil
+	}
+	f.Prov.contract = []shpStep{
+		ccReview("r1", ccContradiction()),
+		ccConfirm("v1", ccVerdict(1, "confirmed", "contradicts")),
+		ccReview("r2", ccContradiction()),
+		ccConfirm("v2", ccVerdict(1, "confirmed", "contradicts")),
+	}
+	if _, err := f.shape(orderCodeRequest); err == nil {
+		t.Fatal("a refused package was published")
+	}
+	reqs := f.Prov.requests()
+	if len(reqs) < 2 {
+		t.Fatalf("got %d shaper requests, want at least 2", len(reqs))
+	}
+	fed := shpOutputs(reqs[1])["c1"]
+	li, ci := strings.Index(fed, "Literal check: "), strings.Index(fed, "Contract check: ")
+	if li < 0 || ci < 0 || li >= ci {
+		t.Fatalf("got feedback without Literal check before Contract check:\n%s", fed)
+	}
+	rounds := refusalGates(f)
+	if len(rounds) == 0 || strings.Join(rounds[0], ",") != "literal_check,contract_review" {
+		t.Fatalf("got round 1 gates %v, want [literal_check contract_review]", rounds)
+	}
+	events := f.events()
+	refused := shpNamed(events, "submission_refused")
+	if len(refused) < 2 {
+		t.Fatalf("got %d submission_refused events, want at least 2", len(refused))
+	}
+	shpEq(t, "round 1 shared total", refused[0]["total"], refused[1]["total"])
+	shpEq(t, "total contract_review events", len(shpNamed(events, "contract_review")), 1)
+	shpEq(t, "total wrong_implementation_check events", len(shpNamed(events, "wrong_implementation_check")), 0)
+}
+
+func TestStaticRefusalWithCleanReadinessRunsWrongImplementationAndCachesReview(t *testing.T) {
+	parallel(t)
+	bad1 := shpFiles()
+	bad1["files"].([]any)[2].(map[string]any)["content"] = shpSteps + "\n// BAD\n"
+	round1 := batchWithControls(bad1, `{"correct":{"files":{"app.txt":"still-red\n"}},"wrong":[]}`)
+	bad2 := shpFiles()
+	bad2["files"].([]any)[2].(map[string]any)["content"] = shpSteps + "\n// BAD\n"
+	round2 := batchWithControls(bad2, `{"correct":{"files":{"app.txt":"green\n"}},"wrong":[]}`)
+	f := newShpFx(t, shpSubmit("c1", round1), shpSubmit("c2", round2), shpSubmit("c3", round2), shpSubmit("c4", round2))
+	f.setFeatureReport("pass-report", shpFeature, "PASSED", 0)
+	f.setFeatureReport("report", shpFeature, "FAILED", 1)
+	script := fmt.Sprintf(`#!/bin/sh
+case "$KOGEN_ACCEPTANCE_FEATURES" in */check.feature) : > "$KOGEN_ACCEPTANCE_REPORT"; exit 0;; esac
+if grep -q '^green$' app.txt; then
+  cp '%[1]s/pass-report' "$KOGEN_ACCEPTANCE_REPORT"
+  exit 0
+fi
+cp '%[1]s/report' "$KOGEN_ACCEPTANCE_REPORT"
+exit 1
+`, f.Aux)
+	f.write("accept.sh", script)
+	if err := os.Chmod(filepath.Join(f.Root, "accept.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks:\n    - name: unit\n      run: 'true'\n    - name: steps\n      run: '! grep -q BAD features/steps/is-even__steps.js'\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "static and accept fixture")
+	if _, err := f.shape("Add calc.is_even(n). Non-integers raise TypeError."); err == nil {
+		t.Fatal("a refused package was published")
+	}
+	reqs := f.Prov.requests()
+	if len(reqs) < 2 {
+		t.Fatalf("got %d shaper requests, want at least 2", len(reqs))
+	}
+	fed := shpOutputs(reqs[1])["c1"]
+	si, wi := strings.Index(fed, "Static checks: "), strings.Index(fed, "Wrong-implementation check: ")
+	if si < 0 || wi < 0 || si >= wi {
+		t.Fatalf("got feedback without Static checks before Wrong-implementation check:\n%s", fed)
+	}
+	events := f.events()
+	shpEq(t, "total contract_review events", len(shpNamed(events, "contract_review")), 1)
+	if got := len(shpNamed(events, "wrong_implementation_check")); got < 2 {
+		t.Fatalf("got %d wrong_implementation_check events, want at least 2", got)
+	}
+	if !strings.Contains(f.Stderr.String(), "kogen: contract review reused: review input unchanged") {
+		t.Fatalf("stderr lacked cached contract review reuse:\n%s", f.Stderr.String())
+	}
+}
+
+func TestContractReviewDoesNotRunOnReadinessOrHeldRuleRefusal(t *testing.T) {
+	parallel(t)
+	t.Run("readiness refusal", func(t *testing.T) {
+		parallel(t)
+		pkg := shpFiles()
+		f := newShpFx(t, shpSubmit("c1", pkg), shpSubmit("c2", pkg), shpSubmit("c3", pkg))
+		literal := orderLiteralRefusal()
+		f.Prov.route = func(req map[string]any) *shpStep {
+			if literalRequest(req) {
+				return &literal
+			}
+			return nil
+		}
+		f.Prov.contract = []shpStep{
+			ccReview("r1", ccContradiction()),
+			ccConfirm("v1", ccVerdict(1, "confirmed", "contradicts")),
+		}
+		f.setReport("UNDEFINED", 1)
+		if _, err := f.shape(orderCodeRequest); err == nil {
+			t.Fatal("a refused package was published")
+		}
+		events := f.events()
+		shpEq(t, "contract_review events", len(shpNamed(events, "contract_review")), 0)
+		shpEq(t, "wrong_implementation_check events", len(shpNamed(events, "wrong_implementation_check")), 0)
+		fed := shpOutputs(f.Prov.requests()[1])["c1"]
+		if !strings.Contains(fed, "Literal check: ") || !strings.Contains(fed, "not ready:") {
+			t.Fatalf("got feedback lacking Literal check and not ready:\n%s", fed)
+		}
+	})
+
+	t.Run("held rule refusal", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t)
+		literal := orderLiteralRefusal()
+		f.Prov.route = func(req map[string]any) *shpStep {
+			if literalRequest(req) {
+				return &literal
+			}
+			return nil
+		}
+		f.Prov.contract = []shpStep{
+			ccReview("r1", ccContradiction()),
+			ccConfirm("v1", ccVerdict(1, "confirmed", "contradicts")),
+		}
+		sh := f.shaping()
+		sh.request = orderCodeRequest
+		sh.role = sh.cfg.Models["shape"]
+		sh.started = time.Now()
+		sh.submissions = 1
+		sh.contractSessions = map[string]int{}
+		sh.contractChecked = map[string]bool{}
+		sh.contractRefused = map[string]contractConfirmed{}
+		sh.rd = &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: sh.cfg, Tools: fixtureTools(f.S), Evidence: sh.ev}
+		var files []string
+		for _, file := range shpFiles()["files"].([]any) {
+			m := file.(map[string]any)
+			p, content := m["path"].(string), m["content"].(string)
+			if strings.HasSuffix(p, "/intent.md") {
+				content = strings.Replace(content,
+					"- Non-integers raise TypeError. (source: request)",
+					"- Non-integers raise TypeError. (evidence: no/such/file.go) (source: request)", 1)
+			}
+			sh.proposed[p] = content
+			files = append(files, p)
+		}
+		if _, _, err := sh.checkSubmission(context.Background(), files); err != nil {
+			t.Fatal(err)
+		}
+		if sh.ready != nil || sh.lastFresh {
+			t.Fatalf("got ready=%v lastFresh=%v after refused submission, want nil and false", sh.ready, sh.lastFresh)
+		}
+		events := f.events()
+		shpEq(t, "contract_review events", len(shpNamed(events, "contract_review")), 0)
+		shpEq(t, "wrong_implementation_check events", len(shpNamed(events, "wrong_implementation_check")), 0)
+	})
 }

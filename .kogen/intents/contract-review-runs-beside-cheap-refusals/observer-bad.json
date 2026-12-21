@@ -1,0 +1,8 @@
+{
+  "first_feedback": "Contract check: 1 acceptance expectation(s) contradict the Intent\n\nLiteral check: 1 required literal values are not carried",
+  "round1_contract_reviews": 1,
+  "round1_wrong_impl_checks": 0,
+  "total_contract_reviews": 1,
+  "round1_refusal_totals": [1, 2],
+  "round1_refusal_gates": ["contract_review", "literal_check"]
+}

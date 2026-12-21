@@ -2427,10 +2427,16 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	sh.progress("kogen: checking readiness")
 	if len(cheap.held) > 0 {
 		// Readiness does not depend on the cheap gates: a refusal of it is reported with theirs.
-		// Any other result is not acknowledged and leaves the cheap refusals alone. A package the
-		// contract review already refused was ready, so it is not checked again.
+		// When every held refusal is from the cheap static or model gates and readiness returns a
+		// fresh certification with no refusal, contract review and wrong-implementation checks run
+		// too so any refusal joins the same round. Prior readiness state is always restored so no
+		// refused submission is acknowledged. A package the contract review already refused was
+		// ready, so it is not checked again.
 		if !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == contractGate }) {
 			ready, path, toolchain := sh.ready, sh.lastObservationsPath, sh.readyToolchain
+			defer func() {
+				sh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, ""
+			}()
 			// The feedback is already decided by the held refusals: an overlapped acceptance
 			// timeout is neither repeated nor reported.
 			skipTimeout := false
@@ -2442,12 +2448,46 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			}
 			cert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)
 			sh.applyCertification(cert)
-			sh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, ""
 			if skipTimeout {
 				err = nil
 			}
 			if gate, problems, text, ok := readinessRefusal(err); ok {
 				cheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), items: problems, text: text})
+			} else if err == nil && sh.lastFresh && cheapAllowsContractReview(cheap.held) {
+				if _, _, oneTimeOnly := isOneTimeOnlyIntent(sh.root, sh.slug, nil); !oneTimeOnly {
+					key, kerr := sh.contractKey()
+					if kerr != nil {
+						return "", outcome{}, kerr
+					}
+					checkedKey := sh.contractCheckedKey(key)
+					if !sh.contractChecked[checkedKey] {
+						confirmed, cerr := sh.runContractAndControls(ctx, key, hash)
+						if cerr != nil {
+							return "", outcome{}, cerr
+						}
+						if !confirmed.empty() {
+							lines := confirmed.all()
+							confirmed.path = sh.lastObservationsPath
+							if sh.contractRefused == nil {
+								sh.contractRefused = map[string]contractConfirmed{}
+							}
+							sh.contractRefused[hash] = confirmed
+							sh.contractLines = lines
+							cheap.held = append(cheap.held, heldRefusal{
+								path:     confirmed.path,
+								gate:     contractGate,
+								problems: cutProblems(lines),
+								items:    lines,
+								text:     contractFeedback(confirmed),
+							})
+						} else {
+							if sh.contractChecked == nil {
+								sh.contractChecked = map[string]bool{}
+							}
+							sh.contractChecked[checkedKey] = true
+						}
+					}
+				}
 			}
 		}
 		text, out, _ := sh.settleHeld(cheap.held)
@@ -2473,33 +2513,8 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	checkedKey := sh.contractCheckedKey(key)
 	if sh.lastFresh && !sh.contractChecked[checkedKey] {
 		beforeContract := sh.ready
-		var confirmed contractConfirmed
-		if err := sh.ev.Timed("contract", func() (err error) {
-			if cached, ok := sh.contractReviews[key]; ok {
-				sh.reviewProps = slices.Clone(cached.reviewProps)
-				sh.requiredControls = slices.Clone(cached.requiredControls)
-				sh.progress("kogen: contract review reused: review input unchanged")
-			} else {
-				if confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {
-					return err
-				}
-				if confirmed.empty() && !confirmed.incomplete {
-					if sh.contractReviews == nil {
-						sh.contractReviews = map[string]cleanContractReview{}
-					}
-					sh.contractReviews[key] = cleanContractReview{
-						reviewProps:      slices.Clone(sh.reviewProps),
-						requiredControls: slices.Clone(sh.requiredControls),
-					}
-				}
-			}
-			if confirmed.empty() {
-				confirmed, err = sh.wrongImplementationCheck(ctx, hash)
-			} else {
-				confirmed, err = sh.withControlsProblems(confirmed)
-			}
-			return err
-		}); err != nil {
+		confirmed, err := sh.runContractAndControls(ctx, key, hash)
+		if err != nil {
 			return "", outcome{}, err
 		}
 		if !confirmed.empty() {
@@ -2507,10 +2522,16 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			// The refused candidate supplies no readiness evidence and is never acknowledged.
 			sh.ready = nil
 			confirmed.path = sh.lastObservationsPath
+			if sh.contractRefused == nil {
+				sh.contractRefused = map[string]contractConfirmed{}
+			}
 			sh.contractRefused[hash] = confirmed
 			sh.contractLines = lines
 			sh.refusedWithPath(contractGate, lines, confirmed.path)
 			return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil
+		}
+		if sh.contractChecked == nil {
+			sh.contractChecked = map[string]bool{}
 		}
 		sh.contractChecked[checkedKey] = true
 		if sh.ready != beforeContract {
@@ -2530,6 +2551,48 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		sh.readinessReview = &readinessReview{ready: sh.ready, packageHash: hash, evidenceHash: evidenceHash}
 	}
 	return text, result, nil
+}
+
+func cheapAllowsContractReview(held []heldRefusal) bool {
+	for _, h := range held {
+		switch h.gate {
+		case staticGate, "decision_check", "literal_check", "example_check":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (sh *shaping) runContractAndControls(ctx context.Context, key, hash string) (contractConfirmed, error) {
+	var confirmed contractConfirmed
+	err := sh.ev.Timed("contract", func() (err error) {
+		if cached, ok := sh.contractReviews[key]; ok {
+			sh.reviewProps = slices.Clone(cached.reviewProps)
+			sh.requiredControls = slices.Clone(cached.requiredControls)
+			sh.progress("kogen: contract review reused: review input unchanged")
+		} else {
+			if confirmed, err = sh.contractCheck(ctx, hash, sh.lastObservations); err != nil {
+				return err
+			}
+			if confirmed.empty() && !confirmed.incomplete {
+				if sh.contractReviews == nil {
+					sh.contractReviews = map[string]cleanContractReview{}
+				}
+				sh.contractReviews[key] = cleanContractReview{
+					reviewProps:      slices.Clone(sh.reviewProps),
+					requiredControls: slices.Clone(sh.requiredControls),
+				}
+			}
+		}
+		if confirmed.empty() {
+			confirmed, err = sh.wrongImplementationCheck(ctx, hash)
+		} else {
+			confirmed, err = sh.withControlsProblems(confirmed)
+		}
+		return err
+	})
+	return confirmed, err
 }
 
 // readinessRefusal is the gate, problem lines and feedback text of the refusal a readiness error
