@@ -130,6 +130,7 @@ func TestProtectedHistoryProblems(t *testing.T) {
 		intent   string
 		overlay  map[string][]byte
 		wantSub  string
+		wantSubs []string
 		wantNone bool
 	}{
 		{
@@ -141,6 +142,22 @@ func TestProtectedHistoryProblems(t *testing.T) {
 			name:    "undeclared edit is a problem",
 			intent:  "Edit features/steps/setup-merge__steps.js to remove Merge.",
 			wantSub: "submit its complete new content as a file at that path",
+		},
+		{
+			name:   "undeclared unchanged mention is refused with no-change option and existing ways out",
+			intent: "features/steps/setup-merge__steps.js stays as it is.",
+			wantSubs: []string{
+				"features/steps/setup-merge__steps.js belongs to an earlier Intent and is named without a declaration",
+				"to change it, submit its complete new content as a file at that path",
+				`to delete it whole, add the standalone sentence "This change retires features/steps/setup-merge__steps.js."`,
+				"if the text only cites it, name the Intent instead of the file",
+				"if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is",
+			},
+		},
+		{
+			name:     "omitting unchanged earlier file path is not refused",
+			intent:   "Move the other step files to the shared helper.",
+			wantNone: true,
 		},
 		{
 			name:     "whole retirement accepted",
@@ -217,8 +234,13 @@ func TestProtectedHistoryProblems(t *testing.T) {
 				return
 			}
 			joined := strings.Join(got, "\n")
-			if !strings.Contains(joined, tc.wantSub) {
+			if tc.wantSub != "" && !strings.Contains(joined, tc.wantSub) {
 				t.Fatalf("got %q, want substring %q", joined, tc.wantSub)
+			}
+			for _, sub := range tc.wantSubs {
+				if !strings.Contains(joined, sub) {
+					t.Fatalf("got %q, want substring %q", joined, sub)
+				}
 			}
 		})
 	}

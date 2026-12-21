@@ -1,0 +1,51 @@
+{
+  "correct": {
+    "files": {
+      "shape/history.go": {
+        "patch": "diff --git a/shape/history.go b/shape/history.go\n--- a/shape/history.go\n+++ b/shape/history.go\n@@ -167,7 +167,7 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]\n \tfor _, line := range proseDirectiveLines(intentText) {\n \t\tfor _, h := range hist {\n \t\t\tif namesPath(line, h) && !replaced[h] && !retired[h] {\n-\t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if the text only cites it, name the Intent instead of the file\", h, h))\n+\t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is; if the text only cites it, name the Intent instead of the file\", h, h))\n \t\t\t}\n \t\t}\n \t}\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "omits the no-change clause",
+      "scenario": "Refusal for an undeclared earlier file names the no-change option and keeps the three existing ways out",
+      "step": "And undeclared-file-refusal-names-no-change: that refusal tells the shaper to leave the path out of the Intent text when the file needs no change",
+      "files": {
+        "shape/history.go": {
+          "patch": "diff --git a/shape/history.go b/shape/history.go\n--- a/shape/history.go\n+++ b/shape/history.go\n@@ -167,7 +167,7 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]\n \tfor _, line := range proseDirectiveLines(intentText) {\n \t\tfor _, h := range hist {\n \t\t\tif namesPath(line, h) && !replaced[h] && !retired[h] {\n-\t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is; if the text only cites it, name the Intent instead of the file\", h, h))\n+\t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if the text only cites it, name the Intent instead of the file\", h, h))\n \t\t\t}\n \t\t}\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "drops one of the three existing ways out",
+      "scenario": "Refusal for an undeclared earlier file names the no-change option and keeps the three existing ways out",
+      "step": "Then undeclared-file-refusal-names-no-change: the refusal for naming \"features/steps/alpha__driver.js\" without a declaration starts with \"belongs to an earlier Intent and is named without a declaration\" and keeps all three existing ways out",
+      "files": {
+        "shape/history.go": {
+          "patch": "diff --git a/shape/history.go b/shape/history.go\n--- a/shape/history.go\n+++ b/shape/history.go\n@@ -167,7 +167,7 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]\n \tfor _, line := range proseDirectiveLines(intentText) {\n \t\tfor _, h := range hist {\n \t\t\tif namesPath(line, h) && !replaced[h] && !retired[h] {\n-\t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is; if the text only cites it, name the Intent instead of the file\", h, h))\n+\t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is\", h, h))\n \t\t\t}\n \t\t}\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "refuses an Intent text that does not name the earlier file",
+      "scenario": "Omitting an unchanged earlier file path is not refused while naming it without a declaration still is",
+      "step": "Then undeclared-file-refusal-names-no-change: an Intent text that does not name \"features/steps/alpha__driver.js\" is not refused for it",
+      "files": {
+        "shape/history.go": {
+          "patch": "diff --git a/shape/history.go b/shape/history.go\n--- a/shape/history.go\n+++ b/shape/history.go\n@@ -166,7 +166,7 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]\n \t}\n \tfor _, line := range proseDirectiveLines(intentText) {\n \t\tfor _, h := range hist {\n-\t\t\tif namesPath(line, h) && !replaced[h] && !retired[h] {\n+\t\t\tif !replaced[h] && !retired[h] {\n \t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is; if the text only cites it, name the Intent instead of the file\", h, h))\n \t\t\t}\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "stops refusing an Intent text that names an earlier file without a declaration",
+      "scenario": "Omitting an unchanged earlier file path is not refused while naming it without a declaration still is",
+      "step": "And undeclared-file-refusal-names-no-change: an Intent text that names \"features/steps/alpha__driver.js\" without a declaration is still refused",
+      "files": {
+        "shape/history.go": {
+          "patch": "diff --git a/shape/history.go b/shape/history.go\n--- a/shape/history.go\n+++ b/shape/history.go\n@@ -167,7 +167,7 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]\n \tfor _, line := range proseDirectiveLines(intentText) {\n \t\tfor _, h := range hist {\n \t\t\tif namesPath(line, h) && !replaced[h] && !retired[h] {\n-\t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is; if the text only cites it, name the Intent instead of the file\", h, h))\n+\t\t\t\t_ = h\n \t\t\t}\n \t\t}\n \t}\n"
+        }
+      }
+    }
+  ]
+}

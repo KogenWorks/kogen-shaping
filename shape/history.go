@@ -167,7 +167,7 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]
 	for _, line := range proseDirectiveLines(intentText) {
 		for _, h := range hist {
 			if namesPath(line, h) && !replaced[h] && !retired[h] {
-				problems = append(problems, fmt.Sprintf("%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \"This change retires %s.\"; if the text only cites it, name the Intent instead of the file", h, h))
+				problems = append(problems, fmt.Sprintf("%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \"This change retires %s.\"; if the text only cites it, name the Intent instead of the file; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is", h, h))
 			}
 		}
 	}

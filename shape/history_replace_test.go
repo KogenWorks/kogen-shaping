@@ -51,6 +51,9 @@ func TestShapeDeclaredEditOfAnEarlierIntentFileEndsReadyAndIsOnTheCard(t *testin
 	if !anyContains(f.allToolOutputs(), oldCalcSteps+" belongs to an earlier Intent and is named without a declaration") {
 		t.Fatalf("the undeclared edit was not returned to the shaper: %q", f.allToolOutputs())
 	}
+	if !anyContains(f.allToolOutputs(), "if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is") {
+		t.Fatalf("the undeclared edit refusal did not name the no-change option: %q", f.allToolOutputs())
+	}
 	shpEq(t, "earlier file", f.read(oldCalcSteps), before)
 	rows := f.read(".kogen/intents/is-even/protected-changes.json")
 	for _, want := range []string{`"path": "` + oldCalcSteps + `"`, base64.StdEncoding.EncodeToString([]byte(before)), base64.StdEncoding.EncodeToString([]byte(newSteps))} {
