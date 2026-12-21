@@ -1,0 +1,323 @@
+package shape
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+func scsprErrText(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if e, ok := sys.AsError(err); ok {
+		if e.Detail != "" {
+			msg += "\n" + e.Detail
+		}
+		if len(e.Lines) > 0 {
+			msg += "\n" + strings.Join(e.Lines, "\n")
+		}
+	}
+	return msg
+}
+
+func scsprAlphaScript(target, startsLog, baseLog string) string {
+	return fmt.Sprintf(`#!/bin/sh
+echo start >> '%[2]s'
+if [ ! -f '%[1]s' ]; then
+  echo absent >> '%[3]s'
+  exit 0
+fi
+echo present >> '%[3]s'
+count=$(grep -c 'Alpha' '%[1]s' || true)
+if [ "$count" -ge 2 ]; then
+  echo "%[1]s:2:2 String \"Alpha\" appears ${count} times"
+  exit 1
+fi
+exit 0
+`, target, startsLog, baseLog)
+}
+
+func scsprAddEarlierIntent(write func(string, string), target, before string) {
+	write(".kogen/intents/old/intent.md", "# Old check helper\n\nSlug: old\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/old/acceptance.feature\n- "+target+"\n\nOld helper.\n\n## Decisions\n- Keep old helper. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old helper: test (scenario)\n\n## Feasibility\n- none\n")
+	write(".kogen/intents/old/acceptance.feature", "Feature: Old\n  Scenario: Check\n    Then old: check\n")
+	write(target, before)
+}
+
+func scsprFirstCheck(ev map[string]any) (string, string) {
+	checks, _ := ev["checks"].([]any)
+	if len(checks) == 0 {
+		return "", ""
+	}
+	c, _ := checks[0].(map[string]any)
+	name, _ := c["name"].(string)
+	status, _ := c["status"].(string)
+	return name, status
+}
+
+func scsprRecordOutcome(root, slug string) string {
+	b, err := os.ReadFile(staticRecordPath(root, slug))
+	if err != nil {
+		return ""
+	}
+	var rec staticRecord
+	if json.Unmarshal(b, &rec) != nil {
+		return ""
+	}
+	return rec.Outcome
+}
+
+func TestStaticChecksSeeProtectedReplacementsObservation(t *testing.T) {
+	outPath := os.Getenv("SCSPR_OUT")
+	if outPath == "" {
+		t.Fatal("SCSPR_OUT must be set")
+	}
+
+	const (
+		target     = "features/steps/old__driver/check.exs"
+		beforeText = "line 1\n"
+		afterThree = "Alpha\nAlpha\nAlpha\n"
+		afterOne   = "Alpha\n"
+		checkName  = "alpha-lint"
+		request    = "Add calc.is_even(n). Non-integers raise TypeError."
+	)
+
+	pkgWith := func(after string) map[string]any {
+		base := isEvenWith("Update " + target + ".")
+		files := append([]any{}, base["files"].([]any)...)
+		files = append(files, map[string]any{"path": target, "content": after})
+		return map[string]any{"files": files}
+	}
+
+	setupShp := func(scriptBody string, steps ...shpStep) (*shpFx, string, string) {
+		f := newShpFx(t, steps...)
+		startsLog := filepath.Join(f.Aux, "starts.log")
+		baseLog := filepath.Join(f.Aux, "base.log")
+		scsprAddEarlierIntent(f.write, target, beforeText)
+		if scriptBody == "" {
+			scriptBody = scsprAlphaScript(target, startsLog, baseLog)
+		} else {
+			scriptBody = fmt.Sprintf("#!/bin/sh\necho start >> '%s'\n%s\n", startsLog, scriptBody)
+		}
+		f.write("check.sh", scriptBody)
+		if err := os.Chmod(filepath.Join(f.Root, "check.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks:\n    - name: "+checkName+"\n      run: sh check.sh\n  acceptance:\n    run: sh accept.sh\n    steps_dir: features/steps\n")
+		f.git("add", "-A")
+		f.git("commit", "-qm", "scspr fixture")
+		return f, startsLog, baseLog
+	}
+
+	// Case 1a: round 1 alone is refused, attributable, base passes, nothing published, checkout untouched.
+	f1, _, baseLog1 := setupShp("", shpSubmit("s1", pkgWith(afterThree)), shpAck("s2"))
+	exit1, _ := f1.shape(request)
+	r1Published := exit1 == 0 && f1.exists(".kogen/intents/is-even/intent.md")
+	r1Feedback := ""
+	for _, req := range shpShaperRequests(f1.Prov.requests()) {
+		if out, ok := shpOutputs(req)["s1"]; ok {
+			r1Feedback = out
+			break
+		}
+	}
+	r1Events := shpNamed(f1.events(), "static_checks")
+	r1CheckName, r1CheckStatus := "", ""
+	if len(r1Events) > 0 {
+		r1CheckName, r1CheckStatus = scsprFirstCheck(r1Events[0])
+	}
+	r1BaseLogBytes, _ := os.ReadFile(baseLog1)
+	r1BaseLog := string(r1BaseLogBytes)
+	r1Checkout := f1.read(target)
+
+	// Case 1b: round 1 fails, round 2 updates replacement to 1 Alpha -> passes on kept copy and publishes.
+	f2, _, _ := setupShp("", shpSubmit("s1", pkgWith(afterThree)), shpSubmit("s2", replacementOf(target, afterOne)), shpAck("s3"))
+	exit2, err2 := f2.shape(request)
+	r2Published := exit2 == 0 && err2 == nil && f2.exists(".kogen/intents/is-even/intent.md")
+	r2Events := shpNamed(f2.events(), "static_checks")
+	r1Dir, r2Dir := "", ""
+	if len(r2Events) >= 1 {
+		r1Dir, _ = r2Events[0]["dir"].(string)
+	}
+	if len(r2Events) >= 2 {
+		r2Dir, _ = r2Events[1]["dir"].(string)
+	}
+	r2Stderr := f2.Stderr.String()
+	r2ReusedCopy := r1Dir != "" && r1Dir == r2Dir &&
+		strings.Contains(r2Stderr, "kogen: static checks: the prepared copy was updated by diff") &&
+		!strings.Contains(r2Stderr, "could not be reused")
+
+	round1AndRound2 := map[string]any{
+		"before_bytes":          beforeText,
+		"round1_exit":           exit1,
+		"round1_published":      r1Published,
+		"round1_feedback":       r1Feedback,
+		"round1_check_name":     r1CheckName,
+		"round1_check_status":   r1CheckStatus,
+		"round1_base_log":       r1BaseLog,
+		"round1_base_passed":    strings.Contains(r1BaseLog, "absent\n"),
+		"round1_checkout_bytes": r1Checkout,
+		"round2_exit":           exit2,
+		"round2_error":          scsprErrText(err2),
+		"round2_published":      r2Published,
+		"round2_outcome":        scsprRecordOutcome(f2.Root, shpSlug),
+		"round1_dir":            r1Dir,
+		"round2_dir":            r2Dir,
+		"round2_stderr":         r2Stderr,
+		"round2_reused_copy":    r2ReusedCopy,
+	}
+
+	// Case 2: removing protected-changes.json in round 2 restores the original file on the kept copy.
+	fRem := staticFx(t, "    - name: "+checkName+"\n      run: 'sh check.sh'\n")
+	remStarts := filepath.Join(fRem.Aux, "starts.log")
+	remBase := filepath.Join(fRem.Aux, "base.log")
+	scsprAddEarlierIntent(fRem.write, target, beforeText)
+	fRem.write("check.sh", scsprAlphaScript(target, remStarts, remBase))
+	if err := os.Chmod(filepath.Join(fRem.Root, "check.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fRem.git("add", "-A")
+	fRem.git("commit", "-qm", "rem fixture")
+	rowJSON, _ := json.Marshal([]replacementRow{{
+		Path:   target,
+		Before: base64.StdEncoding.EncodeToString([]byte(beforeText)),
+		After:  base64.StdEncoding.EncodeToString([]byte(afterThree)),
+	}})
+	fRem.write(protectedChangesPath(approveSlug), string(rowJSON)+"\n")
+	remCfg, err := project.LoadConfig(fRem.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remS, _, _ := fRem.session()
+	var remProg1, remProg2 []string
+	remRD := &verify.Readiness{Root: fRem.Root, Repo: fRem.Repo, Config: remCfg}
+	remHead := fRem.Repo.Head()
+	remTree1, err := fRem.Repo.Tree(remHead, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gRem := newStaticGateRunner(remS, fRem.Repo, remRD, remCfg, fRem.Root, approveSlug, func(l string) { remProg1 = append(remProg1, l) })
+	gRem.keepCopy = true
+	remRun1, err := gRem.run(context.Background(), remHead, remTree1, "sha1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(fRem.Root, filepath.FromSlash(protectedChangesPath(approveSlug)))); err != nil {
+		t.Fatal(err)
+	}
+	remTree2, err := fRem.Repo.Tree(remHead, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gRem.kept = remRun1.kept
+	gRem.progress = func(l string) { remProg2 = append(remProg2, l) }
+	remRun2, err := gRem.run(context.Background(), remHead, remTree2, "sha2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseStaticCopy(remRD, remRun2.kept)
+	remProg2Text := strings.Join(remProg2, "\n")
+	removedReplacement := map[string]any{
+		"before_bytes":        beforeText,
+		"checkout_bytes":      fRem.read(target),
+		"round1_dir":          remRun1.Dir,
+		"round2_dir":          remRun2.Dir,
+		"round1_check_name":   remRun1.Checks[0].Name,
+		"round1_check_status": remRun1.Checks[0].Status,
+		"round2_check_name":   remRun2.Checks[0].Name,
+		"round2_check_status": remRun2.Checks[0].Status,
+		"round2_progress":     remProg2Text,
+		"round2_reused_copy":  remRun1.Dir != "" && remRun1.Dir == remRun2.Dir && strings.Contains(remProg2Text, "kogen: static checks: the prepared copy was updated by diff") && !strings.Contains(remProg2Text, "could not be reused"),
+	}
+
+	// Case 3: Approve with no recorded static result refuses the round 1 failing replacement package.
+	fApp := staticFx(t, "    - name: "+checkName+"\n      run: 'sh check.sh'\n")
+	appStarts := filepath.Join(fApp.Aux, "starts.log")
+	appBase := filepath.Join(fApp.Aux, "base.log")
+	scsprAddEarlierIntent(fApp.write, target, beforeText)
+	fApp.write("check.sh", scsprAlphaScript(target, appStarts, appBase))
+	if err := os.Chmod(filepath.Join(fApp.Root, "check.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fApp.git("add", "-A")
+	fApp.git("commit", "-qm", "approve fixture")
+	fApp.write(protectedChangesPath(approveSlug), string(rowJSON)+"\n")
+	_ = os.Remove(staticRecordPath(fApp.Root, approveSlug))
+	appExit, appOut, appErr := fApp.approve(ApproveInput{Hash: fApp.sha(), By: "Fixture"})
+	approveUnrecorded := map[string]any{
+		"exit":     appExit,
+		"stdout":   appOut,
+		"error":    scsprErrText(appErr),
+		"approved": fApp.exists(project.ApprovalPath(fApp.Root, approveSlug)),
+	}
+
+	// Case 4: Passing check that observes the replacement row publishes and starts the check once.
+	passBody := fmt.Sprintf("if [ -f '%[1]s' ] && [ \"$(grep -c 'Alpha' '%[1]s' || true)\" -eq 3 ]; then exit 0; fi\nexit 1", target)
+	fPass, passStarts, _ := setupShp(passBody, shpSubmit("s1", pkgWith(afterThree)), shpAck("s2"))
+	passExit, passErr := fPass.shape(request)
+	passStartsBytes, _ := os.ReadFile(passStarts)
+	passingOnce := map[string]any{
+		"exit":      passExit,
+		"error":     scsprErrText(passErr),
+		"published": passExit == 0 && passErr == nil && fPass.exists(".kogen/intents/is-even/intent.md"),
+		"outcome":   scsprRecordOutcome(fPass.Root, shpSlug),
+		"starts":    strings.Count(string(passStartsBytes), "start\n"),
+	}
+
+	// Case 5: Undecodable protected-changes.json runs static checks as today without error.
+	fBad := staticFx(t, "    - name: "+checkName+"\n      run: 'sh check.sh'\n")
+	badStarts := filepath.Join(fBad.Aux, "starts.log")
+	badBase := filepath.Join(fBad.Aux, "base.log")
+	scsprAddEarlierIntent(fBad.write, target, beforeText)
+	fBad.write("check.sh", scsprAlphaScript(target, badStarts, badBase))
+	if err := os.Chmod(filepath.Join(fBad.Root, "check.sh"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fBad.git("add", "-A")
+	fBad.git("commit", "-qm", "undecodable fixture")
+	fBad.write(protectedChangesPath(approveSlug), `[{"path":"`+target+`","before":"!!!","after":"!!!"}]`+"\n")
+	badCfg, err := project.LoadConfig(fBad.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badS, _, _ := fBad.session()
+	badHead := fBad.Repo.Head()
+	badTree, err := fBad.Repo.Tree(badHead, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gBad := newStaticGateRunner(badS, fBad.Repo, &verify.Readiness{Root: fBad.Root, Repo: fBad.Repo, Config: badCfg}, badCfg, fBad.Root, approveSlug, func(string) {})
+	badRun, badErr := gBad.run(context.Background(), badHead, badTree, "sha-bad")
+	badOutcome := ""
+	if badRun != nil {
+		badOutcome = badRun.Outcome
+	}
+	undecodableRows := map[string]any{
+		"error":   scsprErrText(badErr),
+		"outcome": badOutcome,
+	}
+
+	out := map[string]any{
+		"round1_and_round2":   round1AndRound2,
+		"removed_replacement": removedReplacement,
+		"approve_unrecorded":  approveUnrecorded,
+		"passing_once":        passingOnce,
+		"undecodable_rows":    undecodableRows,
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -832,6 +833,16 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	}
 	run.Dir = dir
 	run.CopyMS = time.Since(copyStart).Milliseconds()
+	replaced, restore, err := g.applyReplacements(dir)
+	defer restore()
+	if err != nil {
+		return nil, err
+	}
+	if len(replaced) > 0 {
+		paths = append(slices.Clone(paths), replaced...)
+		sort.Strings(paths)
+		paths = slices.Compact(paths)
+	}
 	shaped, err := readShaped(dir, paths)
 	if err != nil {
 		return nil, err
@@ -992,6 +1003,102 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		}
 	}
 	return run, nil
+}
+
+// decodedReplacements are the rows of the Intent's protected-changes.json with their bytes decoded.
+// A missing proposal, or one with an undecodable row, has none: its own checks report it.
+func (g *staticGateRunner) decodedReplacements() (paths []string, contents [][]byte) {
+	diff, err := (&project.Intent{Root: g.root, Slug: g.slug}).ProtectedDiff()
+	if err != nil || diff == nil {
+		return nil, nil
+	}
+	rows, err := replacementRows(diff)
+	if err != nil {
+		return nil, nil
+	}
+	for _, r := range rows {
+		after, err := base64.StdEncoding.DecodeString(r.After)
+		if err != nil || !filepath.IsLocal(r.Path) || slices.Contains(strings.Split(r.Path, "/"), ".git") {
+			return nil, nil
+		}
+		paths = append(paths, r.Path)
+		contents = append(contents, after)
+	}
+	return paths, contents
+}
+
+// applyReplacements writes every replacement row into the prepared copy and returns the replaced
+// paths and a restore that puts each path back as the copy held it. restore is always callable.
+func (g *staticGateRunner) applyReplacements(dir string) ([]string, func(), error) {
+	type original struct {
+		target  string
+		content []byte
+		mode    fs.FileMode
+		link    string
+		kind    int // 0 absent, 1 regular, 2 symlink
+	}
+	var saved []original
+	restore := func() {
+		for i := len(saved) - 1; i >= 0; i-- {
+			o := saved[i]
+			_ = os.Remove(o.target)
+			switch o.kind {
+			case 1:
+				_ = os.MkdirAll(filepath.Dir(o.target), 0o755)
+				if os.WriteFile(o.target, o.content, o.mode) == nil {
+					_ = os.Chmod(o.target, o.mode)
+				}
+			case 2:
+				_ = os.Symlink(o.link, o.target)
+			}
+		}
+	}
+	paths, contents := g.decodedReplacements()
+	var applied []string
+	for i, p := range paths {
+		target, err := copyTarget(dir, p)
+		if err != nil {
+			return nil, restore, err
+		}
+		o := original{target: target}
+		if fi, err := os.Lstat(target); err == nil {
+			switch {
+			case fi.Mode().IsRegular():
+				o.kind, o.mode = 1, fi.Mode().Perm()
+				if o.content, err = os.ReadFile(target); err != nil {
+					return nil, restore, err
+				}
+			case fi.Mode()&fs.ModeSymlink != 0:
+				o.kind = 2
+				if o.link, err = os.Readlink(target); err != nil {
+					return nil, restore, err
+				}
+			default:
+				return nil, restore, fmt.Errorf("static checks: %s is not a file in the prepared copy", p)
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, restore, err
+		}
+		saved = append(saved, o)
+		if err := os.Remove(target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, restore, err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return nil, restore, err
+		}
+		mode := fs.FileMode(0o644)
+		if o.kind == 1 {
+			mode = o.mode
+		}
+		if err := os.WriteFile(target, contents[i], mode); err != nil {
+			return nil, restore, err
+		}
+		if err := os.Chmod(target, mode); err != nil {
+			return nil, restore, err
+		}
+		applied = append(applied, p)
+	}
+	return applied, restore, nil
 }
 
 func listOr(items []string, none string) string {

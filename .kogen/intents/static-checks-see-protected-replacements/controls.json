@@ -1,0 +1,81 @@
+{
+  "correct": {
+    "files": {
+      "shape/static.go": {
+        "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -4,6 +4,7 @@\n \t\"context\"\n \t\"crypto/sha1\"\n \t\"crypto/sha256\"\n+\t\"encoding/base64\"\n \t\"encoding/hex\"\n \t\"encoding/json\"\n \t\"errors\"\n@@ -727,6 +728,114 @@\n \treturn hex.EncodeToString(h.Sum(nil))\n }\n \n+// applyStaticReplacements writes every row of the Intent's protected-changes.json into dir and\n+// returns the replaced paths and a restore function that puts the original tree files back.\n+// A missing or undecodable sidecar is ignored so its own checks report it.\n+func applyStaticReplacements(dir, slug string) ([]string, func() error, error) {\n+\tb, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(protectedChangesPath(slug))))\n+\tif err != nil {\n+\t\treturn nil, nil, nil\n+\t}\n+\trows, err := replacementRows(b)\n+\tif err != nil || len(rows) == 0 {\n+\t\treturn nil, nil, nil\n+\t}\n+\ttype decodedRow struct {\n+\t\tpath  string\n+\t\tafter []byte\n+\t}\n+\tdecoded := make([]decodedRow, 0, len(rows))\n+\tfor _, r := range rows {\n+\t\tif r.Path == \"\" {\n+\t\t\treturn nil, nil, nil\n+\t\t}\n+\t\tif _, err := copyTarget(dir, r.Path); err != nil {\n+\t\t\treturn nil, nil, nil\n+\t\t}\n+\t\tif _, err := base64.StdEncoding.DecodeString(r.Before); err != nil {\n+\t\t\treturn nil, nil, nil\n+\t\t}\n+\t\tafter, err := base64.StdEncoding.DecodeString(r.After)\n+\t\tif err != nil {\n+\t\t\treturn nil, nil, nil\n+\t\t}\n+\t\tdecoded = append(decoded, decodedRow{path: r.Path, after: after})\n+\t}\n+\ttype savedFile struct {\n+\t\ttarget  string\n+\t\texisted bool\n+\t\tcontent []byte\n+\t\tmode    fs.FileMode\n+\t}\n+\tsaved := make([]savedFile, 0, len(decoded))\n+\trestore := func() error {\n+\t\tvar errs []error\n+\t\tfor i := len(saved) - 1; i >= 0; i-- {\n+\t\t\ts := saved[i]\n+\t\t\tif !s.existed {\n+\t\t\t\tif err := os.Remove(s.target); err != nil && !errors.Is(err, fs.ErrNotExist) {\n+\t\t\t\t\terrs = append(errs, err)\n+\t\t\t\t}\n+\t\t\t\tcontinue\n+\t\t\t}\n+\t\t\tif err := os.MkdirAll(filepath.Dir(s.target), 0o755); err != nil {\n+\t\t\t\terrs = append(errs, err)\n+\t\t\t\tcontinue\n+\t\t\t}\n+\t\t\tif err := os.WriteFile(s.target, s.content, s.mode); err != nil {\n+\t\t\t\terrs = append(errs, err)\n+\t\t\t\tcontinue\n+\t\t\t}\n+\t\t\tif err := os.Chmod(s.target, s.mode); err != nil {\n+\t\t\t\terrs = append(errs, err)\n+\t\t\t}\n+\t\t}\n+\t\treturn errors.Join(errs...)\n+\t}\n+\treplaced := make([]string, 0, len(decoded))\n+\tfor _, d := range decoded {\n+\t\ttarget, err := copyTarget(dir, d.path)\n+\t\tif err != nil {\n+\t\t\t_ = restore()\n+\t\t\treturn nil, nil, nil\n+\t\t}\n+\t\tmode := fs.FileMode(0o644)\n+\t\tfi, err := os.Lstat(target)\n+\t\tswitch {\n+\t\tcase err == nil && fi.Mode().IsRegular():\n+\t\t\torigBytes, readErr := os.ReadFile(target)\n+\t\t\tif readErr != nil {\n+\t\t\t\t_ = restore()\n+\t\t\t\treturn nil, nil, readErr\n+\t\t\t}\n+\t\t\tmode = fi.Mode().Perm()\n+\t\t\tsaved = append(saved, savedFile{target: target, existed: true, content: origBytes, mode: mode})\n+\t\tcase errors.Is(err, fs.ErrNotExist):\n+\t\t\tsaved = append(saved, savedFile{target: target, existed: false})\n+\t\tcase err == nil:\n+\t\t\t_ = restore()\n+\t\t\treturn nil, nil, nil\n+\t\tdefault:\n+\t\t\t_ = restore()\n+\t\t\treturn nil, nil, err\n+\t\t}\n+\t\tif err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {\n+\t\t\t_ = restore()\n+\t\t\treturn nil, nil, err\n+\t\t}\n+\t\tif err := os.WriteFile(target, d.after, mode); err != nil {\n+\t\t\t_ = restore()\n+\t\t\treturn nil, nil, err\n+\t\t}\n+\t\tif err := os.Chmod(target, mode); err != nil {\n+\t\t\t_ = restore()\n+\t\t\treturn nil, nil, err\n+\t\t}\n+\t\treplaced = append(replaced, d.path)\n+\t}\n+\treturn replaced, restore, nil\n+}\n+\n // run checks the candidate tree: sha is the hash of the package it holds.\n func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*staticRun, error) {\n \trun := &staticRun{Head: head, Tree: tree, SHA256: sha, Files: []staticFile{}, Checks: []staticCheck{}}\n@@ -832,6 +941,18 @@\n \t}\n \trun.Dir = dir\n \trun.CopyMS = time.Since(copyStart).Milliseconds()\n+\treplaced, restoreReplacements, err := applyStaticReplacements(dir, g.slug)\n+\tif err != nil {\n+\t\treturn nil, err\n+\t}\n+\tif restoreReplacements != nil {\n+\t\tdefer func() {\n+\t\t\t_ = restoreReplacements()\n+\t\t}()\n+\t\tpaths = append(paths, replaced...)\n+\t\tsort.Strings(paths)\n+\t\tpaths = slices.Compact(paths)\n+\t}\n \tshaped, err := readShaped(dir, paths)\n \tif err != nil {\n \t\treturn nil, err\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "skip-applying-replacements",
+      "scenario": "A failing replacement is refused in round 1 and passes on the kept copy in round 2",
+      "step": "Then static-checks-see-protected-replacements: round 1 is refused naming check \"alpha-lint\" and \"features/steps/old__driver/check.exs\" with output 'check.exs:2:2 String \"Alpha\" appears 3 times' and publishes nothing",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -941,18 +941,6 @@\n \t}\n \trun.Dir = dir\n \trun.CopyMS = time.Since(copyStart).Milliseconds()\n-\treplaced, restoreReplacements, err := applyStaticReplacements(dir, g.slug)\n-\tif err != nil {\n-\t\treturn nil, err\n-\t}\n-\tif restoreReplacements != nil {\n-\t\tdefer func() {\n-\t\t\t_ = restoreReplacements()\n-\t\t}()\n-\t\tpaths = append(paths, replaced...)\n-\t\tsort.Strings(paths)\n-\t\tpaths = slices.Compact(paths)\n-\t}\n \tshaped, err := readShaped(dir, paths)\n \tif err != nil {\n \t\treturn nil, err\n"
+        }
+      }
+    },
+    {
+      "name": "omit-replaced-from-shaped",
+      "scenario": "Removing a replacement in round 2 restores the original file on the kept copy",
+      "step": "Then static-checks-see-protected-replacements: round 1 records check \"alpha-lint\" as \"attributable\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -949,9 +949,7 @@\n \t\tdefer func() {\n \t\t\t_ = restoreReplacements()\n \t\t}()\n-\t\tpaths = append(paths, replaced...)\n-\t\tsort.Strings(paths)\n-\t\tpaths = slices.Compact(paths)\n+\t\t_ = replaced\n \t}\n \tshaped, err := readShaped(dir, paths)\n \tif err != nil {\n"
+        }
+      }
+    },
+    {
+      "name": "leave-replacement-in-kept-copy",
+      "scenario": "Removing a replacement in round 2 restores the original file on the kept copy",
+      "step": "And static-checks-see-protected-replacements: round 2 reuses the kept copy and records check \"alpha-lint\" as \"passed\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -946,9 +946,6 @@\n \t\treturn nil, err\n \t}\n \tif restoreReplacements != nil {\n-\t\tdefer func() {\n-\t\t\t_ = restoreReplacements()\n-\t\t}()\n \t\tpaths = append(paths, replaced...)\n \t\tsort.Strings(paths)\n \t\tpaths = slices.Compact(paths)\n"
+        }
+      }
+    },
+    {
+      "name": "write-replacement-to-checkout",
+      "scenario": "A failing replacement is refused in round 1 and passes on the kept copy in round 2",
+      "step": "And static-checks-see-protected-replacements: the checkout file \"features/steps/old__driver/check.exs\" still has its original bytes after round 1",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -949,6 +949,11 @@\n \t\tdefer func() {\n \t\t\t_ = restoreReplacements()\n \t\t}()\n+\t\tfor _, rp := range replaced {\n+\t\t\tif rb, rerr := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rp))); rerr == nil {\n+\t\t\t\t_ = os.WriteFile(filepath.Join(g.root, filepath.FromSlash(rp)), rb, 0o644)\n+\t\t\t}\n+\t\t}\n \t\tpaths = append(paths, replaced...)\n \t\tsort.Strings(paths)\n \t\tpaths = slices.Compact(paths)\n"
+        }
+      }
+    },
+    {
+      "name": "skip-replacements-in-approve",
+      "scenario": "Approving a package with no recorded static result refuses a failing replacement",
+      "step": "Then static-checks-see-protected-replacements: approval is refused with output 'check.exs:2:2 String \"Alpha\" appears 3 times' and writes no approval",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -941,7 +941,11 @@\n \t}\n \trun.Dir = dir\n \trun.CopyMS = time.Since(copyStart).Milliseconds()\n-\treplaced, restoreReplacements, err := applyStaticReplacements(dir, g.slug)\n+\tvar replaced []string\n+\tvar restoreReplacements func() error\n+\tif g.keepCopy {\n+\t\treplaced, restoreReplacements, err = applyStaticReplacements(dir, g.slug)\n+\t}\n \tif err != nil {\n \t\treturn nil, err\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "fail-on-undecodable-rows",
+      "scenario": "An undecodable protected-changes.json does not break static checks",
+      "step": "Then static-checks-see-protected-replacements: static checks complete without error with outcome \"checked\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -753,7 +753,7 @@\n \t\t\treturn nil, nil, nil\n \t\t}\n \t\tif _, err := base64.StdEncoding.DecodeString(r.Before); err != nil {\n-\t\t\treturn nil, nil, nil\n+\t\t\treturn nil, nil, err\n \t\t}\n \t\tafter, err := base64.StdEncoding.DecodeString(r.After)\n \t\tif err != nil {\n"
+        }
+      }
+    },
+    {
+      "name": "run-check-twice-on-passing-replacement",
+      "scenario": "A passing replacement is published after starting the check once",
+      "step": "Then static-checks-see-protected-replacements: the Intent is published with outcome \"checked\" and the check started 1 time",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -984,6 +984,9 @@\n \t\t\treturn nil\n \t\t}\n \t\tif res.Status == 0 {\n+\t\t\tif len(replaced) > 0 {\n+\t\t\t\t_, _ = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n+\t\t\t}\n \t\t\tc.Status = staticPassed\n \t\t\tif keys[i].tree != \"\" {\n \t\t\t\tg.passes[keys[i]] = staticPass{*c, g.round}\n"
+        }
+      }
+    }
+  ]
+}
