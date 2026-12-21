@@ -247,7 +247,7 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 	// A package that passes the early gates is written, as before, so a stopped shaping keeps
 	// its draft; a package that fails one is never written: it may name files it does not own.
 	if !slices.ContainsFunc(held, func(h heldRefusal) bool {
-		return slices.Contains([]string{"intent", "step_ownership", "retained", "publication", "validation", "protected_history"}, h.gate)
+		return slices.Contains([]string{"intent", "step_ownership", "retained", "publication", "validation", "protected_history", "design_references"}, h.gate)
 	}) {
 		if err := sh.writeAttempt(sortedKeys(sh.proposed)); err != nil {
 			return "", outcome{}, false, err

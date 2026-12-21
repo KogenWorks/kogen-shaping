@@ -1,0 +1,55 @@
+{
+  "correct": {
+    "files": {
+      "shape/design_references.go": "package shape\n\nimport (\n\t\"encoding/json\"\n\t\"errors\"\n\t\"fmt\"\n\t\"io/fs\"\n\t\"os\"\n\t\"path/filepath\"\n\t\"strings\"\n)\n\nconst (\n\tcitedKnowledgeDir = \".kogen/local/knowledge/cited\"\n\tdesignRefFence    = \"kogen-design-reference\"\n)\n\n// DesignReference is one entry in an Intent's kogen-design-reference fenced JSON block.\ntype DesignReference struct {\n\tFile    string `json:\"file\"`\n\tSHA256  string `json:\"sha256\"`\n\tGoverns string `json:\"governs\"`\n\tCapture string `json:\"capture\"`\n}\n\nfunc isCitedImageExt(name string) bool {\n\tswitch strings.ToLower(filepath.Ext(name)) {\n\tcase \".png\", \".jpg\", \".jpeg\", \".webp\", \".gif\", \".svg\":\n\t\treturn true\n\t}\n\treturn false\n}\n\nfunc citedImageFiles(root string) (map[string]string, []string, error) {\n\tdir := filepath.Join(root, citedKnowledgeDir)\n\tentries, err := os.ReadDir(dir)\n\tif errors.Is(err, fs.ErrNotExist) {\n\t\treturn nil, nil, nil\n\t}\n\tif err != nil {\n\t\treturn nil, nil, err\n\t}\n\thashes := map[string]string{}\n\tvar names []string\n\tfor _, e := range entries {\n\t\tif e.IsDir() || !isCitedImageExt(e.Name()) {\n\t\t\tcontinue\n\t\t}\n\t\tb, err := os.ReadFile(filepath.Join(dir, e.Name()))\n\t\tif err != nil {\n\t\t\treturn nil, nil, err\n\t\t}\n\t\thashes[e.Name()] = ContentHash(b)\n\t\tnames = append(names, e.Name())\n\t}\n\treturn hashes, names, nil\n}\n\nfunc parseDesignReferenceBlocks(text string) (blocks []string, unclosed bool) {\n\tlines := strings.Split(text, \"\\n\")\n\tinFence := false\n\tcollecting := false\n\tvar cur []string\n\tfor _, raw := range lines {\n\t\tline := strings.TrimSpace(raw)\n\t\tif !inFence {\n\t\t\tif strings.HasPrefix(line, \"```\") {\n\t\t\t\tinFence = true\n\t\t\t\tinfo := strings.TrimSpace(strings.TrimPrefix(line, \"```\"))\n\t\t\t\tif info == designRefFence {\n\t\t\t\t\tcollecting = true\n\t\t\t\t\tcur = nil\n\t\t\t\t}\n\t\t\t}\n\t\t\tcontinue\n\t\t}\n\t\tif line == \"```\" {\n\t\t\tif collecting {\n\t\t\t\tblocks = append(blocks, strings.Join(cur, \"\\n\"))\n\t\t\t\tcollecting = false\n\t\t\t\tcur = nil\n\t\t\t}\n\t\t\tinFence = false\n\t\t\tcontinue\n\t\t}\n\t\tif collecting {\n\t\t\tcur = append(cur, raw)\n\t\t}\n\t}\n\tif collecting {\n\t\tunclosed = true\n\t}\n\treturn blocks, unclosed\n}\n\nfunc parseDesignReferences(text string) ([]DesignReference, bool, []string) {\n\tblocks, unclosed := parseDesignReferenceBlocks(text)\n\tif unclosed {\n\t\treturn nil, true, []string{\"kogen-design-reference block is not closed\"}\n\t}\n\tif len(blocks) == 0 {\n\t\treturn nil, false, nil\n\t}\n\tif len(blocks) > 1 {\n\t\treturn nil, true, []string{\"intent.md must carry at most one kogen-design-reference block\"}\n\t}\n\tvar refs []DesignReference\n\tif err := json.Unmarshal([]byte(blocks[0]), &refs); err != nil {\n\t\treturn nil, true, []string{\"kogen-design-reference block must be a JSON array of objects: \" + err.Error()}\n\t}\n\treturn refs, true, nil\n}\n\nfunc validCaptureName(capture string) bool {\n\tc := strings.TrimSpace(capture)\n\tif c == \"\" || c == \".\" || c == \"..\" || strings.ContainsAny(c, \"/\\\\\") {\n\t\treturn false\n\t}\n\treturn filepath.Base(c) == c\n}\n\nfunc designReferenceProblems(root, intentText string) ([]string, error) {\n\thashes, names, err := citedImageFiles(root)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\tif len(names) == 0 {\n\t\treturn nil, nil\n\t}\n\trefs, present, problems := parseDesignReferences(intentText)\n\tif len(problems) > 0 {\n\t\treturn problems, nil\n\t}\n\tif !present {\n\t\tfor _, name := range names {\n\t\t\tproblems = append(problems, fmt.Sprintf(\"missing kogen-design-reference entry for %s (add one fenced kogen-design-reference JSON array block with file, sha256, governs and capture)\", name))\n\t\t}\n\t\treturn problems, nil\n\t}\n\tseen := map[string]bool{}\n\tfor _, r := range refs {\n\t\tfile := strings.TrimSpace(r.File)\n\t\tif file == \"\" {\n\t\t\tproblems = append(problems, \"kogen-design-reference entry has blank file name\")\n\t\t\tcontinue\n\t\t}\n\t\tif seen[file] {\n\t\t\tproblems = append(problems, fmt.Sprintf(\"duplicate kogen-design-reference entry for %s\", file))\n\t\t\tcontinue\n\t\t}\n\t\tseen[file] = true\n\t\twantHash, ok := hashes[file]\n\t\tif !ok {\n\t\t\tproblems = append(problems, fmt.Sprintf(\"kogen-design-reference names %s which is not a cited image in %s\", file, citedKnowledgeDir))\n\t\t\tcontinue\n\t\t}\n\t\tif r.SHA256 != wantHash {\n\t\t\tproblems = append(problems, fmt.Sprintf(\"kogen-design-reference sha256 mismatch for %s\", file))\n\t\t}\n\t\tif strings.TrimSpace(r.Governs) == \"\" {\n\t\t\tproblems = append(problems, fmt.Sprintf(\"kogen-design-reference governs must not be blank for %s\", file))\n\t\t}\n\t\tif !validCaptureName(r.Capture) {\n\t\t\tproblems = append(problems, fmt.Sprintf(\"kogen-design-reference capture must be a file name without path for %s\", file))\n\t\t}\n\t}\n\tfor _, name := range names {\n\t\tif !seen[name] {\n\t\t\tproblems = append(problems, fmt.Sprintf(\"missing kogen-design-reference entry for %s\", name))\n\t\t}\n\t}\n\treturn problems, nil\n}\n\nfunc designReferenceCardLines(intentText string) []string {\n\trefs, present, problems := parseDesignReferences(intentText)\n\tif !present || len(problems) > 0 || len(refs) == 0 {\n\t\treturn nil\n\t}\n\tlines := []string{\"Design references\"}\n\tfor _, r := range refs {\n\t\tif name := strings.TrimSpace(r.File); name != \"\" {\n\t\t\tlines = append(lines, \"  - \"+name)\n\t\t}\n\t}\n\tif len(lines) == 1 {\n\t\treturn nil\n\t}\n\treturn lines\n}\n",
+      "shape/checkpackage.go": {
+        "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -227,6 +227,11 @@\n \t\t// The gates that read files rather than the parsed Intent still run, so one call\n \t\t// returns everything it can.\n \t\ttext, _ := sh.lintText(merged, intentPath)\n+\t\tif drProblems, err := designReferenceProblems(sh.root, text); err != nil {\n+\t\t\treturn nil, err\n+\t\t} else {\n+\t\t\tout.add(\"design_references\", drProblems...)\n+\t\t}\n \t\tout.add(\"decision_check\", sh.lintAssumptions(text)...)\n \t\tsh.lintControls(out, merged, nil)\n \t\tif checkLiterals {\n@@ -249,6 +254,11 @@\n \t} else {\n \t\tout.add(\"protected_history\", histProblems...)\n \t}\n+\tif drProblems, err := designReferenceProblems(sh.root, text); err != nil {\n+\t\treturn nil, err\n+\t} else {\n+\t\tout.add(\"design_references\", drProblems...)\n+\t}\n \tout.add(\"decision_check\", sh.lintAssumptions(text)...)\n \tif sh.ledger != nil {\n \t\tg, err := gate()\n"
+      },
+      "shape/approve.go": {
+        "patch": "--- a/shape/approve.go\n+++ b/shape/approve.go\n@@ -663,6 +663,9 @@\n \tfor _, l := range oneTimeCardLines(ready.Intent.Text) {\n \t\ts.Puts(l)\n \t}\n+\tfor _, l := range designReferenceCardLines(ready.Intent.Text) {\n+\t\ts.Puts(l)\n+\t}\n \tif stages, err := project.ParseStages(ready.Intent.Text); err == nil && stages != nil {\n \t\ts.Puts(\"Staged plan\")\n \t\tfor i, stage := range stages {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "accepts missing design-reference block when cited images exist",
+      "scenario": "Proposal without block is refused naming all cited images",
+      "step": "Then intent-lists-design-references: standalone Shape refuses and the feedback names \"a.png\" and \"b.png\"",
+      "files": {
+        "shape/design_references.go": {
+          "patch": "--- a/shape/design_references.go\n+++ b/shape/design_references.go\n@@ -122,10 +122,7 @@\n \t\treturn problems, nil\n \t}\n \tif !present {\n-\t\tfor _, name := range names {\n-\t\t\tproblems = append(problems, fmt.Sprintf(\"missing kogen-design-reference entry for %s (add one fenced kogen-design-reference JSON array block with file, sha256, governs and capture)\", name))\n-\t\t}\n-\t\treturn problems, nil\n+\t\treturn nil, nil\n \t}\n \tseen := map[string]bool{}\n \tfor _, r := range refs {\n"
+        }
+      }
+    },
+    {
+      "name": "names valid file alongside mismatched file on wrong hash",
+      "scenario": "Proposal with wrong hash for one file names only that file",
+      "step": "Then intent-lists-design-references: standalone Shape refuses and the feedback names \"a.png\" and not \"b.png\"",
+      "files": {
+        "shape/design_references.go": {
+          "patch": "--- a/shape/design_references.go\n+++ b/shape/design_references.go\n@@ -143,7 +143,7 @@\n \t\t\tcontinue\n \t\t}\n \t\tif r.SHA256 != wantHash {\n-\t\t\tproblems = append(problems, fmt.Sprintf(\"kogen-design-reference sha256 mismatch for %s\", file))\n+\t\t\tproblems = append(problems, fmt.Sprintf(\"kogen-design-reference sha256 mismatch for %s among %s\", file, strings.Join(names, \", \")))\n \t\t}\n \t\tif strings.TrimSpace(r.Governs) == \"\" {\n \t\t\tproblems = append(problems, fmt.Sprintf(\"kogen-design-reference governs must not be blank for %s\", file))\n"
+        }
+      }
+    },
+    {
+      "name": "refuses proposal without block even when no cited folder exists",
+      "scenario": "Proposal without block is accepted when no cited folder exists",
+      "step": "Then intent-lists-design-references: standalone Shape accepts the proposal without a design-reference block",
+      "files": {
+        "shape/design_references.go": {
+          "patch": "--- a/shape/design_references.go\n+++ b/shape/design_references.go\n@@ -115,7 +115,7 @@\n \t\treturn nil, err\n \t}\n \tif len(names) == 0 {\n-\t\treturn nil, nil\n+\t\treturn []string{\"kogen-design-reference block is required\"}, nil\n \t}\n \trefs, present, problems := parseDesignReferences(intentText)\n \tif len(problems) > 0 {\n"
+        }
+      }
+    },
+    {
+      "name": "omits design-reference file names from approval card",
+      "scenario": "Approval card lists cited design-reference file names",
+      "step": "Then intent-lists-design-references: the approval card lists \"a.png\" and \"b.png\"",
+      "files": {
+        "shape/design_references.go": {
+          "patch": "--- a/shape/design_references.go\n+++ b/shape/design_references.go\n@@ -161,17 +161,5 @@\n }\n \n func designReferenceCardLines(intentText string) []string {\n-\trefs, present, problems := parseDesignReferences(intentText)\n-\tif !present || len(problems) > 0 || len(refs) == 0 {\n-\t\treturn nil\n-\t}\n-\tlines := []string{\"Design references\"}\n-\tfor _, r := range refs {\n-\t\tif name := strings.TrimSpace(r.File); name != \"\" {\n-\t\t\tlines = append(lines, \"  - \"+name)\n-\t\t}\n-\t}\n-\tif len(lines) == 1 {\n-\t\treturn nil\n-\t}\n-\treturn lines\n+\treturn nil\n }\n"
+        }
+      }
+    }
+  ]
+}

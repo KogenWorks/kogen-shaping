@@ -227,7 +227,14 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 		out.add("intent", lines...)
 		// The gates that read files rather than the parsed Intent still run, so one call
 		// returns everything it can.
-		text, _ := sh.lintText(merged, intentPath)
+		text, hasIntent := sh.lintText(merged, intentPath)
+		if hasIntent {
+			if drProblems, err := designReferenceProblems(sh.root, text); err != nil {
+				return nil, err
+			} else {
+				out.add("design_references", drProblems...)
+			}
+		}
 		out.add("decision_check", sh.lintAssumptions(text)...)
 		sh.lintControls(out, merged, nil)
 		if checkLiterals {
@@ -245,6 +252,11 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 		return nil, err
 	} else {
 		out.add("protected_history", histProblems...)
+	}
+	if drProblems, err := designReferenceProblems(sh.root, text); err != nil {
+		return nil, err
+	} else {
+		out.add("design_references", drProblems...)
 	}
 	out.add("decision_check", sh.lintAssumptions(text)...)
 	if sh.ledger != nil {

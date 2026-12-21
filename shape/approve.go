@@ -663,6 +663,9 @@ func approveCard(s *sys.Session, slug, sha, approver string, ready *verify.Ready
 	for _, l := range oneTimeCardLines(ready.Intent.Text) {
 		s.Puts(l)
 	}
+	for _, l := range designReferenceCardLines(ready.Intent.Text) {
+		s.Puts(l)
+	}
 	if stages, err := project.ParseStages(ready.Intent.Text); err == nil && stages != nil {
 		s.Puts("Staged plan")
 		for i, stage := range stages {
