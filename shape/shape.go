@@ -2428,9 +2428,21 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		// contract review already refused was ready, so it is not checked again.
 		if !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == contractGate }) {
 			ready, path, toolchain := sh.ready, sh.lastObservationsPath, sh.readyToolchain
+			// The feedback is already decided by the held refusals: an overlapped acceptance
+			// timeout is neither repeated nor reported.
+			skipTimeout := false
+			if run := cheap.readiness; run != nil {
+				<-run.done
+				if run.hash == hash && run.overlapped && isAcceptanceTimeout(run.err) {
+					skipTimeout, run.overlapped = true, false
+				}
+			}
 			cert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)
 			sh.applyCertification(cert)
 			sh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, ""
+			if skipTimeout {
+				err = nil
+			}
 			if gate, problems, text, ok := readinessRefusal(err); ok {
 				cheap.held = append(cheap.held, heldRefusal{gate: gate, problems: cutProblems(problems), items: problems, text: text})
 			}

@@ -1,0 +1,44 @@
+{
+  "correct": {
+    "files": {
+      "shape/shape.go": {
+        "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2428,6 +2428,9 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t// contract review already refused was ready, so it is not checked again.\n \t\tif !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == contractGate }) {\n \t\t\tready, path, toolchain := sh.ready, sh.lastObservationsPath, sh.readyToolchain\n+\t\t\tif cheap.readiness != nil {\n+\t\t\t\tcheap.readiness.skipRepeat = true\n+\t\t\t}\n \t\t\tcert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)\n \t\t\tsh.applyCertification(cert)\n \t\t\tsh.ready, sh.lastObservationsPath, sh.readyToolchain, sh.lastFresh, sh.lastObservations = ready, path, toolchain, false, \"\"\n"
+      },
+      "shape/readiness_overlap.go": {
+        "patch": "--- a/shape/readiness_overlap.go\n+++ b/shape/readiness_overlap.go\n@@ -100,6 +100,9 @@ type readinessRun struct {\n \t// overlapped is set by the caller that ran static or model checks while the observation had\n \t// not ended.\n \toverlapped bool\n+\t// skipRepeat is set by checkSubmission when another gate already refused the submission,\n+\t// so an overlapped acceptance timeout is neither repeated nor reported.\n+\tskipRepeat bool\n \tstarted    time.Time\n \twallMS     atomic.Int64 // the wall time of the observation, set before done is closed\n \tendedMS    atomic.Int64 // when it ended, in the evidence's milliseconds, set before done is closed\n@@ -210,6 +213,9 @@ func (sh *shaping) joinReadiness(ctx context.Context, files []string, run *readi\n \t\tif run.hash == hash {\n \t\t\trun.events.flush()\n \t\t\tif run.overlapped && isAcceptanceTimeout(run.err) {\n+\t\t\t\tif run.skipRepeat {\n+\t\t\t\t\treturn certification{}, nil\n+\t\t\t\t}\n \t\t\t\treturn sh.repeatReadiness(ctx, files, hash, run.wallMS.Load())\n \t\t\t}\n \t\t\tsh.applyGateEffects(&run.fx)\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "still repeats when a static check refuses",
+      "scenario": "Overlapped timeout is not repeated or reported when a static check refuses",
+      "step": "Then skip-readiness-repeat-when-refused: the scripted readiness was called 1 time",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2428,7 +2428,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t// contract review already refused was ready, so it is not checked again.\n \t\tif !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == contractGate }) {\n \t\t\tready, path, toolchain := sh.ready, sh.lastObservationsPath, sh.readyToolchain\n-\t\t\tif cheap.readiness != nil {\n+\t\t\tif cheap.readiness != nil && !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == staticGate }) {\n \t\t\t\tcheap.readiness.skipRepeat = true\n \t\t\t}\n \t\t\tcert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)\n"
+        }
+      }
+    },
+    {
+      "name": "still repeats when a literal check refuses",
+      "scenario": "Overlapped timeout is not repeated or reported when a literal check refuses",
+      "step": "Then skip-readiness-repeat-when-refused: the scripted readiness was called 1 time",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -2428,7 +2428,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,\n \t\t// contract review already refused was ready, so it is not checked again.\n \t\tif !slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == contractGate }) {\n \t\t\tready, path, toolchain := sh.ready, sh.lastObservationsPath, sh.readyToolchain\n-\t\t\tif cheap.readiness != nil {\n+\t\t\tif cheap.readiness != nil && slices.ContainsFunc(cheap.held, func(h heldRefusal) bool { return h.gate == staticGate }) {\n \t\t\t\tcheap.readiness.skipRepeat = true\n \t\t\t}\n \t\t\tcert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)\n"
+        }
+      }
+    },
+    {
+      "name": "reports the timed-out readiness refusal when skipping the repeat",
+      "scenario": "Overlapped timeout is not repeated or reported when a static check refuses",
+      "step": "And skip-readiness-repeat-when-refused: the feedback contains only the held refusal and no readiness refusal",
+      "files": {
+        "shape/readiness_overlap.go": {
+          "patch": "--- a/shape/readiness_overlap.go\n+++ b/shape/readiness_overlap.go\n@@ -214,7 +214,7 @@ func (sh *shaping) joinReadiness(ctx context.Context, files []string, run *readi\n \t\t\trun.events.flush()\n \t\t\tif run.overlapped && isAcceptanceTimeout(run.err) {\n \t\t\t\tif run.skipRepeat {\n-\t\t\t\t\treturn certification{}, nil\n+\t\t\t\t\treturn run.cert, run.err\n \t\t\t\t}\n \t\t\t\treturn sh.repeatReadiness(ctx, files, hash, run.wallMS.Load())\n \t\t\t}\n"
+        }
+      }
+    }
+  ]
+}
