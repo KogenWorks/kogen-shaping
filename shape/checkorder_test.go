@@ -44,7 +44,7 @@ func eventNames(events []map[string]any) []string {
 	return names
 }
 
-// A static refusal discards even refusing model answers.
+// A static refusal still reports refusing model answers while keeping model events unpublished.
 func TestStaticRefusalDiscardsTheModelChecks(t *testing.T) {
 	parallel(t)
 	bad := shpFiles()
@@ -68,11 +68,32 @@ func TestStaticRefusalDiscardsTheModelChecks(t *testing.T) {
 		t.Fatal("a statically refused package was published")
 	}
 	events := f.events()
-	if n := len(shpNamed(events, "submission_refused")); n != 3 {
-		t.Fatalf("%d refusals, want 3", n)
+	refused := shpNamed(events, "submission_refused")
+	wantGates := []string{
+		staticGate, "decision_check", "literal_check",
+		staticGate, "decision_check", "literal_check",
+		staticGate, "decision_check", "literal_check",
 	}
-	for _, e := range shpNamed(events, "submission_refused") {
-		shpEq(t, "gate", e["gate"], staticGate)
+	var gotGates []string
+	for _, e := range refused {
+		gotGates = append(gotGates, e["gate"].(string))
+	}
+	if !slices.Equal(gotGates, wantGates) {
+		t.Fatalf("refusal gates %v, want %v", gotGates, wantGates)
+	}
+	for i := 0; i < 3; i++ {
+		base := i * 3
+		shpEq(t, "attempt total", refused[base]["total"], refused[base+1]["total"])
+		shpEq(t, "attempt total", refused[base]["total"], refused[base+2]["total"])
+	}
+	reqs := f.Prov.requests()
+	if len(reqs) < 2 {
+		t.Fatalf("%d shaper requests", len(reqs))
+	}
+	fed := shpOutputs(reqs[1])["c1"]
+	si, di, li := strings.Index(fed, "Static checks:"), strings.Index(fed, "\n\nDecision check:"), strings.Index(fed, "\n\nLiteral check:")
+	if si != 0 || di < 0 || li < 0 || !(si < di && di < li) {
+		t.Fatalf("feedback lacks static, decision, literal in order:\n%s", fed)
 	}
 	// The identical package gets the literal check each time; the decision answer is reused.
 	if n, m := len(f.Prov.decisionRequests()), len(f.Prov.literalRequests()); n != 1 || m != 3 {

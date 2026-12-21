@@ -1,0 +1,61 @@
+{
+  "correct": {
+    "files": {
+      "shape/checkorder.go": {
+        "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -350,11 +350,11 @@\n \t}\n \tif staticOut.kind == outInvalid {\n \t\tsh.holdText(staticText)\n-\t\treturn nil\n-\t}\n-\tfor _, publish := range publications {\n-\t\tif publish != nil {\n-\t\t\tpublish()\n+\t} else {\n+\t\tfor _, publish := range publications {\n+\t\t\tif publish != nil {\n+\t\t\t\tpublish()\n+\t\t\t}\n \t\t}\n \t}\n \tfor _, r := range refusals {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "discard model refusals on static failure",
+      "scenario": "Static failure with literal refusal reports both and counts once",
+      "step": "Then report-model-refusals-with-static: the submission refusal matches",
+      "files": {
+        "shape/checkorder.go": {
+          "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -350,11 +350,11 @@\n \t}\n \tif staticOut.kind == outInvalid {\n \t\tsh.holdText(staticText)\n-\t} else {\n-\t\tfor _, publish := range publications {\n-\t\t\tif publish != nil {\n-\t\t\t\tpublish()\n-\t\t\t}\n+\t\treturn nil\n+\t}\n+\tfor _, publish := range publications {\n+\t\tif publish != nil {\n+\t\t\tpublish()\n \t\t}\n \t}\n \tfor _, r := range refusals {\n"
+        }
+      }
+    },
+    {
+      "name": "wrong gate order reverses model refusals",
+      "scenario": "Static failure with decision, literal and example refusals keeps fixed gate order",
+      "step": "Then report-model-refusals-with-static: the submission refusal matches",
+      "files": {
+        "shape/checkorder.go": {
+          "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -357,7 +357,8 @@\n \t\t\t}\n \t\t}\n \t}\n-\tfor _, r := range refusals {\n+\tfor i := len(refusals) - 1; i >= 0; i-- {\n+\t\tr := refusals[i]\n \t\tsh.refused(r.gate, r.problems())\n \t\tsh.holdText(r.text())\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "publish model effects on static refusal",
+      "scenario": "Static failure with decision refusal reports both and keeps model effects unpublished",
+      "step": "Then report-model-refusals-with-static: the submission refusal matches",
+      "files": {
+        "shape/checkorder.go": {
+          "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -350,11 +350,10 @@\n \t}\n \tif staticOut.kind == outInvalid {\n \t\tsh.holdText(staticText)\n-\t} else {\n-\t\tfor _, publish := range publications {\n-\t\t\tif publish != nil {\n-\t\t\t\tpublish()\n-\t\t\t}\n+\t}\n+\tfor _, publish := range publications {\n+\t\tif publish != nil {\n+\t\t\tpublish()\n \t\t}\n \t}\n \tfor _, r := range refusals {\n"
+        }
+      }
+    },
+    {
+      "name": "count each refusing gate against retry budget",
+      "scenario": "Static failure with literal refusal reports both and counts once",
+      "step": "Then report-model-refusals-with-static: the submission refusal matches",
+      "files": {
+        "shape/checkorder.go": {
+          "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -358,8 +358,7 @@\n \t\t}\n \t}\n \tfor _, r := range refusals {\n-\t\tsh.refused(r.gate, r.problems())\n-\t\tsh.holdText(r.text())\n+\t\tsh.recordRefusals([]heldRefusal{{gate: r.gate, problems: cutProblems(r.problems()), items: r.problems(), text: r.text()}})\n \t}\n \treturn nil\n }\n"
+        }
+      }
+    },
+    {
+      "name": "run model checks when step self-check refuses",
+      "scenario": "Step self-check refusal runs no model checks",
+      "step": "Then report-model-refusals-with-static: the submission refusal matches",
+      "files": {
+        "shape/checkorder.go": {
+          "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -306,7 +306,7 @@\n \t\tsh.holdText(loadFeedback)\n \t}\n \t// Any held rule refusal still runs static checks, but never calls a model.\n-\teligible := len(sh.batch) == 0 && sh.heldRecord == nil\n+\teligible := sh.heldRecord == nil\n \tctx, cancel := context.WithCancel(ctx)\n \tdefer cancel()\n \tvar refusals []modelRefusal\n"
+        }
+      }
+    }
+  ]
+}

@@ -350,11 +350,11 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 	}
 	if staticOut.kind == outInvalid {
 		sh.holdText(staticText)
-		return nil
-	}
-	for _, publish := range publications {
-		if publish != nil {
-			publish()
+	} else {
+		for _, publish := range publications {
+			if publish != nil {
+				publish()
+			}
 		}
 	}
 	for _, r := range refusals {
