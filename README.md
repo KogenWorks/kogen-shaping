@@ -102,8 +102,19 @@ result says nothing about the published package.
 
 The `correct` implementation of `controls.json` runs the whole acceptance and
 must pass every scenario, also when the contract review found no checked
-property; with no checked property no wrong implementation is read or run. A
-deferred `controls.json` is not run.
+property; with no checked property no wrong implementation is read or run.
+
+A deferred `controls.json` has the form
+`{"deferred":"<reason>","correct":{"files":{...}},"unproven":[{"scenario":"<exact title>","needs":"<path>"}]}`.
+Deferral skips wrong-implementation runs, but when `correct` is present it
+still runs the whole acceptance once (`runs: 1`, `result: deferred`): every
+scenario not listed in `unproven` must pass, every scenario listed in
+`unproven` must fail and cite a `needs` path that is a tracked file larger than
+65,536 bytes or listed in `protected-changes.json`, and the offered notice
+reports how many scenarios passed along with each unproven scenario's first
+failure line. `correct` may be omitted only when every scenario of
+`acceptance.feature` is listed in `unproven` (or there are no scenarios), which
+records `result: deferred` with `runs: 0`.
 
 ## Reading Shape usage
 

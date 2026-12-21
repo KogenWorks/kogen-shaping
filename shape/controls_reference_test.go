@@ -2,6 +2,7 @@ package shape
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -98,14 +99,45 @@ func TestReferenceRunWithoutCheckedProperties(t *testing.T) {
 			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
 		}
 	})
-	t.Run("a deferral is not run", func(t *testing.T) {
+	t.Run("a fully unproven deferral without correct is not run", func(t *testing.T) {
 		c := base
-		c.raw = `{"deferred":"too large"}`
+		c.base = map[string]string{"big.dat": strings.Repeat("x", controlsMaxBytes+1)}
+		c.raw = `{"deferred":"too large","unproven":[{"scenario":"Add keeps working","needs":"big.dat"},{"scenario":"Sub keeps working","needs":"big.dat"}]}`
 		f, sh := controlsReal(t, c)
 		sh.reviewProps = nil
 		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h3")
 		if err != nil || !confirmed.empty() || strings.Contains(f.Stderr.String(), "wrong-implementation check: run") {
 			t.Fatalf("confirmed = %+v, err %v, progress %s", confirmed, err, f.Stderr.String())
+		}
+	})
+	t.Run("deferred controls refuse a failing scenario not listed in unproven", func(t *testing.T) {
+		c := base
+		c.base = map[string]string{"big.dat": strings.Repeat("x", controlsMaxBytes+1)}
+		raw, _ := json.Marshal(map[string]any{
+			"deferred": "partial deferral",
+			"correct":  map[string]any{"files": map[string]any{"calc.js": controlsCalc("add")}},
+			"unproven": []any{},
+		})
+		c.raw = string(raw)
+		_, sh := controlsReal(t, c)
+		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h7")
+		if err != nil || len(confirmed.wrong) != 1 || !strings.Contains(confirmed.wrong[0], `scenario "Sub keeps working" fails at "Then is-even: sub of 5 and 3 is 2"`) {
+			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
+		}
+	})
+	t.Run("deferred controls refuse an unproven scenario that passes in the reference run", func(t *testing.T) {
+		c := base
+		c.base = map[string]string{"big.dat": strings.Repeat("x", controlsMaxBytes+1)}
+		raw, _ := json.Marshal(map[string]any{
+			"deferred": "partial deferral",
+			"correct":  map[string]any{"files": map[string]any{"calc.js": controlsCalc("add", "sub")}},
+			"unproven": []any{map[string]any{"scenario": "Sub keeps working", "needs": "big.dat"}},
+		})
+		c.raw = string(raw)
+		_, sh := controlsReal(t, c)
+		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h8")
+		if err != nil || len(confirmed.wrong) != 1 || !strings.Contains(confirmed.wrong[0], `unproven scenario "Sub keeps working" passed`) || !strings.Contains(confirmed.wrong[0], `remove it from "unproven"`) {
+			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
 		}
 	})
 	t.Run("a scenario outside the checked properties must pass too", func(t *testing.T) {

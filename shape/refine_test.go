@@ -2055,7 +2055,8 @@ func refControlsFx(t *testing.T, replacement string) *refFx {
 		steps = append(steps, refSubmit(fmt.Sprintf("c%d", i), refControlsPath, replacement))
 	}
 	f := newRefFx(t, refOpts{}, steps...)
-	f.write(refControlsPath, "{\"deferred\":\"too large; checked at /home/someone/work\"}\n")
+	f.write("big.dat", strings.Repeat("x", controlsMaxBytes+1))
+	f.write(refControlsPath, "{\"deferred\":\"too large; checked at /home/someone/work\",\"unproven\":[{\"scenario\":\"Even numbers\",\"needs\":\"big.dat\"},{\"scenario\":\"Odd numbers\",\"needs\":\"big.dat\"}]}\n")
 	f.git("add", "-A")
 	f.git("commit", "-qm", "controls with a home path")
 	return f
@@ -2063,7 +2064,7 @@ func refControlsFx(t *testing.T, replacement string) *refFx {
 
 func TestRefineAcceptsADeferredControlsReplacement(t *testing.T) {
 	parallel(t)
-	replacement := "{\"deferred\":\"too large; checked at /work\"}\n"
+	replacement := "{\"deferred\":\"too large; checked at /work\",\"unproven\":[{\"scenario\":\"Even numbers\",\"needs\":\"big.dat\"},{\"scenario\":\"Odd numbers\",\"needs\":\"big.dat\"}]}\n"
 	f := refControlsFx(t, replacement)
 	if _, err := f.refine(f.hash()); err != nil {
 		t.Fatalf("err %v\n%s", err, f.Stderr)

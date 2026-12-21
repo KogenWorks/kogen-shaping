@@ -28,6 +28,9 @@ func smcrwfCase(t *testing.T, controls string, finding, counted bool) map[string
 		files["files"] = append(files["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": controls})
 	}
 	f := newShpFx(t, shpSubmit("c1", files))
+	f.write("big.dat", strings.Repeat("x", 70000))
+	f.git("add", "big.dat")
+	f.git("commit", "-qm", "large fixture")
 	findings, props := []any{}, []any{}
 	f.Prov.contract = nil
 	if finding {
@@ -66,7 +69,7 @@ func TestShapeMissingControlsReportedWithFindingsAcceptance(t *testing.T) {
 	obs["uncounted"] = smcrwfCase(t, "", true, false)
 	obs["clean"] = smcrwfCase(t, "", false, true)
 	obs["valid"] = smcrwfCase(t, "{\"correct\":{\"files\":{\"calc.js\":\"x\\n\"}},\"wrong\":[]}", true, true)
-	obs["deferred"] = smcrwfCase(t, "{\"deferred\":\"too large to write in the shaping budget\"}", true, true)
+	obs["deferred"] = smcrwfCase(t, "{\"deferred\":\"too large to write in the shaping budget\",\"unproven\":[{\"scenario\":\"Even numbers\",\"needs\":\"big.dat\"},{\"scenario\":\"Odd numbers\",\"needs\":\"big.dat\"}]}", true, true)
 	b, err := json.MarshalIndent(obs, "", " ")
 	if err != nil {
 		t.Fatal(err)

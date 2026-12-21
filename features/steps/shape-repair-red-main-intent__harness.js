@@ -28,6 +28,7 @@ func TestRepairRedMainJourney(t *testing.T) {
  if node == "" { node = "node" }
  modules := os.Getenv("KOGEN_CUCUMBER")
  f.write("f.js", "exports.f = x => 'rude-' + x;\n")
+ f.write("big.dat", strings.Repeat("x", 70000))
  f.write("features/steps/calc_steps.js", "// existing\n")
  f.write("accept.sh", fmt.Sprintf("#!/bin/sh\ncase \"$KOGEN_ACCEPTANCE_FEATURES\" in */check.feature) : > \"$KOGEN_ACCEPTANCE_REPORT\"; exit 0;; esac\nNODE_PATH='%s' '%s' '%s' --strict --require 'features/steps/*.js' --format \"message:$KOGEN_ACCEPTANCE_REPORT\" \"$KOGEN_ACCEPTANCE_FEATURES\"\n", modules, node, filepath.Join(modules, "@cucumber/cucumber/bin/cucumber.js")))
  f.git("add", "-A"); f.git("commit", "-qm", "red main fixture")
@@ -43,7 +44,7 @@ func TestRepairRedMainJourney(t *testing.T) {
  pack := map[string]any{"files": []any{
   map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intent},
   map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": feature},
-  map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"synthetic fixture; the Build writes the implementation\"}\n"},
+  map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"synthetic fixture; the Build writes the implementation\",\"unproven\":[{\"scenario\":\"Greeting is polite\",\"needs\":\"big.dat\"},{\"scenario\":\"Other stays\",\"needs\":\"big.dat\"}]}\n"},
   map[string]any{"path": "features/steps/is-even__steps.js", "content": steps},
  }}
  prop := func(name, scenario string, line int) map[string]any {

@@ -57,7 +57,7 @@ func TestObserveRequiredShapeControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	if mode == "deferred" {
-		controls = []byte(`{"deferred":"reference exceeds the shaping budget"}`)
+		controls = []byte(`{"deferred":"reference exceeds the shaping budget","unproven":[{"scenario":"Even numbers","needs":"big.dat"},{"scenario":"Odd numbers","needs":"big.dat"}]}`)
 	} else if mode == "malformed" {
 		controls = []byte(`{"deferred":""}`)
 	}
@@ -72,6 +72,7 @@ Then('is-even: it is not even', function () { assert.equal(require('../../calc')
 	files = append(files, map[string]any{"path": project.IntentDir(shpSlug) + "/controls.json", "content": string(controls)})
 	f := newShpFx(t, shpSubmit("candidate", map[string]any{"files": files}), shpAck("ack-1"), shpAck("ack-2"))
 	f.write("calc.js", base+"\n")
+	f.write("big.dat", strings.Repeat("x", 70000))
 	f.write("features/steps/calc_steps.js", "// existing\n")
 	// Record finished Cucumber invocations in the native overlay tree, not fixture declarations
 	// or readonly contract calls. The separate unpassable run uses a different preload.

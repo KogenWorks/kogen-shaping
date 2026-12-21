@@ -30,7 +30,7 @@ func ksaidFiles(steps string, controls string) map[string]any {
 	return files
 }
 
-const ksaidDeferral = "{\"deferred\":\"too large to write within the shaping budget\"}\n"
+const ksaidDeferral = "{\"deferred\":\"too large to write within the shaping budget\",\"unproven\":[{\"scenario\":\"Even numbers\",\"needs\":\"big.dat\"},{\"scenario\":\"Odd numbers\",\"needs\":\"big.dat\"}]}\n"
 
 func ksaidReview(id string, extra map[string]any) shpStep {
 	args := map[string]any{"findings": []any{}, "environment": []any{}, "properties": []any{}}
@@ -68,6 +68,7 @@ func ksaidShape(t *testing.T, request string, red bool, submits []shpStep, revie
 		f.setReport("PASSED", 0)
 	}
 	f.write("web/routes.txt", "/settings/upgrade\n")
+	f.write("big.dat", strings.Repeat("x", 70000))
 	f.git("add", ".")
 	f.git("commit", "-m", "routes")
 	f.Prov.contract = reviews

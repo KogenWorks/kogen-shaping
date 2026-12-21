@@ -29,7 +29,7 @@ func scrfControls(home bool) string {
 	if home {
 		p = "/home/someone/work/is-even"
 	}
-	return fmt.Sprintf("{\"deferred\":\"the correct implementation is large; checked at %s\"}\n", p)
+	return fmt.Sprintf("{\"deferred\":\"the correct implementation is large; checked at %s\",\"unproven\":[{\"scenario\":\"Even numbers\",\"needs\":\"big.dat\"},{\"scenario\":\"Odd numbers\",\"needs\":\"big.dat\"}]}\n", p)
 }
 
 func scrfHasHome(s string) bool { return strings.Contains(s, "/home/") }
@@ -61,6 +61,7 @@ func TestScrfAcceptance(t *testing.T) {
 		steps = append(steps, refSubmit(fmt.Sprintf("c%d", i), target, newContent))
 	}
 	f := newRefFx(t, refOpts{}, steps...)
+	f.write("big.dat", strings.Repeat("x", 70000))
 	f.write(scrfControlsPath, scrfControls(true))
 	if mode == "outside" {
 		f.write("go.sum", "original\n")

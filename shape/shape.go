@@ -865,6 +865,7 @@ type shaping struct {
 	pendingExternal  *externalQuestion
 	transcript       []any // native conversation at the pending question boundary
 	unpassableResult *completedUnpassable
+	deferredSummary  *deferredControlsSummary
 	// controlRun and controlBound are seams for tests: the runner of the unpassable control command
 	// and the bound it runs under. Nil and zero are the session's run and unpassableBound.
 	controlRun   func(ctx context.Context, command, dir string, opts sys.Options) (sys.Result, error)
@@ -3425,6 +3426,11 @@ func (sh *shaping) printReady(added []string, usageLine string) int {
 	sh.s.Puts("Step files: " + stepText)
 	sh.s.Puts("Model: " + sh.ready.Intent.ModelLine)
 	sh.s.Puts(fmt.Sprintf("Scenarios: %d (%d fail now, %d pass now)", len(sh.ready.Scenarios), failing, passing))
+	if sh.deferredSummary != nil {
+		for _, line := range sh.deferredSummary.lines() {
+			sh.s.Puts(line)
+		}
+	}
 	if control := sh.finalUnpassable(); control != nil {
 		if control.Status == "skipped" {
 			sh.s.Puts("Wrong-implementation control: skipped: " + control.Skipped)

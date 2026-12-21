@@ -30,7 +30,7 @@ func siccRun(t *testing.T, literal1, literal2 string, mixed bool) map[string]any
 			}
 		}
 		if mixed {
-			m["files"] = append(l, map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"the correct implementation is too large to write here\"}"})
+			m["files"] = append(l, map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"the correct implementation is too large to write here\",\"unproven\":[{\"scenario\":\"Even numbers\",\"needs\":\"big.dat\"},{\"scenario\":\"Odd numbers\",\"needs\":\"big.dat\"}]}"})
 		}
 		return m
 	}
@@ -50,6 +50,9 @@ func siccRun(t *testing.T, literal1, literal2 string, mixed bool) map[string]any
 	f.Prov.contract = []shpStep{review("r1", literal1), review("r2", literal2), review("r3", literal2)}
 	request := "Show whether a number is even."
 	if mixed {
+		f.write("big.dat", strings.Repeat("x", 70000))
+		f.git("add", "big.dat")
+		f.git("commit", "-qm", "large fixture")
 		request = "Deliver exactly once."
 	}
 	exit, err := f.shape(request)

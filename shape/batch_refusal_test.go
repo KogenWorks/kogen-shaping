@@ -139,11 +139,14 @@ func TestFixingSomeGatesEachRoundIsNotStoppedEarly(t *testing.T) {
 	cleanFiles := append([]any{}, clean["files"].([]any)...)
 	cleanFiles = append(cleanFiles, map[string]any{
 		"path":    ".kogen/intents/is-even/controls.json",
-		"content": `{"deferred":"no executable property in fixture"}`,
+		"content": `{"deferred":"no executable property in fixture","unproven":[{"scenario":"Even numbers","needs":"big.dat"},{"scenario":"Odd numbers","needs":"big.dat"}]}`,
 	})
 	clean["files"] = cleanFiles
 	round3 := map[string]any{"files": cleanFiles, "decisions": []any{map[string]any{"decision": "A"}}}
 	f := newShpFx(t, shpSubmit("c1", round1), shpSubmit("c2", round2), shpSubmit("c3", round3), shpSubmit("c4", clean), shpAck("ack"))
+	f.write("big.dat", strings.Repeat("x", controlsMaxBytes+1))
+	f.git("add", "big.dat")
+	f.git("commit", "-qm", "large tracked file")
 	var decisions, literals atomic.Int32
 	informal := orderLiteralInformal()
 	f.Prov.route = func(req map[string]any) *shpStep {

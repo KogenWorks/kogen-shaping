@@ -70,7 +70,7 @@ func convergeFiles(lits []replayLiteral, deferral bool) map[string]any {
 		}
 	}
 	if deferral {
-		m["files"] = append(list, map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"the correct implementation is too large to write here\"}"})
+		m["files"] = append(list, map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": `{"deferred":"the correct implementation is too large to write here","unproven":[{"scenario":"Even numbers","needs":"big.dat"},{"scenario":"Odd numbers","needs":"big.dat"}]}`})
 	}
 	return m
 }
@@ -95,6 +95,11 @@ func convergeReview(id string, lits []replayLiteral, deferral bool) shpStep {
 // convergeRun shapes a request whose first package drives first and whose second drives second.
 func convergeRun(t *testing.T, request string, first, second []replayLiteral, deferral bool) (*shpFx, int, error) {
 	f := newShpFx(t, shpSubmit("c1", convergeFiles(first, deferral)), shpSubmit("c2", convergeFiles(second, deferral)), shpSubmit("c3", convergeFiles(second, deferral)))
+	if deferral {
+		f.write("big.dat", strings.Repeat("x", controlsMaxBytes+1))
+		f.git("add", "big.dat")
+		f.git("commit", "-qm", "large tracked file")
+	}
 	f.Prov.contract = []shpStep{convergeReview("r1", first, deferral), convergeReview("r2", second, deferral), convergeReview("r3", second, deferral)}
 	exit, err := f.shape(request)
 	return f, exit, err

@@ -1,0 +1,264 @@
+package shape
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+func dcprsErrText(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if e, ok := sys.AsError(err); ok {
+		if e.Detail != "" {
+			msg += "\n" + e.Detail
+		}
+		if len(e.Lines) > 0 {
+			msg += "\n" + strings.Join(e.Lines, "\n")
+		}
+	}
+	return msg
+}
+
+func TestDeferredControlsProveReachableScenariosObservation(t *testing.T) {
+	outPath := os.Getenv("DCPRS_OUT")
+	if outPath == "" {
+		t.Fatal("DCPRS_OUT must be set")
+	}
+	modules := os.Getenv("KOGEN_CUCUMBER")
+	if modules == "" {
+		t.Fatal("KOGEN_CUCUMBER must be set")
+	}
+	node := os.Getenv("KOGEN_NODE")
+	if node == "" {
+		node = "node"
+	}
+
+	const request = "Update checks A, B and C."
+	const feature = "Feature: Sample deferred checks\n  Scenario: A\n    Then is-even: check A passes\n  Scenario: B\n    Then is-even: check B passes\n  Scenario: C\n    Then is-even: check C passes\n"
+	const steps = `const {Then} = require('@cucumber/cucumber');
+const assert = require('node:assert/strict');
+Then('is-even: check A passes', function () {
+  assert.strictEqual(require('../../app').a(), 'ok');
+});
+Then('is-even: check B passes', function () {
+  assert.strictEqual(require('../../app').b(), 'ok');
+});
+Then('is-even: check C passes', function () {
+  const got = require('../../app').c();
+  if (got !== 'ok') {
+    assert.fail(got);
+  }
+});
+`
+	intent := strings.ReplaceAll(shpScopedIntentMD, "calc.is_even(n) returns True for even integers.", request)
+
+	props := []any{map[string]any{
+		"property":   "checks A, B and C",
+		"request":    request,
+		"kind":       "new",
+		"observable": true,
+		"scenarios":  []any{"A", "B", "C"},
+		"decision":   "",
+		"issues":     []any{},
+		"kept_steps": []any{},
+	}}
+
+	ackOnly := map[string]any{"files": []any{
+		map[string]any{"path": ccFeaturePath, "content": feature},
+	}}
+
+	runCase := func(controlsObj map[string]any, withProtected bool, expectRefusal bool) map[string]any {
+		f := newShpFx(t)
+		f.write("app.js", "exports.a = () => 'old';\nexports.b = () => 'old';\nexports.c = () => 'old';\n")
+		f.write("big.dat", strings.Repeat("x", 70000))
+		f.write("small.dat", strings.Repeat("y", 1000))
+		f.write("features/steps/calc_steps.js", "// existing\n")
+		f.write("accept.sh", fmt.Sprintf("#!/bin/sh\ncase \"$KOGEN_ACCEPTANCE_FEATURES\" in */check.feature) : > \"$KOGEN_ACCEPTANCE_REPORT\"; exit 0;; esac\nNODE_PATH='%s' '%s' '%s' --strict --require 'features/steps/*.js' --format \"message:$KOGEN_ACCEPTANCE_REPORT\" \"$KOGEN_ACCEPTANCE_FEATURES\"\n",
+			modules, node, filepath.Join(modules, "@cucumber/cucumber/bin/cucumber.js")))
+		f.git("add", "-A")
+		f.git("commit", "-qm", "sample fixture")
+		if withProtected {
+			f.withOldCalc()
+		}
+		for i := 0; i < 8; i++ {
+			f.Prov.contract = append(f.Prov.contract, shpAnswer(shpCall(fmt.Sprintf("rev%d", i), SubmitContractReviewTool, map[string]any{
+				"findings":    []any{},
+				"environment": []any{},
+				"properties":  props,
+			})))
+		}
+		controlsBytes, err := json.Marshal(controlsObj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := []any{
+			map[string]any{"path": ccIntentPath, "content": intent},
+			map[string]any{"path": ccFeaturePath, "content": feature},
+			map[string]any{"path": ccStepsPath, "content": steps},
+			map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(controlsBytes)},
+		}
+		if withProtected {
+			files = append(files, map[string]any{
+				"path":    oldCalcSteps,
+				"content": "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\n",
+			})
+		}
+		pkg := map[string]any{"files": files}
+		if expectRefusal {
+			f.Prov.seq = []shpStep{
+				shpSubmit("s1", pkg),
+				shpSubmit("s2", ackOnly),
+				shpSubmit("s3", pkg),
+				shpSubmit("s4", pkg),
+				shpSubmit("s5", pkg),
+			}
+		} else {
+			f.Prov.seq = []shpStep{
+				shpSubmit("s1", pkg),
+				shpSubmit("s2", ackOnly),
+			}
+		}
+		exit, err := f.shape(request)
+		events := f.events()
+		ctrlEvents := shpNamed(events, "wrong_implementation_check")
+		controlResult := ""
+		controlRuns := 0
+		if len(ctrlEvents) > 0 {
+			last := ctrlEvents[len(ctrlEvents)-1]
+			controlResult, _ = last["result"].(string)
+			if r, ok := last["runs"].(float64); ok {
+				controlRuns = int(r)
+			}
+		}
+		refusalOutput := ""
+		if len(shpNamed(events, "submission_refused")) > 0 {
+			for _, req := range shpShaperRequests(f.Prov.requests()) {
+				if out, ok := shpOutputs(req)["s1"]; ok {
+					refusalOutput = out
+					break
+				}
+			}
+		}
+		return map[string]any{
+			"offered":        exit == 0 && err == nil && f.exists(".kogen/intents/is-even/intent.md"),
+			"exit":           exit,
+			"error":          dcprsErrText(err),
+			"notice":         f.Stdout.String(),
+			"refusal_output": refusalOutput,
+			"control_events": len(ctrlEvents),
+			"control_result": controlResult,
+			"control_runs":   controlRuns,
+		}
+	}
+
+	correctAB := map[string]any{"files": map[string]any{
+		"app.js": "exports.a = () => 'ok';\nexports.b = () => 'ok';\nexports.c = () => 'needs large generated file';\n",
+	}}
+	correctABC := map[string]any{"files": map[string]any{
+		"app.js": "exports.a = () => 'ok';\nexports.b = () => 'ok';\nexports.c = () => 'ok';\n",
+	}}
+
+	type spec struct {
+		name          string
+		controls      map[string]any
+		withProtected bool
+		expectRefusal bool
+	}
+	specs := []spec{
+		{
+			name: "partial_large_file",
+			controls: map[string]any{
+				"deferred": "generated file exceeds limit",
+				"correct":  correctAB,
+				"unproven": []any{map[string]any{"scenario": "C", "needs": "big.dat"}},
+			},
+			expectRefusal: false,
+		},
+		{
+			name: "unlisted_failure",
+			controls: map[string]any{
+				"deferred": "generated file exceeds limit",
+				"correct":  correctAB,
+				"unproven": []any{},
+			},
+			expectRefusal: true,
+		},
+		{
+			name: "small_unprotected_file",
+			controls: map[string]any{
+				"deferred": "generated file exceeds limit",
+				"correct":  correctAB,
+				"unproven": []any{map[string]any{"scenario": "C", "needs": "small.dat"}},
+			},
+			expectRefusal: true,
+		},
+		{
+			name: "protected_change_path",
+			controls: map[string]any{
+				"deferred": "needs protected change",
+				"correct":  correctAB,
+				"unproven": []any{map[string]any{"scenario": "C", "needs": oldCalcSteps}},
+			},
+			withProtected: true,
+			expectRefusal: false,
+		},
+		{
+			name: "passing_unproven",
+			controls: map[string]any{
+				"deferred": "generated file exceeds limit",
+				"correct":  correctABC,
+				"unproven": []any{map[string]any{"scenario": "C", "needs": "big.dat"}},
+			},
+			expectRefusal: true,
+		},
+		{
+			name:          "bare_deferral",
+			controls:      map[string]any{"deferred": "too large"},
+			expectRefusal: true,
+		},
+		{
+			name: "all_unproven_no_correct",
+			controls: map[string]any{
+				"deferred": "all scenarios need large generated file",
+				"unproven": []any{
+					map[string]any{"scenario": "A", "needs": "big.dat"},
+					map[string]any{"scenario": "B", "needs": "big.dat"},
+					map[string]any{"scenario": "C", "needs": "big.dat"},
+				},
+			},
+			expectRefusal: false,
+		},
+	}
+
+	var mu sync.Mutex
+	obs := map[string]any{}
+	var wg sync.WaitGroup
+	for _, sp := range specs {
+		wg.Add(1)
+		go func(sp spec) {
+			defer wg.Done()
+			res := runCase(sp.controls, sp.withProtected, sp.expectRefusal)
+			mu.Lock()
+			obs[sp.name] = res
+			mu.Unlock()
+		}(sp)
+	}
+	wg.Wait()
+
+	raw, err := json.MarshalIndent(obs, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outPath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

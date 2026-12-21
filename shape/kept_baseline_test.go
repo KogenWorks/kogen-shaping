@@ -19,6 +19,7 @@ func TestKeptStepRedOnBaselineIsNotRefused(t *testing.T) {
 	modules := os.Getenv("KOGEN_CUCUMBER")
 	trace := filepath.Join(f.Aux, "runs")
 	f.write("f.js", "exports.f = x => 'observed-A';\n")
+	f.write("big.dat", strings.Repeat("x", controlsMaxBytes+1))
 	f.write("features/steps/calc_steps.js", "// existing\n")
 	f.write("accept.sh", fmt.Sprintf("#!/bin/sh\ncase \"$KOGEN_ACCEPTANCE_FEATURES\" in */check.feature) : > \"$KOGEN_ACCEPTANCE_REPORT\"; exit 0;; esac\necho run >> '%s'\nNODE_PATH='%s' '%s' '%s' --strict --require 'features/steps/*.js' --format \"message:$KOGEN_ACCEPTANCE_REPORT\" \"$KOGEN_ACCEPTANCE_FEATURES\"\n", trace, modules, node, filepath.Join(modules, "@cucumber/cucumber/bin/cucumber.js")))
 	f.git("add", "-A")
@@ -32,7 +33,7 @@ func TestKeptStepRedOnBaselineIsNotRefused(t *testing.T) {
 			map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intent},
 			map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": feat},
 			map[string]any{"path": "features/steps/is-even__steps.js", "content": steps},
-			map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"synthetic fixture\"}\n"},
+			map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": "{\"deferred\":\"synthetic fixture\",\"unproven\":[{\"scenario\":\"B pins A\",\"needs\":\"big.dat\"},{\"scenario\":\"C is new\",\"needs\":\"big.dat\"}]}\n"},
 		}}
 	}
 	prop := func(name, quote, k, scenario string, steps []any) map[string]any {

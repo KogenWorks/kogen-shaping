@@ -358,7 +358,7 @@ func (sh *shaping) lintControls(out *packageLint, merged map[string]string, inte
 	rel := project.IntentDir(sh.slug) + "/controls.json"
 	raw, ok := sh.lintText(merged, rel)
 	if !ok {
-		out.notes = append(out.notes, "controls.json is not proposed: the contract review refuses with \"controls.json does not exist\" when the request asks for properties a step can observe (or write {\"deferred\":\"<reason>\"})")
+		out.notes = append(out.notes, "controls.json is not proposed: the contract review refuses with \"controls.json does not exist\" when the request asks for properties a step can observe (or write "+controlsDeferredForm+")")
 		return
 	}
 	feature, ok := sh.lintText(merged, project.FeaturePath(sh.slug))
@@ -369,7 +369,12 @@ func (sh *shaping) lintControls(out *packageLint, merged map[string]string, inte
 	if err != nil {
 		return
 	}
-	rules := controlsRules{protect: sh.cfg.Protect, checks: controlsCheckNames(sh.cfg)}
+	rules := controlsRules{
+		protect:   sh.cfg.Protect,
+		checks:    controlsCheckNames(sh.cfg),
+		blobs:     sh.candidateBlobs(),
+		protected: controlsProtectedPaths(sh.root, sh.slug, overlayOf(merged)),
+	}
 	if intent != nil {
 		rules.acceptance = intent.Acceptance
 	}

@@ -2,6 +2,7 @@ package shape
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -37,13 +38,20 @@ func controlsJSON(correct, wrong string) []byte {
 
 func TestParseControls(t *testing.T) {
 	scenarios, feature := controlsParseFixture(t)
-	rules := controlsRules{steps: "features/steps", acceptance: []string{".kogen/intents/is-even/acceptance.feature", "features/steps/is-even__steps.js"}, protect: []string{"guard.txt", "docs/**/*.md", "lib/"}}
+	rules := controlsRules{
+		steps:      "features/steps",
+		acceptance: []string{".kogen/intents/is-even/acceptance.feature", "features/steps/is-even__steps.js"},
+		protect:    []string{"guard.txt", "docs/**/*.md", "lib/"},
+		blobs:      map[string]int{"big.dat": controlsMaxBytes + 1, "edge.dat": controlsMaxBytes, "small.dat": 1000},
+		protected:  map[string]bool{"features/steps/old__steps.js": true},
+	}
 	ok := `{"name":"add removed","scenario":"Add keeps working","step":"Then is-even: add of 2 and 3 is 5","files":{"calc.js":"x"}}`
 	wrong := func(name, scenario, step, files string) string {
 		return fmt.Sprintf(`{"name":%q,"scenario":%q,"step":%q,"files":%s}`, name, scenario, step, files)
 	}
 	big := strings.Repeat("x", controlsMaxBytes+1)
 	many := `{"a":"1","b":"1","c":"1","d":"1","e":"1","f":"1","g":"1","h":"1","i":"1"}`
+	bareDeferredErr := `- controls.json: deferred controls without "correct" require every scenario of acceptance.feature to be listed in "unproven"; write ` + controlsDeferredForm
 	tests := []struct {
 		name string
 		raw  []byte
@@ -60,7 +68,14 @@ func TestParseControls(t *testing.T) {
 		{"not json", []byte("{"), []string{"- controls.json: it is not valid JSON"}},
 		{"not an object", []byte("[]"), []string{`- controls.json: it must be an object with exactly the fields "correct" and "wrong"`}},
 		{"an extra field", []byte(`{"correct":{"files":{"a":"b"}},"wrong":[],"x":1}`), []string{`- controls.json: it must be an object with exactly the fields "correct" and "wrong"`}},
-		{"deferred with a reason", []byte(`{"deferred":"too large"}`), nil},
+		{"bare deferred with scenarios is refused naming unproven", []byte(`{"deferred":"too large"}`), []string{bareDeferredErr}},
+		{"deferred with correct and large tracked unproven", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"big.dat"}]}`), nil},
+		{"deferred with correct and protected-changes unproven", []byte(`{"deferred":"needs protected","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"features/steps/old__steps.js"}]}`), nil},
+		{"deferred without correct when all scenarios are unproven", []byte(`{"deferred":"too large","unproven":[{"scenario":"Add keeps working","needs":"big.dat"},{"scenario":"Mul <a> times <b>","needs":"big.dat"}]}`), nil},
+		{"deferred without correct when only some scenarios are unproven", []byte(`{"deferred":"too large","unproven":[{"scenario":"Add keeps working","needs":"big.dat"}]}`), []string{bareDeferredErr}},
+		{"deferred unproven needs small tracked file is refused", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"small.dat"}]}`), []string{`- controls.json: unproven entry 1: needs path "small.dat" must be a tracked file of the candidate tree larger than 65536 bytes or listed in protected-changes.json`}},
+		{"deferred unproven needs file at exact 65536 limit is refused", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"edge.dat"}]}`), []string{`- controls.json: unproven entry 1: needs path "edge.dat" must be a tracked file of the candidate tree larger than 65536 bytes or listed in protected-changes.json`}},
+		{"deferred unproven unknown scenario is refused", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Missing","needs":"big.dat"}]}`), []string{`- controls.json: unproven entry 1: scenario "Missing" is not a scenario of acceptance.feature`}},
 		{"deferred with a blank reason", []byte(`{"deferred":"  "}`), []string{deferredProblem}},
 		{"deferred with an empty reason", []byte(`{"deferred":""}`), []string{deferredProblem}},
 		{"deferred that is not text", []byte(`{"deferred":true}`), []string{deferredProblem}},
@@ -728,14 +743,20 @@ func TestWrongImplementationRunsOnlyWitnesses(t *testing.T) {
 	})
 }
 
-const deferredProblem = `- controls.json: to defer the controls write exactly {"deferred":"<reason>"} with a reason that is not blank`
+const deferredProblem = controlsDeferredProblem
 
 func TestDeferredControlsSkipTheControlRuns(t *testing.T) {
 	exact := "Then is-even: add of 2 and 3 is 5"
-	base := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef, correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: controlsWrongs(exact, controlsCalc("sub"))}
+	base := controlsCandidate{
+		feature: controlsCalcFeature(exact),
+		steps:   controlsExactDef,
+		correct: map[string]string{"calc.js": controlsCalc("add", "sub")},
+		wrong:   controlsWrongs(exact, controlsCalc("sub")),
+		base:    map[string]string{"big.dat": strings.Repeat("x", controlsMaxBytes+1), "small.dat": strings.Repeat("y", 100)},
+	}
 	with := func(raw string) controlsCandidate { c := base; c.raw = raw; return c }
-	t.Run("a deferral with a reason passes and records it", func(t *testing.T) {
-		f, sh := controlsReal(t, with(`{"deferred":"too large"}`))
+	t.Run("fully unproven deferral without correct passes with 0 runs", func(t *testing.T) {
+		f, sh := controlsReal(t, with(`{"deferred":"too large","unproven":[{"scenario":"Add keeps working","needs":"big.dat"},{"scenario":"Sub keeps working","needs":"big.dat"}]}`))
 		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
 		if err != nil || !confirmed.empty() {
 			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
@@ -746,6 +767,60 @@ func TestDeferredControlsSkipTheControlRuns(t *testing.T) {
 		}
 		if strings.Contains(f.Stderr.String(), "wrong-implementation check: run") {
 			t.Errorf("a control ran:\n%s", f.Stderr.String())
+		}
+	})
+	t.Run("deferred with correct runs once and records summary", func(t *testing.T) {
+		raw, _ := json.Marshal(map[string]any{
+			"deferred": "sub needs big file",
+			"correct":  map[string]any{"files": map[string]any{"calc.js": controlsCalc("add")}},
+			"unproven": []any{map[string]any{"scenario": "Sub keeps working", "needs": "big.dat"}},
+		})
+		f, sh := controlsReal(t, with(string(raw)))
+		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
+		if err != nil || !confirmed.empty() {
+			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
+		}
+		events := shpNamed(f.events(), "wrong_implementation_check")
+		if len(events) != 1 || events[0]["controls"] != "deferred" || events[0]["controls_reason"] != "sub needs big file" || events[0]["result"] != "deferred" || events[0]["runs"] != float64(1) {
+			t.Fatalf("events = %v", events)
+		}
+		summary := strings.Join(sh.deferredSummary.lines(), "\n")
+		if !strings.Contains(summary, "1 of 2") || !strings.Contains(summary, "Sub keeps working") {
+			t.Fatalf("deferredSummary = %q", summary)
+		}
+	})
+	t.Run("deferred unproven path in protected-changes.json is accepted", func(t *testing.T) {
+		raw, _ := json.Marshal(map[string]any{
+			"deferred": "needs protected change",
+			"correct":  map[string]any{"files": map[string]any{"calc.js": controlsCalc("add")}},
+			"unproven": []any{map[string]any{"scenario": "Sub keeps working", "needs": oldCalcSteps}},
+		})
+		f, sh := controlsReal(t, with(string(raw)))
+		f.withOldCalc()
+		before := f.read(oldCalcSteps)
+		rows, err := json.Marshal([]replacementRow{{
+			Path:   oldCalcSteps,
+			Before: base64.StdEncoding.EncodeToString([]byte(before)),
+			After:  base64.StdEncoding.EncodeToString([]byte("const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\n")),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write(protectedChangesPath(shpSlug), string(rows))
+		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
+		if err != nil || !confirmed.empty() {
+			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
+		}
+		events := shpNamed(f.events(), "wrong_implementation_check")
+		if len(events) != 1 || events[0]["result"] != "deferred" || events[0]["runs"] != float64(1) {
+			t.Fatalf("events = %v", events)
+		}
+	})
+	t.Run("bare deferral with scenarios is refused naming unproven", func(t *testing.T) {
+		_, sh := controlsReal(t, with(`{"deferred":"too large"}`))
+		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
+		if err != nil || len(confirmed.wrong) != 1 || !strings.Contains(confirmed.wrong[0], "unproven") {
+			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
 		}
 	})
 	t.Run("an empty reason is refused", func(t *testing.T) {
@@ -760,6 +835,31 @@ func TestDeferredControlsSkipTheControlRuns(t *testing.T) {
 		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
 		if err != nil || len(confirmed.wrong) == 0 || !strings.Contains(confirmed.wrong[0], `"files" must map at least one path`) {
 			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
+		}
+	})
+	t.Run("removing controls.json clears prior deferredSummary", func(t *testing.T) {
+		raw, _ := json.Marshal(map[string]any{
+			"deferred": "sub needs big file",
+			"correct":  map[string]any{"files": map[string]any{"calc.js": controlsCalc("add")}},
+			"unproven": []any{map[string]any{"scenario": "Sub keeps working", "needs": "big.dat"}},
+		})
+		_, sh := controlsReal(t, with(string(raw)))
+		if _, err := sh.wrongImplementationCheck(context.Background(), "h1"); err != nil {
+			t.Fatal(err)
+		}
+		if sh.deferredSummary == nil {
+			t.Fatal("expected deferredSummary after deferred run")
+		}
+		if err := os.Remove(filepath.Join(sh.root, project.IntentDir(sh.slug), "controls.json")); err != nil {
+			t.Fatal(err)
+		}
+		sh.reviewProps = nil
+		sh.requiredControls = nil
+		if _, err := sh.wrongImplementationCheck(context.Background(), "h2"); err != nil {
+			t.Fatal(err)
+		}
+		if sh.deferredSummary != nil {
+			t.Fatalf("got stale deferredSummary %+v, want nil", sh.deferredSummary)
 		}
 	})
 	t.Run("a normal controls.json still runs", func(t *testing.T) {
@@ -1221,11 +1321,13 @@ func TestControlsProblemsJoinARefusalWithFindings(t *testing.T) {
 		}
 	})
 	t.Run("a valid or deferred controls.json, no counted property and a clean review add nothing", func(t *testing.T) {
-		f, sh := controlsReal(t, candidate)
+		withBig := candidate
+		withBig.base = map[string]string{"big.dat": strings.Repeat("x", controlsMaxBytes+1)}
+		f, sh := controlsReal(t, withBig)
 		if got, err := sh.withControlsProblems(finding); err != nil || len(got.wrong) != 0 {
 			t.Errorf("valid: got = %+v, err %v", got, err)
 		}
-		if err := os.WriteFile(controls(f), []byte(`{"deferred":"too large"}`), 0o644); err != nil {
+		if err := os.WriteFile(controls(f), []byte(`{"deferred":"too large","unproven":[{"scenario":"Add keeps working","needs":"big.dat"},{"scenario":"Sub keeps working","needs":"big.dat"}]}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if got, err := sh.withControlsProblems(finding); err != nil || len(got.wrong) != 0 {
@@ -1425,10 +1527,17 @@ func TestControlsUnnamedFix(t *testing.T) {
 
 func TestRequiredControlsWithoutCountedProperties(t *testing.T) {
 	exact := "Then is-even: add of 2 and 3 is 5"
-	base := controlsCandidate{feature: controlsCalcFeature(exact), steps: controlsExactDef, correct: map[string]string{"calc.js": controlsCalc("add", "sub")}, wrong: controlsWrongs(exact, controlsCalc("sub"))}
+	base := controlsCandidate{
+		feature: controlsCalcFeature(exact),
+		steps:   controlsExactDef,
+		correct: map[string]string{"calc.js": controlsCalc("add", "sub")},
+		wrong:   controlsWrongs(exact, controlsCalc("sub")),
+		base:    map[string]string{"big.dat": strings.Repeat("x", controlsMaxBytes+1)},
+	}
+	deferredAll := `{"deferred":"too large","unproven":[{"scenario":"Add keeps working","needs":"big.dat"},{"scenario":"Sub keeps working","needs":"big.dat"}]}`
 	t.Run("required deferral is refused", func(t *testing.T) {
 		c := base
-		c.raw = `{"deferred":"too large"}`
+		c.raw = deferredAll
 		f, sh := controlsReal(t, c)
 		sh.reviewProps = nil
 		sh.requiredControls = []requiredControl{{}}
@@ -1463,7 +1572,7 @@ func TestRequiredControlsWithoutCountedProperties(t *testing.T) {
 	})
 	t.Run("no obligation left after ungrounded ones are dropped", func(t *testing.T) {
 		c := base
-		c.raw = `{"deferred":"too large"}`
+		c.raw = deferredAll
 		_, sh := controlsReal(t, c)
 		sh.reviewProps = nil
 		sh.requiredControls, _ = parseRequiredControls([]any{map[string]any{"path": "<request>", "quote": "nowhere", "names": []any{}}}, "request", "intent.md", "intent")

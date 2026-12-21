@@ -1106,7 +1106,16 @@ func TestContractCheckExternalShape(t *testing.T) {
 				"files":    map[string]any{"calc.js": "// wrong\n"},
 			}},
 		}))
-		goodControls := string(mustJSON(map[string]any{"deferred": "too large for synthetic fixture"}))
+		f.write("big.dat", strings.Repeat("x", controlsMaxBytes+1))
+		f.git("add", "big.dat")
+		f.git("commit", "-qm", "large tracked file")
+		goodControls := string(mustJSON(map[string]any{
+			"deferred": "too large for synthetic fixture",
+			"unproven": []any{
+				map[string]any{"scenario": "Even numbers", "needs": "big.dat"},
+				map[string]any{"scenario": "Odd numbers", "needs": "big.dat"},
+			},
+		}))
 		first := shpFiles()
 		first["files"] = append(first["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": badControls})
 		second := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": goodControls}}}
@@ -1147,9 +1156,16 @@ func TestContractCheckExternalShape(t *testing.T) {
 		f := newShpFx(t)
 		f.useExternalShape()
 		f.setFeatureReport("report", shpFeature, "PASSED", 0)
+		f.write("big.dat", strings.Repeat("x", controlsMaxBytes+1))
+		f.git("add", "big.dat")
+		f.git("commit", "-qm", "large tracked file")
+		unprovenAll := []any{
+			map[string]any{"scenario": "Even numbers", "needs": "big.dat"},
+			map[string]any{"scenario": "Odd numbers", "needs": "big.dat"},
+		}
 		first := shpFiles()
-		first["files"] = append(first["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "first"}))})
-		second := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "second"}))}}}
+		first["files"] = append(first["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "first", "unproven": unprovenAll}))})
+		second := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "second", "unproven": unprovenAll}))}}}
 		x := &shapeExec{
 			t:        t,
 			rounds:   []func(int, string) (executor.RoundResult, error){result(first), result(second)},
@@ -1168,9 +1184,16 @@ func TestContractCheckExternalShape(t *testing.T) {
 		parallel(t)
 		f := newShpFx(t)
 		f.useExternalShape()
+		f.write("big.dat", strings.Repeat("x", controlsMaxBytes+1))
+		f.git("add", "big.dat")
+		f.git("commit", "-qm", "large tracked file")
+		unprovenAll := []any{
+			map[string]any{"scenario": "Even numbers", "needs": "big.dat"},
+			map[string]any{"scenario": "Odd numbers", "needs": "big.dat"},
+		}
 		first := shpFiles()
-		first["files"] = append(first["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "first"}))})
-		second := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "second"}))}}}
+		first["files"] = append(first["files"].([]any), map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "first", "unproven": unprovenAll}))})
+		second := map[string]any{"files": []any{map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": string(mustJSON(map[string]any{"deferred": "second", "unproven": unprovenAll}))}}}
 		incompleteCall := func(int, string) (executor.RoundResult, error) {
 			return executor.RoundResult{}, executor.Fail(executor.ReasonProtocol, "no structured result")
 		}
@@ -1199,7 +1222,7 @@ func TestContractCheckUncoveredFailureModeUsesFailureModeHeadline(t *testing.T) 
 		m := shpFiles()
 		m["files"] = append(m["files"].([]any), map[string]any{
 			"path":    ".kogen/intents/is-even/controls.json",
-			"content": "{\"deferred\":\"too large to write within the shaping budget\"}\n",
+			"content": "{\"deferred\":\"too large to write within the shaping budget\",\"unproven\":[{\"scenario\":\"Even numbers\",\"needs\":\"big.dat\"},{\"scenario\":\"Odd numbers\",\"needs\":\"big.dat\"}]}\n",
 		})
 		return m
 	}
@@ -1219,6 +1242,9 @@ func TestContractCheckUncoveredFailureModeUsesFailureModeHeadline(t *testing.T) 
 	t.Run("uncovered failure mode only omits contradiction headline", func(t *testing.T) {
 		parallel(t)
 		f := newShpFx(t, shpSubmit("c1", filesWithDeferral()))
+		f.write("big.dat", strings.Repeat("x", controlsMaxBytes+1))
+		f.git("add", "big.dat")
+		f.git("commit", "-qm", "large tracked file")
 		f.Prov.contract = []shpStep{review([]any{}, "Then is-even: nonexistent")}
 		_, _ = f.shape("Deliver exactly once.")
 		if got := len(ccRefused(f)); got == 0 {

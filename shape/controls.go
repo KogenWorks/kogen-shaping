@@ -66,19 +66,66 @@ type controlsImpl struct {
 	overlay         controlsOverlay
 }
 
-// controlsFile is a valid controls.json.
-type controlsFile struct {
-	deferred string // the reason, when the shaper deferred the controls to the Build
-	correct  controlsOverlay
-	wrong    []controlsImpl
+// controlsUnproven is one unproven scenario entry of a deferred controls.json.
+type controlsUnproven struct {
+	scenario string // plain resolved scenario or outline name
+	needs    string // path of the large tracked file or protected-changes.json entry
 }
 
-// controlsRules decide which paths an implementation may write.
+// deferredUnprovenFailure records an unproven scenario's first failure line (or needs path when
+// the reference run was omitted because every scenario is unproven) for the offered notice.
+type deferredUnprovenFailure struct {
+	scenario string
+	line     string
+	needs    string
+}
+
+// deferredControlsSummary is what the offered notice reports for a deferred controls.json.
+type deferredControlsSummary struct {
+	ran      bool
+	passed   int
+	total    int
+	unproven []deferredUnprovenFailure
+}
+
+func (d *deferredControlsSummary) lines() []string {
+	if d == nil {
+		return nil
+	}
+	if !d.ran {
+		if len(d.unproven) == 0 {
+			return nil
+		}
+		out := []string{fmt.Sprintf("Deferred controls: 0 of %d scenarios passed in the reference run (reference omitted; all scenarios unproven)", d.total)}
+		for _, u := range d.unproven {
+			out = append(out, fmt.Sprintf("  - unproven: %s (needs %s)", u.scenario, u.needs))
+		}
+		return out
+	}
+	out := []string{fmt.Sprintf("Deferred controls: %d of %d scenarios passed in the reference run", d.passed, d.total)}
+	for _, u := range d.unproven {
+		out = append(out, fmt.Sprintf("  - unproven: %s: %s", u.scenario, u.line))
+	}
+	return out
+}
+
+// controlsFile is a valid controls.json.
+type controlsFile struct {
+	deferred   string // the reason, when the shaper deferred the controls to the Build
+	hasCorrect bool   // whether "correct" is present
+	correct    controlsOverlay
+	unproven   []controlsUnproven
+	wrong      []controlsImpl
+}
+
+// controlsRules decide which paths an implementation may write and which unproven needs paths are valid.
 type controlsRules struct {
-	steps      string   // the configured steps directory; empty when unset
-	acceptance []string // the files listed under the Intent's Acceptance
-	protect    []string // the configured protect patterns
-	checks     []string // the names of the configured checks
+	steps      string          // the configured steps directory; empty when unset
+	acceptance []string        // the files listed under the Intent's Acceptance
+	protect    []string        // the configured protect patterns
+	checks     []string        // the names of the configured checks
+	blobs      map[string]int  // tracked files of the candidate tree and their byte sizes
+	protected  map[string]bool // paths listed in the Intent's protected-changes.json
 }
 
 var controlsCucumberConfigs = []string{"cucumber.js", "cucumber.cjs", "cucumber.mjs", "cucumber.json", "cucumber.yaml", "cucumber.yml"}
@@ -247,18 +294,94 @@ func controlsStepLines(sc project.Scenario, step string, feature []string) []int
 	return out
 }
 
-// controlsDeferral reads {"deferred":"<reason>"}: the shaper's choice to leave the control
-// implementations to the Build. It reports false for any document without a "deferred" field.
+const (
+	controlsDeferredForm    = `{"deferred":"<reason>","correct":{"files":{...}},"unproven":[{"scenario":"<exact title>","needs":"<path>"}]}`
+	controlsDeferredProblem = `- controls.json: to defer the controls write ` + controlsDeferredForm + ` with a reason that is not blank (omit "correct" only when every scenario of acceptance.feature is listed in "unproven" or there are no scenarios)`
+)
+
+// controlsDeferral reads a deferred controls.json top-level object: "deferred" (non-blank string),
+// optional "correct", and optional "unproven". It reports false for any document without a
+// "deferred" field.
 func controlsDeferral(top map[string]any) (reason string, problems []string, isDeferred bool) {
 	v, has := top["deferred"]
 	if !has {
 		return "", nil, false
 	}
 	reason, _ = v.(string)
-	if !exactKeys(top, "deferred") || strings.TrimSpace(reason) == "" {
-		return "", []string{`- controls.json: to defer the controls write exactly {"deferred":"<reason>"} with a reason that is not blank`}, true
+	if strings.TrimSpace(reason) == "" {
+		return "", []string{controlsDeferredProblem}, true
+	}
+	for k := range top {
+		if k != "deferred" && k != "correct" && k != "unproven" {
+			return "", []string{controlsDeferredProblem}, true
+		}
 	}
 	return reason, nil, true
+}
+
+// parseDeferredControls validates a deferred controls.json after controlsDeferral accepted its
+// top-level keys and non-blank reason.
+func parseDeferredControls(top map[string]any, reason string, scenarios []project.Scenario, rules controlsRules) (*controlsFile, []string) {
+	cf := &controlsFile{deferred: reason}
+	var problems []string
+	if rawCorrect, has := top["correct"]; has {
+		cf.hasCorrect = true
+		if correct, ok := rawCorrect.(map[string]any); !ok || !exactKeys(correct, "files") {
+			problems = append(problems, `- controls.json: "correct" must be an object with exactly the field "files"`)
+		} else {
+			var ps []string
+			cf.correct, ps = rules.checkFiles("the correct implementation", correct["files"])
+			problems = append(problems, ps...)
+		}
+	}
+	covered := map[int]bool{}
+	if rawUnproven, has := top["unproven"]; has {
+		list, ok := rawUnproven.([]any)
+		if !ok {
+			problems = append(problems, `- controls.json: "unproven" must be an array of {"scenario":"<exact title>","needs":"<path>"} objects`)
+		} else {
+			for i, item := range list {
+				m, ok := item.(map[string]any)
+				if !ok || !exactKeys(m, "scenario", "needs") {
+					problems = append(problems, fmt.Sprintf(`- controls.json: unproven entry %d must be an object with exactly the fields "scenario" and "needs"`, i+1))
+					continue
+				}
+				scStr, scOK := m["scenario"].(string)
+				needsStr, needsOK := m["needs"].(string)
+				if !scOK || !needsOK {
+					problems = append(problems, fmt.Sprintf(`- controls.json: unproven entry %d must be an object with exactly the fields "scenario" and "needs"`, i+1))
+					continue
+				}
+				scenario := normalizeWhitespace(scStr)
+				plain, idx := controlsResolve(scenarios, scenario)
+				if len(idx) == 0 {
+					problems = append(problems, fmt.Sprintf("- controls.json: unproven entry %d: scenario %q is not a scenario of acceptance.feature", i+1, scenario))
+				} else {
+					for _, k := range idx {
+						covered[k] = true
+					}
+				}
+				needs := strings.TrimSpace(needsStr)
+				largeTracked := false
+				if normalPath(needs) {
+					if size, tracked := rules.blobs[needs]; tracked && size > controlsMaxBytes {
+						largeTracked = true
+					}
+				}
+				if !largeTracked && !rules.protected[needs] {
+					problems = append(problems, fmt.Sprintf("- controls.json: unproven entry %d: needs path %q must be a tracked file of the candidate tree larger than %d bytes or listed in protected-changes.json", i+1, needsStr, controlsMaxBytes))
+				}
+				cf.unproven = append(cf.unproven, controlsUnproven{scenario: plain, needs: needs})
+			}
+		}
+	}
+	if !cf.hasCorrect && len(scenarios) > 0 && len(covered) < len(scenarios) {
+		problems = append(problems, fmt.Sprintf(`- controls.json: deferred controls without "correct" require every scenario of acceptance.feature to be listed in "unproven"; write %s`, controlsDeferredForm))
+	}
+	if len(problems) > 0 {
+		return nil, problems
+	}
+	return cf, nil
 }
 
 // controlsCheckShape is the problem line of wrong implementation n, which gives "check": empty when
@@ -304,7 +427,7 @@ func parseControls(raw []byte, scenarios []project.Scenario, feature []string, r
 		if len(problems) > 0 {
 			return nil, problems
 		}
-		return &controlsFile{deferred: reason}, nil
+		return parseDeferredControls(top, reason, scenarios, rules)
 	}
 	var wrongList []any
 	if ok && exactKeys(top, "correct", "wrong") {
@@ -315,7 +438,7 @@ func parseControls(raw []byte, scenarios []project.Scenario, feature []string, r
 	if !ok {
 		return nil, []string{`- controls.json: it must be an object with exactly the fields "correct" and "wrong"`}
 	}
-	cf := &controlsFile{}
+	cf := &controlsFile{hasCorrect: true}
 	var problems []string
 	if correct, ok := top["correct"].(map[string]any); !ok || !exactKeys(correct, "files") {
 		problems = append(problems, `- controls.json: "correct" must be an object with exactly the field "files"`)
@@ -1502,6 +1625,7 @@ func wrongHeadline(n int, slug string, seconds int) string {
 // controls.json, for the checked properties of the review. It returns the refusal, empty when
 // the candidate may go on. It makes no model request.
 func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (contractConfirmed, error) {
+	sh.deferredSummary = nil
 	if sh.ready == nil {
 		return contractConfirmed{}, nil
 	}
@@ -1526,17 +1650,6 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 	feature := strings.Split(string(featureBytes), "\n")
 	stepFiles := intent.StepFiles()
 
-	if raw, err := os.ReadFile(filepath.Join(sh.root, project.IntentDir(sh.slug), "controls.json")); err == nil {
-		var top map[string]any
-		if json.Unmarshal(raw, &top) == nil {
-			if reason, problems, isDeferred := controlsDeferral(top); isDeferred && len(problems) == 0 && len(sh.requiredControls) == 0 {
-				sh.ev.Record(map[string]any{"event": "wrong_implementation_check", "package": hash, "result": "deferred", "runs": 0,
-					"seconds": 0, "problems": []string{}, "controls": "deferred", "controls_reason": reason})
-				return contractConfirmed{}, nil
-			}
-		}
-	}
-
 	started := 0
 	begin := sh.ev.clock()
 	lines, controls, plan, err := sh.controlsCheck(ctx, intent, scenarios, feature, stepFiles, props, timeCap, &started)
@@ -1560,6 +1673,8 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 			seconds = plan.seconds
 		}
 		confirmed = contractConfirmed{wrong: lines, wrongHeadline: wrongHeadline(countProblemLines(lines), sh.slug, seconds)}
+	} else if plan.deferred {
+		result = "deferred"
 	}
 	recorded := lines
 	if recorded == nil {
@@ -1567,6 +1682,10 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 	}
 	event := map[string]any{"event": "wrong_implementation_check", "package": hash, "result": result, "runs": started,
 		"seconds": int(sh.ev.clock().Sub(begin).Seconds()), "problems": recorded, "controls": controls}
+	if result == "deferred" {
+		event["controls"] = "deferred"
+		event["controls_reason"] = plan.deferredReason
+	}
 	confirmed.reference = plan.reference
 	if plan.runs > 0 {
 		event["time_cap_seconds"], event["planned_runs"] = plan.seconds, plan.runs
@@ -1627,7 +1746,9 @@ func controlsEvidenceOf(w controlsImpl, scenarios []project.Scenario, feature []
 
 // controlsPlan is the time cap and the planned runs of a check that planned runs.
 type controlsPlan struct {
-	seconds, runs int
+	seconds, runs  int
+	deferred       bool
+	deferredReason string
 	// reference are the lines that name a failing reference; nil unless the correct run failed.
 	reference []string
 }
@@ -1709,13 +1830,62 @@ func controlsFinishedRejected(props []controlsProp, cf *controlsFile, scenarios 
 	return lines
 }
 
+// candidateBlobs are the blobs of the candidate tree (or HEAD when no candidate tree is ready)
+// with their byte sizes; empty without a commit or repository.
+func (sh *shaping) candidateBlobs() map[string]int {
+	if sh.repo == nil {
+		return nil
+	}
+	tree := "HEAD"
+	if sh.ready != nil && sh.ready.CandidateTree != "" {
+		tree = sh.ready.CandidateTree
+	}
+	blobs := map[string]int{}
+	out, err := sh.repo.OK("ls-tree", "-r", "-l", "-z", tree)
+	if err != nil {
+		return blobs
+	}
+	for _, rec := range strings.Split(out, "\x00") {
+		meta, name, ok := strings.Cut(rec, "\t")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) != 4 || fields[1] != "blob" {
+			continue
+		}
+		if size, err := strconv.Atoi(fields[3]); err == nil {
+			blobs[name] = size
+		}
+	}
+	return blobs
+}
+
+// controlsProtectedPaths returns the paths listed in the Intent's protected-changes.json
+// (from overlay if non-nil, else from disk).
+func controlsProtectedPaths(root, slug string, overlay map[string][]byte) map[string]bool {
+	out := map[string]bool{}
+	diff, err := (&project.Intent{Root: root, Slug: slug, Overlay: overlay}).ProtectedDiff()
+	if err != nil || diff == nil {
+		return out
+	}
+	rows, err := replacementRows(diff)
+	if err != nil {
+		return out
+	}
+	for _, r := range rows {
+		out[r.Path] = true
+	}
+	return out
+}
+
 // controlsFile reads the candidate's controls.json. The problem lines are those that need no
 // run: the file does not exist, or it violates the schema parseControls enforces.
 func (sh *shaping) controlsFile(intent *project.Intent, scenarios []project.Scenario, feature []string, referenceOnly bool) (*controlsFile, []string, error) {
 	rel := project.IntentDir(sh.slug) + "/controls.json"
 	raw, err := os.ReadFile(filepath.Join(sh.root, rel))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, []string{fmt.Sprintf(`- controls.json: %s does not exist; write it as {"correct":{"files":{"<path>":"<content>","<large path>":{"patch":"<unified diff>"}}},"wrong":[{"name":"<name>","scenario":"<scenario>","step":"<step line>","files":{"<path>":"<content>"}}]}, or, only when the correct implementation is too large to write within the shaping budget, {"deferred":"<reason>"}`, rel)}, nil
+		return nil, []string{fmt.Sprintf(`- controls.json: %s does not exist; write it as {"correct":{"files":{"<path>":"<content>","<large path>":{"patch":"<unified diff>"}}},"wrong":[{"name":"<name>","scenario":"<scenario>","step":"<step line>","files":{"<path>":"<content>"}}]}, or, only when the correct implementation is too large to write within the shaping budget, %s`, rel, controlsDeferredForm)}, nil
 	}
 	if err != nil {
 		return nil, nil, err
@@ -1723,7 +1893,13 @@ func (sh *shaping) controlsFile(intent *project.Intent, scenarios []project.Scen
 	if referenceOnly {
 		raw = controlsWithoutWrong(raw)
 	}
-	rules := controlsRules{acceptance: intent.Acceptance, protect: sh.cfg.Protect, checks: controlsCheckNames(sh.cfg)}
+	rules := controlsRules{
+		acceptance: intent.Acceptance,
+		protect:    sh.cfg.Protect,
+		checks:     controlsCheckNames(sh.cfg),
+		blobs:      sh.candidateBlobs(),
+		protected:  controlsProtectedPaths(sh.root, sh.slug, nil),
+	}
 	if sh.cfg.Acceptance != nil {
 		rules.steps = sh.cfg.Acceptance.StepsDir
 	}
@@ -1867,6 +2043,115 @@ func (sh *shaping) submissionControlsRunCap() []string {
 	return controlsRunCap(cf)
 }
 
+// controlsDeferredCheck runs the reference check for a deferred controls.json. When correct is
+// omitted (only allowed when every scenario is listed in unproven or there are no scenarios), it
+// runs nothing and records deferred with 0 runs. When correct is present, it runs the whole
+// acceptance once, requires every non-unproven scenario to pass, and refuses any unproven scenario
+// that passes in the reference run.
+func (sh *shaping) controlsDeferredCheck(ctx context.Context, cf *controlsFile, scenarios []project.Scenario, feature []string, base time.Duration, started *int) ([]string, []controlsEvidence, controlsPlan, error) {
+	plan := controlsPlan{deferred: true, deferredReason: cf.deferred}
+	if !cf.hasCorrect {
+		if len(cf.unproven) > 0 {
+			unproven := make([]deferredUnprovenFailure, 0, len(cf.unproven))
+			for _, u := range cf.unproven {
+				unproven = append(unproven, deferredUnprovenFailure{scenario: u.scenario, needs: u.needs})
+			}
+			sh.deferredSummary = &deferredControlsSummary{ran: false, passed: 0, total: len(scenarios), unproven: unproven}
+		}
+		return nil, []controlsEvidence{}, plan, nil
+	}
+	timeCap := controlsCapFor(base, 1)
+	seconds := int(timeCap / time.Second)
+	plan.seconds, plan.runs = seconds, 1
+	begin := sh.ev.clock()
+	deadline := begin.Add(timeCap)
+	sh.progress("kogen: wrong-implementation check: run 1 of 1 (correct implementation)")
+	*started++
+	result, err := sh.controlsRun(ctx, scenarios, false, deadline, cf.correct)
+	if err != nil {
+		var setup *controlsSetupError
+		if errors.As(err, &setup) {
+			line, cutOff, checkErr := sh.controlsCorrectSetupFailure(ctx, deadline, setup)
+			if checkErr != nil {
+				return nil, nil, plan, checkErr
+			}
+			if cutOff {
+				return []string{fmt.Sprintf("- time cap: the correct implementation's run did not finish within %d seconds", seconds)}, []controlsEvidence{}, plan, nil
+			}
+			return []string{line}, []controlsEvidence{}, plan, nil
+		}
+		return nil, nil, plan, err
+	}
+	if result.cutOff {
+		return []string{fmt.Sprintf("- time cap: the correct implementation's run did not finish within %d seconds", seconds)}, []controlsEvidence{}, plan, nil
+	}
+	if result.patch != nil {
+		return []string{fmt.Sprintf("- controls.json: the correct implementation: %s: the patch does not apply to the candidate tree: %s%s", result.patch.path, result.patch.reason, result.patch.failed)}, []controlsEvidence{}, plan, nil
+	}
+	if !result.complete {
+		all := controlsProp{}
+		for k := range scenarios {
+			all.scenarios = append(all.scenarios, k)
+		}
+		plan.reference = referenceFailureLines([]controlsProp{all}, scenarios, feature, result)
+		return controlsReferenceLines(scenarios, feature, result), []controlsEvidence{}, plan, nil
+	}
+	unprovenIdx := map[int]string{}
+	for _, u := range cf.unproven {
+		for _, k := range controlsScenarios(scenarios, u.scenario) {
+			if _, exists := unprovenIdx[k]; !exists {
+				unprovenIdx[k] = u.needs
+			}
+		}
+	}
+	var nonUnproven []project.Scenario
+	var nonUnprovenIdx []int
+	var passingUnproven []string
+	var unprovenFailures []deferredUnprovenFailure
+	passed := 0
+	for k, sc := range scenarios {
+		c := result.cases[sc.Line]
+		needs, isUnproven := unprovenIdx[k]
+		if c.status() == "passed" {
+			passed++
+			if isUnproven {
+				passingUnproven = append(passingUnproven, fmt.Sprintf("- controls.json: unproven scenario %q passed in the reference run; remove it from \"unproven\"", normalizeWhitespace(sc.Name)))
+			}
+			continue
+		}
+		if !isUnproven {
+			nonUnproven = append(nonUnproven, sc)
+			nonUnprovenIdx = append(nonUnprovenIdx, k)
+			continue
+		}
+		failLine := ""
+		if first := c.firstUnpassed(); first != nil {
+			failLine = controlsFirstLine(first.message)
+		}
+		unprovenFailures = append(unprovenFailures, deferredUnprovenFailure{
+			scenario: normalizeWhitespace(sc.Name),
+			line:     failLine,
+			needs:    needs,
+		})
+	}
+	var lines []string
+	if len(nonUnproven) > 0 {
+		lines = append(lines, controlsReferenceLines(nonUnproven, feature, result)...)
+		plan.reference = referenceFailureLines([]controlsProp{{scenarios: nonUnprovenIdx}}, scenarios, feature, result)
+	}
+	lines = append(lines, passingUnproven...)
+	if len(lines) > 0 {
+		return lines, []controlsEvidence{}, plan, nil
+	}
+	sh.deferredSummary = &deferredControlsSummary{
+		ran:      true,
+		passed:   passed,
+		total:    len(scenarios),
+		unproven: unprovenFailures,
+	}
+	return nil, []controlsEvidence{}, plan, nil
+}
+
 // controlsCheck is controlsLines with the time cap and the planned runs it applied.
 func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, scenarios []project.Scenario, feature, stepFiles []string, props []controlsProp, base time.Duration, started *int) ([]string, []controlsEvidence, controlsPlan, error) {
 	var plan controlsPlan
@@ -1884,7 +2169,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		if len(sh.requiredControls) > 0 {
 			return []string{"- required executable controls: deferral is not permitted; supply and preflight the required controls"}, []controlsEvidence{}, plan, nil
 		}
-		return nil, []controlsEvidence{}, plan, nil
+		return sh.controlsDeferredCheck(ctx, cf, scenarios, feature, base, started)
 	}
 	for _, req := range sh.requiredControls {
 		if len(cf.wrong) == 0 {

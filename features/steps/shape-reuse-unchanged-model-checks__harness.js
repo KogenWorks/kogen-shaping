@@ -89,6 +89,9 @@ func rucRun(t *testing.T, name, request, status string, code int, x *shapeExec) 
 	f := newShpFx(t)
 	f.useExternalShape()
 	f.setFeatureReport("report", shpFeature, status, code)
+	f.write("big.dat", strings.Repeat("x", 70000))
+	f.git("add", "big.dat")
+	f.git("commit", "-qm", "large fixture")
 	f.newSession()
 	exit, err := Shape(context.Background(), f.S, ShapeInput{
 		Project:  f.Root,
@@ -140,9 +143,10 @@ func TestShapeReuseUnchangedModelChecksAcceptance(t *testing.T) {
 			"files":    map[string]any{"calc.js": "// wrong\n"},
 		}},
 	}))
-	goodControls := string(mustJSON(map[string]any{"deferred": "too large for synthetic fixture"}))
-	firstDeferred := string(mustJSON(map[string]any{"deferred": "first"}))
-	secondDeferred := string(mustJSON(map[string]any{"deferred": "second"}))
+	unproven := []any{map[string]any{"scenario": "Even numbers", "needs": "big.dat"}, map[string]any{"scenario": "Odd numbers", "needs": "big.dat"}}
+	goodControls := string(mustJSON(map[string]any{"deferred": "too large for synthetic fixture", "unproven": unproven}))
+	firstDeferred := string(mustJSON(map[string]any{"deferred": "first", "unproven": unproven}))
+	secondDeferred := string(mustJSON(map[string]any{"deferred": "second", "unproven": unproven}))
 	var mu sync.Mutex
 	seen := map[string]any{}
 	record := func(name string, obs map[string]any) {

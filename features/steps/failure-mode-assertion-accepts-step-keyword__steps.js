@@ -19,12 +19,13 @@ const GO = String.raw`package shape
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 )
 
-const fmaskDeferral = "{\"deferred\":\"too large to write within the shaping budget\"}\n"
+const fmaskDeferral = "{\"deferred\":\"too large to write within the shaping budget\",\"unproven\":[{\"scenario\":\"Even numbers\",\"needs\":\"big.dat\"},{\"scenario\":\"Odd numbers\",\"needs\":\"big.dat\"}]}\n"
 
 func fmaskFilesWithDeferral() map[string]any {
 	m := shpFiles()
@@ -87,6 +88,9 @@ func TestFailureModeAssertionAcceptance(t *testing.T) {
 	}, "")
 
 	f := newShpFx(t, shpSubmit("c1", fmaskFilesWithDeferral()), shpAck("c2"))
+	f.write("big.dat", strings.Repeat("x", 70000))
+	f.git("add", "big.dat")
+	f.git("commit", "-qm", "large fixture")
 	f.Prov.contract = []shpStep{fmaskReview("r1", []any{
 		fmaskMode(directionTooMuch, "Even numbers", "Then is-even: it is even"),
 		fmaskMode(directionTooLittle, "Even numbers", "is-even: it is even"),
@@ -125,6 +129,9 @@ func TestFailureModeAssertionAcceptance(t *testing.T) {
 
 	// 3. Uncovered-only refusal drops "contradict the Intent" while confirmed contradiction keeps it.
 	fUnc := newShpFx(t, shpSubmit("c1", fmaskFilesWithDeferral()))
+	fUnc.write("big.dat", strings.Repeat("x", 70000))
+	fUnc.git("add", "big.dat")
+	fUnc.git("commit", "-qm", "large fixture")
 	fUnc.Prov.contract = []shpStep{fmaskReview("r1", []any{
 		fmaskMode(directionTooMuch, "Even numbers", "Then is-even: nonexistent"),
 		fmaskMode(directionTooLittle, "Even numbers", "is-even: it is even"),
