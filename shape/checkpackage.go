@@ -35,7 +35,7 @@ func checkPackageDef() map[string]any {
 }
 
 // notCheckedHere is the last line of every answer: what only a submission decides.
-const notCheckedHere = "Not checked here (needs a model or a run; submit decides): whether the request supports each decision, question classification, request literals you did not pass in literals, contract review, examples, step self-check, static checks, readiness."
+const notCheckedHere = "Not checked here (needs a model or a run; submit decides): whether the request supports each decision, question classification, contract review, examples, step self-check, static checks, readiness."
 
 // lintGate is the problems of one gate, as that gate words them.
 type lintGate struct {
@@ -126,6 +126,10 @@ func (sh *shaping) lintText(merged map[string]string, p string) (string, bool) {
 }
 
 func (sh *shaping) lintPackage(args map[string]any) (*packageLint, error) {
+	return sh.lintPackageWith(args, true)
+}
+
+func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*packageLint, error) {
 	out := &packageLint{}
 	merged := maps.Clone(sh.proposed)
 	if merged == nil {
@@ -226,7 +230,8 @@ func (sh *shaping) lintPackage(args map[string]any) (*packageLint, error) {
 		text, _ := sh.lintText(merged, intentPath)
 		out.add("decision_check", sh.lintAssumptions(text)...)
 		sh.lintControls(out, merged, nil)
-		if literals, ok := args["literals"].([]any); ok {
+		if checkLiterals {
+			literals, _ := args["literals"].([]any)
 			out.add("literal_check", sh.lintLiterals(literals, merged, nil)...)
 		}
 		return out, nil
@@ -260,7 +265,8 @@ func (sh *shaping) lintPackage(args map[string]any) (*packageLint, error) {
 	}
 
 	sh.lintControls(out, merged, intent)
-	if literals, ok := args["literals"].([]any); ok {
+	if checkLiterals {
+		literals, _ := args["literals"].([]any)
 		out.add("literal_check", sh.lintLiterals(literals, merged, intent)...)
 	}
 	for _, p := range intent.StepFiles() {
@@ -385,16 +391,26 @@ func (sh *shaping) lintControls(out *packageLint, merged map[string]string, inte
 	out.add("contract_review", problems...)
 }
 
-// lintLiterals compares the literals the shaper names with the candidate package, with the
-// literal check's own rules (literalOutcome) applied to items whose quote is the literal itself.
+// lintLiterals compares the request's explicit literals and the literals the shaper names with
+// the candidate package, with the literal check's own rules (literalOutcome).
 func (sh *shaping) lintLiterals(list []any, merged map[string]string, intent *project.Intent) []string {
-	var items []literalItem
-	var literals []string
+	items := requestLiterals(sh.request)
+	seenLit := map[string]bool{}
+	for _, it := range items {
+		seenLit[it.literal] = true
+	}
+	var passed []string
 	for _, v := range list {
-		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-			literals = append(literals, s)
-			items = append(items, literalItem{literal: s, source: "request", quote: s, status: "required", why: "named in check_package"})
+		s, ok := v.(string)
+		if !ok || strings.TrimSpace(s) == "" || seenLit[s] {
+			continue
 		}
+		seenLit[s] = true
+		passed = append(passed, s)
+		items = append(items, literalItem{literal: s, source: "request", quote: s, status: "required", why: "named in check_package"})
+	}
+	if len(items) == 0 {
+		return nil
 	}
 	paths := []string{project.IntentMDPath(sh.slug), project.FeaturePath(sh.slug)}
 	if intent != nil {
@@ -414,8 +430,11 @@ func (sh *shaping) lintLiterals(list []any, merged map[string]string, intent *pr
 			files = append(files, packageFile{p, content})
 		}
 	}
-	// The shaper vouches that the request carries each literal; only the package is compared.
-	sources := map[string]string{"request": strings.Join(literals, "\n")}
+	sources := literalSources(sh.request, sh.rounds)
+	if len(passed) > 0 {
+		// The shaper vouches that the request carries each literal it passed; only the package is compared.
+		sources["request"] = sources["request"] + "\n" + strings.Join(passed, "\n")
+	}
 	_, lines := literalOutcome(items, sources, files, verify.NewRedactor(sh.s.Env, sh.s.Getenv("HOME")))
 	return lines
 }

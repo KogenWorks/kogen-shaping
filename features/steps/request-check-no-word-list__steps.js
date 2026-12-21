@@ -165,6 +165,7 @@ const checks = {
     const section = extractBetweenRequestAndIntent(String(o.context_text || ''));
     const expected = '# Request\n\n' + ALL_OUTCOMES_REQUEST + '\n\n' +
       'acceptance.feature declares one Scenario for each of these names, copied exactly:\n"Evenness"\n"Oddness"\n\n' +
+      'The package states each of these request values unchanged:\ncalc.js\n\n' +
       '\n# The Intent to write\n\n';
     assert.equal(section, expected, `shaper context with all Outcome items differs from baseline:\ngot:\n${section}\nwant:\n${expected}`);
   },
@@ -194,6 +195,7 @@ function controls(kind) {
     note + '\n# The Intent to write\n\n';
   const allOutcomesCtx = '# Request\n\n' + ALL_OUTCOMES_REQUEST + '\n\n' +
     'acceptance.feature declares one Scenario for each of these names, copied exactly:\n"Evenness"\n"Oddness"\n\n' +
+    'The package states each of these request values unchanged:\ncalc.js\n\n' +
     '\n# The Intent to write\n\n';
   const realGoTestOutput = [
     '=== RUN   TestRequestFindingsOutcomes',

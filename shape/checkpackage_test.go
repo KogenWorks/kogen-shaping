@@ -80,3 +80,71 @@ func TestCheckPackageCleanPackage(t *testing.T) {
 	got := shpOutputs(f.Prov.requests()[1])["c1"]
 	shpContains(t, "clean output", got, "no deterministic problem found")
 }
+
+func TestCheckPackageChecksRequestLiterals(t *testing.T) {
+	parallel(t)
+	const req = "Format output with `--max-width 80`."
+	const oldPhrase = "request literals you did not pass in literals"
+	t.Run("missing without literals and deduplicated with literals", func(t *testing.T) {
+		parallel(t)
+		withDup := shpFiles()
+		withDup["literals"] = []any{"--max-width 80"}
+		f := newShpFx(t,
+			pfInspectAnd(cpCheck("c1", shpFiles())),
+			cpCheck("c2", withDup),
+		)
+		f.shape(req)
+		reqs := f.Prov.requests()
+		if n := len(f.Prov.decisionRequests()) + len(f.Prov.literalRequests()) + len(f.Prov.contractRequests()); n != 0 {
+			t.Fatalf("got %d model check request(s), want 0", n)
+		}
+		shpEq(t, "refusals", len(shpNamed(f.events(), "submission_refused")), 0)
+		if f.exists(pfIntentPath) {
+			t.Error("check_package wrote intent.md to the checkout")
+		}
+		out1 := shpOutputs(reqs[1])["c1"]
+		for _, want := range []string{
+			"[literal_check]",
+			`literal: --max-width 80 | source: request | source_quote: "--max-width 80" | status: missing | why: `,
+		} {
+			shpContains(t, "without literals", out1, want)
+		}
+		if strings.Contains(out1, oldPhrase) {
+			t.Errorf("last line still contains %q: %s", oldPhrase, out1)
+		}
+		out2 := shpOutputs(reqs[2])["c2"]
+		if got := strings.Count(out2, "literal: --max-width 80 "); got != 1 {
+			t.Fatalf("got %d lines for --max-width 80 when passed in literals, want 1:\n%s", got, out2)
+		}
+		if strings.Contains(out2, oldPhrase) {
+			t.Errorf("last line still contains %q: %s", oldPhrase, out2)
+		}
+	})
+	t.Run("present returns no deterministic problem", func(t *testing.T) {
+		parallel(t)
+		pkg := shpFiles()
+		pkg["files"].([]any)[0].(map[string]any)["content"] = strings.Replace(
+			shpScopedIntentMD,
+			"calc.is_even(n) returns True for even integers.",
+			"calc.is_even(n) returns True for even integers with --max-width 80.",
+			1,
+		)
+		f := newShpFx(t, pfInspectAnd(cpCheck("c1", pkg)))
+		f.shape(req)
+		got := shpOutputs(f.Prov.requests()[1])["c1"]
+		shpContains(t, "present literal output", got, "check_package: no deterministic problem found")
+		if strings.Contains(got, "[literal_check]") {
+			t.Errorf("unexpected [literal_check] section:\n%s", got)
+		}
+		if strings.Contains(got, oldPhrase) {
+			t.Errorf("last line still contains %q: %s", oldPhrase, got)
+		}
+		if n := len(f.Prov.decisionRequests()) + len(f.Prov.literalRequests()) + len(f.Prov.contractRequests()); n != 0 {
+			t.Fatalf("got %d model check request(s), want 0", n)
+		}
+		shpEq(t, "refusals", len(shpNamed(f.events(), "submission_refused")), 0)
+		if f.exists(pfIntentPath) {
+			t.Error("check_package wrote intent.md to the checkout")
+		}
+	})
+}

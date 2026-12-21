@@ -205,7 +205,7 @@ func (sh *shaping) reportHeldRecord(text string, out outcome) (string, outcome) 
 // check_package lints plus the title rule, before any model check. All failing rules come back
 // as one refusal and no model is called. title holds the title problems of the draft.
 func (sh *shaping) ruleChecks(title []string, before map[string]string) (string, outcome, bool, error) {
-	l, err := sh.lintPackage(map[string]any{})
+	l, err := sh.lintPackageWith(map[string]any{}, false)
 	if err != nil {
 		return "", outcome{}, false, err
 	}

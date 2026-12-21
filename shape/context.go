@@ -179,6 +179,13 @@ func contextBlocks(p promptInput) ([]any, error) {
 		}
 		b.WriteString("\n")
 	}
+	if literals := requestLiterals(p.state.Request); len(literals) > 0 {
+		b.WriteString("The package states each of these request values unchanged:\n")
+		for _, l := range literals {
+			b.WriteString(l.literal + "\n")
+		}
+		b.WriteString("\n")
+	}
 	if p.evidence != nil {
 		line, err := p.evidence.contextLine()
 		if err != nil {

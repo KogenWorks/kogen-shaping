@@ -1,0 +1,67 @@
+{
+  "correct": {
+    "files": {
+      "shape/context.go": {
+        "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -179,6 +179,13 @@\n \t\t}\n \t\tb.WriteString(\"\\n\")\n \t}\n+\tif literals := requestLiterals(p.state.Request); len(literals) > 0 {\n+\t\tb.WriteString(\"The package states each of these request values unchanged:\\n\")\n+\t\tfor _, it := range literals {\n+\t\t\tb.WriteString(it.literal + \"\\n\")\n+\t\t}\n+\t\tb.WriteString(\"\\n\")\n+\t}\n \tif p.evidence != nil {\n \t\tline, err := p.evidence.contextLine()\n \t\tif err != nil {\n"
+      },
+      "shape/checkorder.go": {
+        "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -205,7 +205,7 @@\n // check_package lints plus the title rule, before any model check. All failing rules come back\n // as one refusal and no model is called. title holds the title problems of the draft.\n func (sh *shaping) ruleChecks(title []string, before map[string]string) (string, outcome, bool, error) {\n-\tl, err := sh.lintPackage(map[string]any{})\n+\tl, err := sh.lintPackage(map[string]any{}, false)\n \tif err != nil {\n \t\treturn \"\", outcome{}, false, err\n \t}\n"
+      },
+      "shape/checkpackage.go": {
+        "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -35,7 +35,7 @@\n }\n \n // notCheckedHere is the last line of every answer: what only a submission decides.\n-const notCheckedHere = \"Not checked here (needs a model or a run; submit decides): whether the request supports each decision, question classification, request literals you did not pass in literals, contract review, examples, step self-check, static checks, readiness.\"\n+const notCheckedHere = \"Not checked here (needs a model or a run; submit decides): whether the request supports each decision, question classification, contract review, examples, step self-check, static checks, readiness.\"\n \n // lintGate is the problems of one gate, as that gate words them.\n type lintGate struct {\n@@ -83,7 +83,7 @@\n // checkPackage is the handler of check_package. Only an error of the checkout itself fails the\n // call; every finding is part of the answer.\n func (sh *shaping) checkPackage(args map[string]any) (string, error) {\n-\tl, err := sh.lintPackage(args)\n+\tl, err := sh.lintPackage(args, true)\n \tif err != nil {\n \t\treturn \"\", err\n \t}\n@@ -125,7 +125,7 @@\n \treturn string(b), err == nil\n }\n \n-func (sh *shaping) lintPackage(args map[string]any) (*packageLint, error) {\n+func (sh *shaping) lintPackage(args map[string]any, checkLiterals bool) (*packageLint, error) {\n \tout := &packageLint{}\n \tmerged := maps.Clone(sh.proposed)\n \tif merged == nil {\n@@ -226,7 +226,8 @@\n \t\ttext, _ := sh.lintText(merged, intentPath)\n \t\tout.add(\"decision_check\", sh.lintAssumptions(text)...)\n \t\tsh.lintControls(out, merged, nil)\n-\t\tif literals, ok := args[\"literals\"].([]any); ok {\n+\t\tif checkLiterals {\n+\t\t\tliterals, _ := args[\"literals\"].([]any)\n \t\t\tout.add(\"literal_check\", sh.lintLiterals(literals, merged, nil)...)\n \t\t}\n \t\treturn out, nil\n@@ -260,7 +261,8 @@\n \t}\n \n \tsh.lintControls(out, merged, intent)\n-\tif literals, ok := args[\"literals\"].([]any); ok {\n+\tif checkLiterals {\n+\t\tliterals, _ := args[\"literals\"].([]any)\n \t\tout.add(\"literal_check\", sh.lintLiterals(literals, merged, intent)...)\n \t}\n \tfor _, p := range intent.StepFiles() {\n@@ -388,15 +390,26 @@\n // lintLiterals compares the literals the shaper names with the candidate package, with the\n // literal check's own rules (literalOutcome) applied to items whose quote is the literal itself.\n func (sh *shaping) lintLiterals(list []any, merged map[string]string, intent *project.Intent) []string {\n-\tvar items []literalItem\n-\tvar literals []string\n+\titems := requestLiterals(sh.request)\n+\tseenLit := map[string]bool{}\n+\tfor _, it := range items {\n+\t\tseenLit[it.literal] = true\n+\t}\n+\tvar extra []string\n \tfor _, v := range list {\n \t\tif s, ok := v.(string); ok && strings.TrimSpace(s) != \"\" {\n-\t\t\tliterals = append(literals, s)\n+\t\t\tif seenLit[s] || seenLit[strings.TrimSpace(s)] {\n+\t\t\t\tcontinue\n+\t\t\t}\n+\t\t\tseenLit[s] = true\n+\t\t\textra = append(extra, s)\n \t\t\titems = append(items, literalItem{literal: s, source: \"request\", quote: s, status: \"required\", why: \"named in check_package\"})\n \t\t}\n \t}\n+\tif len(items) == 0 {\n+\t\treturn nil\n+\t}\n \tpaths := []string{project.IntentMDPath(sh.slug), project.FeaturePath(sh.slug)}\n \tif intent != nil {\n \t\tif intent.Model != nil && !intent.Model.None && intent.Model.Path != \"\" {\n@@ -414,8 +427,10 @@\n \t\t\tfiles = append(files, packageFile{p, content})\n \t\t}\n \t}\n-\t// The shaper vouches that the request carries each literal; only the package is compared.\n-\tsources := map[string]string{\"request\": strings.Join(literals, \"\\n\")}\n+\tsources := literalSources(sh.request, sh.rounds)\n+\tif len(extra) > 0 {\n+\t\tsources[\"request\"] = sources[\"request\"] + \"\\n\" + strings.Join(extra, \"\\n\")\n+\t}\n \t_, lines := literalOutcome(items, sources, files, verify.NewRedactor(sh.s.Env, sh.s.Getenv(\"HOME\")))\n \treturn lines\n }\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "omits-first-input-literals",
+      "scenario": "First input lists request literals",
+      "step": "Then request-literals-known-before-submit: the first input contains \"The package states each of these request values unchanged:\" followed by a line holding \"--max-width 80\"",
+      "files": {
+        "shape/context.go": {
+          "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -179,13 +179,6 @@\n \t\t}\n \t\tb.WriteString(\"\\n\")\n \t}\n-\tif literals := requestLiterals(p.state.Request); len(literals) > 0 {\n-\t\tb.WriteString(\"The package states each of these request values unchanged:\\n\")\n-\t\tfor _, it := range literals {\n-\t\t\tb.WriteString(it.literal + \"\\n\")\n-\t\t}\n-\t\tb.WriteString(\"\\n\")\n-\t}\n \tif p.evidence != nil {\n \t\tline, err := p.evidence.contextLine()\n \t\tif err != nil {\n"
+        }
+      }
+    },
+    {
+      "name": "skips-request-literals-without-arg",
+      "scenario": "check_package reports missing request literal without literals argument",
+      "step": "Then request-literals-known-before-submit: the check_package answer without literals has a literal_check section naming \"--max-width 80\" with \"status: missing\"",
+      "files": {
+        "shape/checkpackage.go": {
+          "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -226,8 +226,7 @@\n \t\ttext, _ := sh.lintText(merged, intentPath)\n \t\tout.add(\"decision_check\", sh.lintAssumptions(text)...)\n \t\tsh.lintControls(out, merged, nil)\n-\t\tif checkLiterals {\n-\t\t\tliterals, _ := args[\"literals\"].([]any)\n+\t\tif literals, ok := args[\"literals\"].([]any); ok {\n \t\t\tout.add(\"literal_check\", sh.lintLiterals(literals, merged, nil)...)\n \t\t}\n \t\treturn out, nil\n@@ -261,8 +260,7 @@\n \t}\n \n \tsh.lintControls(out, merged, intent)\n-\tif checkLiterals {\n-\t\tliterals, _ := args[\"literals\"].([]any)\n+\tif literals, ok := args[\"literals\"].([]any); ok {\n \t\tout.add(\"literal_check\", sh.lintLiterals(literals, merged, intent)...)\n \t}\n \tfor _, p := range intent.StepFiles() {\n"
+        }
+      }
+    },
+    {
+      "name": "duplicates-overlapping-literal",
+      "scenario": "check_package reports missing request literal without literals argument",
+      "step": "And request-literals-known-before-submit: passing \"--max-width 80\" in literals lists it once in the literal_check section",
+      "files": {
+        "shape/checkpackage.go": {
+          "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -398,9 +398,6 @@\n \tvar extra []string\n \tfor _, v := range list {\n \t\tif s, ok := v.(string); ok && strings.TrimSpace(s) != \"\" {\n-\t\t\tif seenLit[s] || seenLit[strings.TrimSpace(s)] {\n-\t\t\t\tcontinue\n-\t\t\t}\n \t\t\tseenLit[s] = true\n \t\t\textra = append(extra, s)\n \t\t\titems = append(items, literalItem{literal: s, source: \"request\", quote: s, status: \"required\", why: \"named in check_package\"})\n"
+        }
+      }
+    },
+    {
+      "name": "false-positive-on-present-literal",
+      "scenario": "check_package passes when package carries request literal",
+      "step": "Then request-literals-known-before-submit: the check_package answer returns \"check_package: no deterministic problem found\"",
+      "files": {
+        "shape/checkpackage.go": {
+          "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -431,6 +431,6 @@\n \tif len(extra) > 0 {\n \t\tsources[\"request\"] = sources[\"request\"] + \"\\n\" + strings.Join(extra, \"\\n\")\n \t}\n-\t_, lines := literalOutcome(items, sources, files, verify.NewRedactor(sh.s.Env, sh.s.Getenv(\"HOME\")))\n+\t_, lines := literalOutcome(items, sources, nil, verify.NewRedactor(sh.s.Env, sh.s.Getenv(\"HOME\")))\n \treturn lines\n }\n"
+        }
+      }
+    },
+    {
+      "name": "keeps-old-not-checked-here",
+      "scenario": "Plain request without literals matches baseline except last line",
+      "step": "And request-literals-known-before-submit: the last line does not contain \"request literals you did not pass in literals\" and keeps the other items",
+      "files": {
+        "shape/checkpackage.go": {
+          "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -35,7 +35,7 @@\n }\n \n // notCheckedHere is the last line of every answer: what only a submission decides.\n-const notCheckedHere = \"Not checked here (needs a model or a run; submit decides): whether the request supports each decision, question classification, contract review, examples, step self-check, static checks, readiness.\"\n+const notCheckedHere = \"Not checked here (needs a model or a run; submit decides): whether the request supports each decision, question classification, request literals you did not pass in literals, contract review, examples, step self-check, static checks, readiness.\"\n \n // lintGate is the problems of one gate, as that gate words them.\n type lintGate struct {\n"
+        }
+      }
+    }
+  ]
+}

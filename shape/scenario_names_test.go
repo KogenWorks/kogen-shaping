@@ -64,3 +64,26 @@ func TestContextBlocksTellTheShaperTheScenarioNames(t *testing.T) {
 		t.Fatalf("item with an outcome listed in the note")
 	}
 }
+
+func TestContextBlocksListRequestLiterals(t *testing.T) {
+	parallel(t)
+	f, sh := newGuardedShaping(t)
+	protected, _ := project.Protected(f.Root, sh.cfg)
+	first := func(request string) string {
+		blocks, err := contextBlocks(promptInput{root: f.Root, slug: shpSlug, cfg: sh.cfg, state: &state{Request: request}, protected: protected, selected: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocks[0].(map[string]any)["text"].(string)
+	}
+	const lead = "The package states each of these request values unchanged:"
+	req := "Format output with `--max-width 80`.\n\n```\nwidth: 80\n```\n"
+	text := first(req)
+	shpContains(t, "block", text, lead+"\n--max-width 80\nwidth: 80\n\n")
+	if i, j := strings.Index(text, "# Request"), strings.Index(text, lead); i < 0 || j < i {
+		t.Fatalf("block must follow the request: %d %d", i, j)
+	}
+	if got := first("Add calc.is_even(n)."); strings.Contains(got, lead) {
+		t.Fatalf("plain request unexpectedly got request literals heading")
+	}
+}
