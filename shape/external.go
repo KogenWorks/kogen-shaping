@@ -89,7 +89,8 @@ type extSession struct {
 	ackGranted bool
 	// apiTotal is the last cumulative model time the session reported: Claude Code counts a
 	// resumed session's API time from its first round, so a round's own time is the difference.
-	apiTotal int64
+	apiTotal    int64
+	lastModelMS int64
 	// evidence is the verified evidence manifest bound to the run; nil without one. The bundle
 	// is verified again around every round, before that round's result is used.
 	evidence *evidenceAttachment
@@ -230,6 +231,11 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 	if rerr == nil {
 		model = x.ownModelMS(roundModelMS(x.dir, x.rounds))
 	}
+	if model != nil {
+		x.lastModelMS = *model
+	} else {
+		x.lastModelMS = ended - started
+	}
 	if main {
 		x.ev.ShaperRound(started, ended, model)
 	}
@@ -257,6 +263,11 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 		"session_id": h.SessionID, "version": h.Version, "ending": ending, "usage": res.Usage,
 		"session": filepath.Base(x.dir), "started_ms": started, "wall_ms": ended - started, "model_ms": nullable(model),
 	})
+	turnModel := res.Usage.Model
+	if turnModel == "" {
+		turnModel = x.model.Model
+	}
+	emitModelTurn(x.ev, executor.RoleShape, x.rounds, turnModel, x.model.Effort, ended-started, recordUsageFromExecutor(res.Usage))
 	x.usage = sumUsage(x.usage, res.Usage, !x.usageSeen)
 	x.usageSeen = true
 	if err != nil {

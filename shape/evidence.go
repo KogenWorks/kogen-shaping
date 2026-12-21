@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-coordinator/record"
 	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
@@ -52,6 +53,38 @@ type Evidence struct {
 	checkSpans  [][2]int64 // Kogen's own checking spans that no phase interval already holds
 	setupSpans  [][2]int64 // the initial Shape setup, every attempt and the pause between them
 	spent       *TimeAccount
+	rec         *record.Writer
+	stage       string
+}
+
+// AttachRecord binds a run-record writer to this Evidence under stage.
+func (e *Evidence) AttachRecord(w *record.Writer, stage string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.rec = w
+	e.stage = stage
+	e.mu.Unlock()
+}
+
+// RecordWriter returns the attached run-record writer, or nil.
+func (e *Evidence) RecordWriter() *record.Writer {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.rec
+}
+
+func (e *Evidence) recordTarget() (*record.Writer, string) {
+	if e == nil {
+		return nil, ""
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.rec, e.stage
 }
 
 // NextAttempt starts the next shaper submission attempt: the requests that follow a refused
@@ -115,13 +148,15 @@ func (e *Evidence) Record(event map[string]any) {
 		}
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	f, err := os.OpenFile(filepath.Join(e.Dir, "events.ndjson"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666)
 	if err != nil {
+		e.mu.Unlock()
 		return
 	}
-	defer f.Close()
 	f.Write(append(b, '\n'))
+	f.Close()
+	e.mu.Unlock()
+	e.mirrorEvent(event)
 }
 
 // scrub replaces invalid UTF-8 in every string of a decoded JSON value.
@@ -508,6 +543,12 @@ func (c *Call) Attempt(rec map[string]any) {
 	event["provider"], event["error"] = rec, rec["error"]
 	c.ev.Record(event)
 	c.ev.Interval("model", started, ended)
+	c.emitTurn(event, usage, wall)
+	if rl, ok := rec["rate_limit"].(map[string]any); ok {
+		emitAllowance(c.ev, rl)
+	} else if al, ok := rec["allowance"].(map[string]any); ok {
+		emitAllowance(c.ev, al)
+	}
 }
 
 // End closes the request. When no attempt reached the transport it records the call
@@ -537,6 +578,28 @@ func (c *Call) End(resp *provider.Response, err error) {
 	event["usage"] = usage
 	c.ev.Record(event)
 	c.ev.Interval("model", c.t, ended)
+	wall, _ := event["wall_ms"].(int64)
+	c.emitTurn(event, usage, wall)
+}
+
+func (c *Call) emitTurn(event, usage map[string]any, wall int64) {
+	role, _ := event["role"].(string)
+	if role == "" {
+		role = executor.RoleShape
+	}
+	round, _ := event["shape_attempt"].(int)
+	if round < 1 {
+		round = 1
+	}
+	model, _ := event["effective_model"].(string)
+	if model == "" {
+		model, _ = event["configured_model"].(string)
+	}
+	effort, _ := event["effective_effort"].(string)
+	if effort == "" {
+		effort, _ = event["configured_effort"].(string)
+	}
+	emitModelTurn(c.ev, role, round, model, effort, wall, recordUsageFromMap(usage))
 }
 
 func errorMessage(err error) string {

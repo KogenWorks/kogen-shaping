@@ -43,6 +43,8 @@ type refineInput struct {
 	Client *provider.Client
 	// External provides the executor of a shape role with `executor: claude-code`; nil: none.
 	External External
+	// KogenVersion is the optional caller-supplied Kogen version recorded in run_start.
+	KogenVersion string
 	// Now is the clock; nil is time.Now. Tests set it.
 	Now func() time.Time
 }
@@ -102,7 +104,9 @@ type refine struct {
 
 	// checks is Shape's acceptance checks bound to the scratch checkout; nil until the first
 	// candidate check.
-	checks *shaping
+	checks      *shaping
+	lastGate    string
+	lastModelMS int64
 }
 
 func refineLocked(ctx context.Context, s *sys.Session, in refineInput, repo *git.Repo, revise bool) (int, error) {
@@ -230,11 +234,18 @@ func refineLocked(ctx context.Context, s *sys.Session, in refineInput, repo *git
 	if err != nil {
 		return 0, err
 	}
+	cmd := "refine"
+	if revise {
+		cmd = "revise"
+	}
+	rec := openRunRecord(root, repo, cmd, slug, in.KogenVersion, shapeLineup(cfg.Models["shape"], ext, nil), in.Now)
+	ev.AttachRecord(rec, cmd)
 	s.Progress("kogen: refinement evidence: " + evidence)
 
 	allowed, err := refineEditable(repo, root, slug, cfg, files)
 	if err != nil {
 		ev.Finish()
+		_ = rec.Close(recordOutcome(0, err, ""))
 		return 0, err
 	}
 	r := &refine{
@@ -248,6 +259,7 @@ func refineLocked(ctx context.Context, s *sys.Session, in refineInput, repo *git
 	if revise {
 		if err := r.initRevision(files); err != nil {
 			ev.Finish()
+			_ = rec.Close(recordOutcome(0, err, ""))
 			return 0, err
 		}
 	}
@@ -275,7 +287,18 @@ var refineHashPattern = regexp.MustCompile(`\A[0-9a-f]{64}\z`)
 // file says how it ended, the evidence is finished and the scratch checkout is removed.
 func (r *refine) run(ctx context.Context) (exit int, err error) {
 	defer os.RemoveAll(r.scratch)
-	defer r.ev.Finish()
+	defer func() {
+		r.ev.Finish()
+		if w := r.ev.RecordWriter(); w != nil {
+			failedStage := ""
+			if r.lastGate != "" {
+				if e, ok := sys.AsError(err); ok && e.Exit == 1 && e.Class != "environment" && e.Class != "provider" {
+					failedStage = r.lastGate
+				}
+			}
+			_ = w.Close(recordOutcome(exit, err, failedStage))
+		}
+	}()
 	r.ev.Record(agent.BudgetEvent(r.client))
 	defer func() {
 		if err == nil {
@@ -901,6 +924,7 @@ func (r *refine) countRefusal(out refineOutcome) bool {
 	if gate == "" {
 		gate = "validation"
 	}
+	r.lastGate = gate
 	stop := r.retry.refuse(gate)
 	r.ev.Record(map[string]any{"event": "submission_refused", "attempt": r.retry.total, "gate": gate, "problems": strings.Split(out.diagnostic, "\n"), "consecutive": r.retry.consecutive, "total": r.retry.total})
 	return stop
@@ -940,7 +964,14 @@ func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks
 		if err != nil {
 			return "", err
 		}
+		tChecks := r.ev.Millis()
 		text, out, err := r.submit(ctx, args)
+		checksMS := r.ev.Millis() - tChecks
+		modelMS := x.lastModelMS
+		r.lastModelMS = 0
+		if err == nil {
+			emitRound(r.ev, x.rounds, modelMS+checksMS, modelMS, checksMS, refineRoundGates(out), text)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -1048,8 +1079,10 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 		req.Input = input
 		turns.announce(req, role, r.ev)
 		call := r.ev.BeginCall("shape", "", map[string]any{"head": r.head, "tree": r.tree}, "targeted refinement", role).Sized(r.client, req)
+		sent := r.ev.Millis()
 		resp, err := r.client.Respond(dispatch.context(ctx), r.s, req, call)
 		call.End(resp, err)
+		r.lastModelMS = r.ev.Millis() - sent
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1076,7 +1109,21 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 			case result.kind != refineNone:
 				outputs = append(outputs, toolOutput(c, "ignored: only one submission counts"))
 			case c.Name == SubmitRefinementTool:
+				tTool := r.ev.Millis()
 				text, out, err := r.submit(ctx, c.Args())
+				checksMS := r.ev.Millis() - tTool
+				status := "ok"
+				if err != nil {
+					status = "failed"
+				} else if out.kind == refineInvalid {
+					status = "refused"
+				}
+				emitToolUse(r.ev, executor.RoleShape, r.ev.attemptNow(), c.Name, status, checksMS)
+				if err == nil {
+					modelMS := r.lastModelMS
+					r.lastModelMS = 0
+					emitRound(r.ev, r.ev.attemptNow(), modelMS+checksMS, modelMS, checksMS, refineRoundGates(out), text)
+				}
 				if err != nil {
 					return "", err
 				}
@@ -1084,7 +1131,13 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 				unmet = text
 				outputs = append(outputs, toolOutput(c, text))
 			default:
+				tTool := r.ev.Millis()
 				out, err := r.runTool(ctx, c)
+				status := "ok"
+				if err != nil {
+					status = "failed"
+				}
+				emitToolUse(r.ev, executor.RoleShape, r.ev.attemptNow(), c.Name, status, r.ev.Millis()-tTool)
 				if err != nil {
 					return "", err
 				}

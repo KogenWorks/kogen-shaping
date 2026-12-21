@@ -345,10 +345,12 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 	defer func() { sh.waitStaticAlone = prevWait }()
 	var staticText string
 	var staticOut outcome
+	tStatic := sh.ev.Millis()
 	staticErr := sh.ev.Timed("static", func() (err error) {
 		staticText, staticOut, err = sh.staticChecks(ctx, hash)
 		return err
 	})
+	sh.roundGates.setTime(staticGate, sh.ev.Millis()-tStatic)
 	wg.Wait()
 	if modelErr != nil {
 		return modelErr

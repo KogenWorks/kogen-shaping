@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-loop/sys"
 )
 
 func TestProjectSignatures(t *testing.T) {
@@ -26,7 +27,7 @@ func TestProjectSignatures(t *testing.T) {
 		_ func(any) ([]byte, error)                                                                           = project.EncodeJSON
 		_ func(string, []string) string                                                                       = project.Hash
 		_ func(string, string) bool                                                                           = project.IntentExists
-		_ func(string) (*project.Config, error)                                                               = project.LoadConfig
+		_ func(string, ...*sys.Session) (*project.Config, error)                                              = project.LoadConfig
 		_ func(string, string) (*project.Intent, error)                                                       = project.LoadIntent
 		_ func(string, string) project.SourceRequest                                                          = project.NewSourceRequest
 		_ func(string, string) (*project.Config, error)                                                       = project.ParseConfig

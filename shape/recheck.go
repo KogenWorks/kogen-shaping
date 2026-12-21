@@ -67,6 +67,8 @@ type RecheckInput struct {
 	Properties []RecheckProperty
 	// Timeout is the limit of one acceptance run; zero is the readiness limit.
 	Timeout time.Duration
+	// KogenVersion is the optional caller-supplied Kogen version recorded in run_start.
+	KogenVersion string
 }
 
 // RecheckReport is the finding of Recheck. Verdict is one of RecheckRunnerFailure,
@@ -110,8 +112,27 @@ func recheckUnavailable(gate string, evidence ...string) RecheckReport {
 // in scratch copies of Pinned, once on the unchanged tree and once with the correct implementation
 // of the draft's controls.json, and makes no model request, no retry and no write to Project or
 // Pinned. A run that fails for the runner's sake ends the diagnostic after that run.
-func Recheck(ctx context.Context, in RecheckInput) (RecheckReport, error) {
+func Recheck(ctx context.Context, in RecheckInput) (report RecheckReport, err error) {
 	slug := in.Slug
+	root := in.Project
+	if root == "" {
+		root = in.Pinned
+	}
+	rec := openRunRecord(root, nil, "recheck", slug, in.KogenVersion, nil, nil)
+	defer func() {
+		if rec != nil {
+			exit := 0
+			failedStage := ""
+			if report.Unavailable {
+				exit = 1
+				failedStage = report.Gate
+			} else if report.Verdict != "" {
+				exit = 1
+				failedStage = report.Verdict
+			}
+			_ = rec.Close(recordOutcome(exit, err, failedStage))
+		}
+	}()
 	intent, err := project.ReadIntent(in.Project, slug, nil)
 	feature, featureErr := os.ReadFile(filepath.Join(in.Project, project.FeaturePath(slug)))
 	if err != nil || featureErr != nil {

@@ -1,0 +1,96 @@
+{
+  "four_round": {
+    "round3_feedback": "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7",
+    "records": [
+      {
+        "id": "abcd1234",
+        "path": ".kogen/local/records/abcd1234.ndjson",
+        "events": [
+          {"event": "run_start", "command": "shape"},
+          {"event": "round", "n": 1, "wall_ms": 10, "gates": [{"name": "static_checks", "result": "refused", "wall_ms": 5}], "feedback": ".kogen/local/records/abcd1234/round-1-feedback.txt"},
+          {"event": "round", "n": 2, "wall_ms": 12, "gates": [{"name": "static_checks", "result": "passed", "wall_ms": 2}, {"name": "readiness", "result": "refused", "wall_ms": 4}, {"name": "contract_review", "result": "skipped", "wall_ms": 0}], "feedback": ".kogen/local/records/abcd1234/round-2-feedback.txt"},
+          {"event": "round", "n": 3, "wall_ms": 15, "gates": [{"name": "static_checks", "result": "passed", "wall_ms": 2}, {"name": "readiness", "result": "passed", "wall_ms": 4}, {"name": "contract_review", "result": "passed", "wall_ms": 3}], "feedback": ".kogen/local/records/abcd1234/round-3-feedback.txt"},
+          {"event": "round", "n": 4, "wall_ms": 8, "gates": [{"name": "readiness", "result": "reused", "wall_ms": 1}], "feedback": null},
+          {"event": "run_end", "outcome": "ready"}
+        ],
+        "sidecar_bytes": {
+          ".kogen/local/records/abcd1234/round-3-feedback.txt": "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7"
+        }
+      }
+    ]
+  },
+  "check_package": {
+    "with_call": {
+      "records": [
+        {
+          "id": "cp000001",
+          "events": [
+            {"event": "run_start", "command": "shape"},
+            {"event": "tool_use", "role": "shape", "round": 1, "name": "check_package", "status": "ok", "elapsed_ms": 3},
+            {"event": "run_end", "outcome": "ready", "tool_calls": {"shape": {"check_package": {"count": 1, "refused": 0, "failed": 0, "elapsed_ms": 3}}}}
+          ]
+        }
+      ]
+    },
+    "without_call": {
+      "records": [
+        {
+          "id": "cp000002",
+          "events": [
+            {"event": "run_start", "command": "shape"},
+            {"event": "run_end", "outcome": "ready", "tool_calls": {"shape": {}}}
+          ]
+        }
+      ]
+    }
+  },
+  "usage_totals": {
+    "native": {
+      "records": [
+        {
+          "id": "us000001",
+          "events": [
+            {"event": "run_start", "command": "shape"},
+            {"event": "model_turn", "role": "shape", "round": 1, "model": "gpt-6.1-sol", "effort": "high", "wall_ms": 10, "usage": {"input": 110, "cached": 40, "write": 15, "output": 30, "reasoning": 10}},
+            {"event": "model_turn", "role": "shape", "round": 2, "model": "gpt-6.1-sol", "effort": "high", "wall_ms": 10, "usage": {"input": 110, "cached": 40, "write": 19, "output": 30, "reasoning": 10}},
+            {"event": "run_end", "outcome": "ready", "usage": {"shape": {"input": 220, "cached": 80, "write": 34, "output": 60, "reasoning": 20}}}
+          ]
+        }
+      ]
+    },
+    "external": {
+      "records": [
+        {
+          "id": "us000002",
+          "events": [
+            {"event": "run_start", "command": "shape"},
+            {"event": "model_turn", "role": "shape", "round": 1, "model": "claude-opus-5-5", "effort": "xhigh", "wall_ms": 10, "usage": {"input": 120, "cached": 30, "write": 25, "output": 40, "reasoning": 10}},
+            {"event": "model_turn", "role": "shape", "round": 2, "model": "claude-opus-5-5", "effort": "xhigh", "wall_ms": 10, "usage": {"input": 130, "cached": 35, "write": 17, "output": 20, "reasoning": 5}},
+            {"event": "run_end", "outcome": "ready", "usage": {"shape": {"input": 250, "cached": 65, "write": 42, "output": 60, "reasoning": 15}}}
+          ]
+        }
+      ]
+    }
+  },
+  "questions_wait": {
+    "first_records": [
+      {
+        "id": "qw000001",
+        "events": [
+          {"event": "run_start", "command": "shape"},
+          {"event": "run_end", "outcome": "questions"}
+        ]
+      }
+    ],
+    "second_records": [
+      {
+        "id": "qw000002",
+        "events": [
+          {"event": "run_start", "command": "shape"},
+          {"event": "wait", "kind": "person", "wall_ms": 42000},
+          {"event": "run_end", "outcome": "ready"}
+        ]
+      }
+    ]
+  }
+}

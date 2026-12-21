@@ -1,0 +1,1 @@
+{"deferred":"Implementing run-record writing spans go.mod/go.sum dependency bumps to the landed kogen-coordinator and kogen-executor prerequisites plus 8 production files across shape/, including shape/shape.go (128610 bytes) and shape/refine.go (67475 bytes) which exceed the 65536-byte control limit."}

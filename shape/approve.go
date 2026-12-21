@@ -30,6 +30,8 @@ type ApproveInput struct {
 	// Log and Evidence receive the events of a readiness check; both may be nil.
 	Log      verify.Logger
 	Evidence verify.Evidence
+	// KogenVersion is the optional caller-supplied Kogen version recorded in run_start.
+	KogenVersion string
 
 	// approveAfterWrite runs right after the approval file is written and before the
 	// publication is checked: tests change inputs or interrupt there.
@@ -64,7 +66,7 @@ func approveExitCode(err error) int {
 	return 1
 }
 
-func approveRun(ctx context.Context, s *sys.Session, in ApproveInput) (int, error) {
+func approveRun(ctx context.Context, s *sys.Session, in ApproveInput) (exit int, err error) {
 	dir := in.Project
 	if dir == "" {
 		dir = s.Cwd
@@ -75,6 +77,12 @@ func approveRun(ctx context.Context, s *sys.Session, in ApproveInput) (int, erro
 	if err != nil {
 		return 0, err
 	}
+	rec := openRunRecord(repo.Dir, repo, "approve", in.Slug, in.KogenVersion, nil, nil)
+	defer func() {
+		if rec != nil {
+			_ = rec.Close(recordOutcome(exit, err, ""))
+		}
+	}()
 	lock, err := git.AcquireBuild(repo.Dir, s)
 	if err != nil {
 		return 0, err

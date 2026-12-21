@@ -60,6 +60,8 @@ type ShapeInput struct {
 	// EvidenceManifestSHA256 is the trusted expected SHA-256 of the exact manifest bytes
 	// (64 lowercase hex characters), given with EvidenceManifest or not at all.
 	EvidenceManifestSHA256 string
+	// KogenVersion is the optional caller-supplied Kogen version recorded in run_start.
+	KogenVersion string
 	// Now is the clock; nil is time.Now. Tests set it.
 	Now func() time.Time
 }
@@ -183,11 +185,29 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		return 0, err
 	}
 	ev.AccountTime()
+	var ext executor.Executor
+	extMax := 0
+	var extErr error
+	if cfg.Models["shape"].External() {
+		ext, extMax, extErr = selectExternal(in.External, cfg.Models["shape"])
+	}
+	rec := openRunRecord(root, repo, "shape", slug, in.KogenVersion, shapeLineup(cfg.Models["shape"], ext, nil), in.Now)
+	ev.AttachRecord(rec, "shape")
+	var sh *shaping
 	defer func() {
 		if ev.Finish() == nil {
 			if spent := ev.Spent(); spent != nil {
 				s.Progress(spent.Line())
 			}
+		}
+		if rec != nil {
+			failedStage := ""
+			if sh != nil && sh.lastGate != "" {
+				if e, ok := sys.AsError(err); ok && e.Exit == 1 && e.Class != "environment" && e.Class != "provider" {
+					failedStage = sh.lastGate
+				}
+			}
+			_ = rec.Close(recordOutcome(exit, err, failedStage))
 		}
 		if dropRecord {
 			os.RemoveAll(stateDir) // the answer left no draft: keep the Intent without a record
@@ -202,12 +222,8 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	if err := verify.RequireTools(s, tools, root, cfg, false); err != nil {
 		return 0, err
 	}
-	var ext executor.Executor
-	extMax := 0
-	if cfg.Models["shape"].External() {
-		if ext, extMax, err = selectExternal(in.External, cfg.Models["shape"]); err != nil {
-			return 0, err
-		}
+	if extErr != nil {
+		return 0, extErr
 	}
 	if err := provider.RequireLogin(s.Getenv("HOME"), ShapeRoles(cfg)); err != nil {
 		return 0, err
@@ -276,6 +292,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	// Keep the validated complete answer with the boundary before inference. A failed
 	// continuation can then retry from that same boundary without losing the answer.
 	if answering {
+		emitWait(ev, "person", personWaitMS(stateDir, ev.clock()))
 		if err := saveState(stateDir, st); err != nil {
 			return 0, err
 		}
@@ -306,7 +323,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	if client == nil {
 		client = provider.NewClient("")
 	}
-	sh := &shaping{s: s, in: in, repo: repo, root: root, slug: slug, cfg: cfg, role: cfg.Models["shape"], ev: ev, ext: ext, extMax: extMax,
+	sh = &shaping{s: s, in: in, repo: repo, root: root, slug: slug, cfg: cfg, role: cfg.Models["shape"], ev: ev, ext: ext, extMax: extMax,
 		rd: rd, client: client, stateDir: stateDir, originals: map[string]original{}, proposed: map[string]string{},
 		ledger: ledger, round: len(st.Rounds) + 1, rules: studio, budget: budget, evidence: attachment,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
@@ -1008,6 +1025,8 @@ type shaping struct {
 	// lastObservationsPath is the observations file of the last readiness check, relative to the root.
 	lastObservationsPath string
 	lastFresh            bool // the last certify ran readiness
+	roundGates           *roundGateTracker
+	lastModelMS          int64
 	// readinessObserver is a test seam: when set, it is called instead of certify for every
 	// readiness observation of a package.
 	readinessObserver func(ctx context.Context, files []string) (certification, error)
@@ -1462,7 +1481,9 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 			sent := sh.ev.Millis()
 			r, err := sh.client.Respond(dispatch.context(ctx), sh.s, req, call)
 			call.End(r, err)
-			sh.ev.ShaperModel(sent, sh.ev.Millis())
+			ended := sh.ev.Millis()
+			sh.lastModelMS = ended - sent
+			sh.ev.ShaperModel(sent, ended)
 			return r, err
 		})
 		if err != nil {
@@ -1501,11 +1522,17 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 				group := calls[i-1 : i-1+n]
 				i += n - 1
 				var answers []tools.Output
+				tTool := sh.ev.Millis()
 				err := sh.toolSpan(func() (err error) { answers, err = sh.runReadGroup(ctx, group); return })
+				elapsedTool := sh.ev.Millis() - tTool
 				if err != nil {
+					for _, gc := range group {
+						emitToolUse(sh.ev, executor.RoleShape, sh.ev.attemptNow(), gc.Name, "failed", elapsedTool)
+					}
 					return "", err
 				}
 				for k, a := range answers {
+					emitToolUse(sh.ev, executor.RoleShape, sh.ev.attemptNow(), group[k].Name, "ok", elapsedTool)
 					outputs = append(outputs, toolOutput(group[k], a))
 				}
 				continue
@@ -1513,7 +1540,15 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 			switch {
 			case c.Name == ProposeFilesTool:
 				var text string
+				tTool := sh.ev.Millis()
 				err := sh.toolSpan(func() (err error) { text, err = sh.proposeFiles(c.Args()); return })
+				status := "ok"
+				if err != nil {
+					status = "failed"
+				} else if strings.HasPrefix(text, "invalid proposal:") {
+					status = "refused"
+				}
+				emitToolUse(sh.ev, executor.RoleShape, sh.ev.attemptNow(), c.Name, status, sh.ev.Millis()-tTool)
 				if err != nil {
 					return "", err
 				}
@@ -1521,7 +1556,13 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 				outputs = append(outputs, toolOutput(c, text))
 			case c.Name == CheckPackageTool:
 				var text string
+				tTool := sh.ev.Millis()
 				err := sh.toolSpan(func() (err error) { text, err = sh.checkPackage(c.Args()); return })
+				status := "ok"
+				if err != nil {
+					status = "failed"
+				}
+				emitToolUse(sh.ev, executor.RoleShape, sh.ev.attemptNow(), CheckPackageTool, status, sh.ev.Millis()-tTool)
 				if err != nil {
 					return "", err
 				}
@@ -1529,7 +1570,15 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 				outputs = append(outputs, toolOutput(c, text))
 			case c.Name == SubmitTool:
 				sh.priorInvalid = sh.retry.consecutive
+				tTool := sh.ev.Millis()
 				text, r, err := sh.submit(ctx, c.Args())
+				status := "ok"
+				if err != nil {
+					status = "failed"
+				} else if r.kind == outInvalid || r.kind == outQuestionRefused || r.kind == outPrecheck {
+					status = "refused"
+				}
+				emitToolUse(sh.ev, executor.RoleShape, sh.ev.attemptNow(), c.Name, status, sh.ev.Millis()-tTool)
 				if err != nil {
 					return "", err
 				}
@@ -1538,7 +1587,13 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 				outputs = append(outputs, toolOutput(c, text))
 			default:
 				var out tools.Output
+				tTool := sh.ev.Millis()
 				err := sh.toolSpan(func() (err error) { out, err = sh.runTool(ctx, c); return })
+				status := "ok"
+				if err != nil {
+					status = "failed"
+				}
+				emitToolUse(sh.ev, executor.RoleShape, sh.ev.attemptNow(), c.Name, status, sh.ev.Millis()-tTool)
 				if err != nil {
 					return "", err
 				}
@@ -1674,6 +1729,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 			return "", err
 		}
 		sh.priorInvalid = sh.retry.consecutive
+		sh.lastModelMS = x.lastModelMS
 		text, out, err := sh.submit(ctx, args)
 		if err != nil {
 			return "", err
@@ -2030,6 +2086,7 @@ func (sh *shaping) submit(ctx context.Context, args map[string]any) (string, out
 		return text, outcome{kind: outPrecheck}, err
 	}
 	sh.submissions++
+	sh.roundGates = newRoundGateTracker()
 	sh.packageKey, sh.unchangedOf, sh.unchanged = "", 0, false
 	sh.priorRefusal, sh.lastCounted, sh.sameOf = sh.lastCounted, nil, 0
 	text, out, err := sh.submitOne(ctx, args)
@@ -2047,6 +2104,11 @@ func (sh *shaping) submit(ctx context.Context, args map[string]any) (string, out
 		sh.unresolved = nil
 		sh.rememberPassed()
 	}
+	checksMS := sh.ev.Millis() - t
+	modelMS := sh.lastModelMS
+	sh.lastModelMS = 0
+	emitRound(sh.ev, sh.submissions, modelMS+checksMS, modelMS, checksMS, sh.roundGates.build(out), text)
+	sh.roundGates = nil
 	return text, out, err
 }
 
@@ -2124,6 +2186,9 @@ func (sh *shaping) recordRefusals(held []heldRefusal) {
 		event["total"] = sh.retry.total
 	}
 	sh.ev.Record(event)
+	for _, h := range held {
+		sh.roundGates.set(h.gate, "refused", 0)
+	}
 	for _, h := range held[1:] {
 		sh.refusedAlsoWithPath(h.gate, h.problems, h.path)
 	}
@@ -2446,7 +2511,9 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 					skipTimeout, run.overlapped = true, false
 				}
 			}
+			tJoin := sh.ev.Millis()
 			cert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)
+			sh.roundGates.setTime("readiness", sh.ev.Millis()-tJoin)
 			sh.applyCertification(cert)
 			if skipTimeout {
 				err = nil
@@ -2493,7 +2560,9 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		text, out, _ := sh.settleHeld(cheap.held)
 		return text, out, nil
 	}
+	tJoin := sh.ev.Millis()
 	cert, err := sh.joinReadiness(ctx, files, cheap.readiness, hash)
+	sh.roundGates.setTime("readiness", sh.ev.Millis()-tJoin)
 	sh.applyCertification(cert)
 	text, result := cert.text, cert.out
 	if gate, problems, refusal, ok := readinessRefusal(err); ok {
@@ -2566,8 +2635,11 @@ func cheapAllowsContractReview(held []heldRefusal) bool {
 
 func (sh *shaping) runContractAndControls(ctx context.Context, key, hash string) (contractConfirmed, error) {
 	var confirmed contractConfirmed
+	tStart := sh.ev.Millis()
+	reused := false
 	err := sh.ev.Timed("contract", func() (err error) {
 		if cached, ok := sh.contractReviews[key]; ok {
+			reused = true
 			sh.reviewProps = slices.Clone(cached.reviewProps)
 			sh.requiredControls = slices.Clone(cached.requiredControls)
 			sh.progress("kogen: contract review reused: review input unchanged")
@@ -2592,6 +2664,12 @@ func (sh *shaping) runContractAndControls(ctx context.Context, key, hash string)
 		}
 		return err
 	})
+	elapsed := sh.ev.Millis() - tStart
+	if reused && confirmed.empty() {
+		sh.roundGates.set("contract_review", "reused", elapsed)
+	} else {
+		sh.roundGates.setTime("contract_review", elapsed)
+	}
 	return confirmed, err
 }
 
@@ -2678,6 +2756,9 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 			event["path"] = sh.lastObservationsPath
 		}
 		sh.ev.Record(event)
+		sh.roundGates.set("readiness", "reused", 0)
+		sh.roundGates.set("contract_review", "reused", 0)
+		sh.roundGates.set("wrong_implementation", "reused", 0)
 		return cheapResult{text: "accepted: unchanged checked observations acknowledged", out: outcome{kind: outReady}, done: true}, nil
 	}
 	sh.readinessReview = nil
