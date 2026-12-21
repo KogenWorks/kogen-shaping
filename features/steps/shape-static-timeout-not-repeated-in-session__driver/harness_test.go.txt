@@ -90,17 +90,34 @@ func stmPackages(ids ...string) []shpStep {
 	return append(steps, shpAck(ids[len(ids)-1]+"-ack"))
 }
 
+// stmRefusedPackages scripts one submission per id and ends the session with a provider error so
+// a second session can follow on the same scripted provider.
+func stmRefusedPackages(ids ...string) []shpStep {
+	var steps []shpStep
+	for i, id := range ids {
+		files := shpFiles()
+		if i > 0 {
+			files["files"].([]any)[2] = map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps + "// round " + id + "\n"}
+		}
+		steps = append(steps, shpSubmit(id, files))
+	}
+	return append(steps, shpStep{status: 400, code: "invalid_request_error"})
+}
+
 type stmSessions struct {
 	sessions  [][]any
 	published []bool
+	refused   []bool
 	calls     []map[string]int
 	prev      int
+	prevRef   int
 }
 
 func (s *stmSessions) shape(t *testing.T, f *shpFx, calls *stmCalls) {
 	t.Helper()
 	exit, err := f.shape("Add calc.is_even(n).")
-	all := shpNamed(f.events(), "static_checks")
+	ev := f.events()
+	all := shpNamed(ev, "static_checks")
 	if len(all) < s.prev {
 		s.prev = 0
 	}
@@ -109,8 +126,20 @@ func (s *stmSessions) shape(t *testing.T, f *shpFx, calls *stmCalls) {
 		events = append(events, e)
 	}
 	s.prev = len(all)
+	allRef := shpNamed(ev, "submission_refused")
+	if len(allRef) < s.prevRef {
+		s.prevRef = 0
+	}
+	staticRefused := false
+	for _, e := range allRef[s.prevRef:] {
+		if e["gate"] == staticGate {
+			staticRefused = true
+		}
+	}
+	s.prevRef = len(allRef)
 	s.sessions = append(s.sessions, events)
 	s.published = append(s.published, exit == 0 && err == nil && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug))
+	s.refused = append(s.refused, staticRefused)
 	s.calls = append(s.calls, calls.snapshot())
 }
 
@@ -124,7 +153,7 @@ func (s *stmSessions) write(t *testing.T, f *shpFx) {
 	if b, err := os.ReadFile(filepath.Join(f.Root, ".kogen/local/static-checks/"+shpSlug+".json")); err == nil {
 		_ = json.Unmarshal(b, &record)
 	}
-	b, err := json.MarshalIndent(map[string]any{"sessions": s.sessions, "published": s.published, "calls": s.calls, "record": record, "stderr": f.Stderr.String()}, "", "  ")
+	b, err := json.MarshalIndent(map[string]any{"sessions": s.sessions, "published": s.published, "refused": s.refused, "calls": s.calls, "record": record, "stderr": f.Stderr.String()}, "", "  ")
 	if err == nil {
 		err = os.WriteFile(out, b, 0o644)
 	}
@@ -136,7 +165,7 @@ func (s *stmSessions) write(t *testing.T, f *shpFx) {
 // TestSTMNotRepeated: the check slow times out in round 1; round 2 submits another package.
 func TestSTMNotRepeated(t *testing.T) {
 	calls := &stmCalls{}
-	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}}, stmPackages("c1", "c2")...)
+	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}}, stmRefusedPackages("c1", "c2")...)
 	var s stmSessions
 	s.shape(t, f, calls)
 	s.write(t, f)
@@ -169,7 +198,7 @@ func TestSTMKeepsFailed(t *testing.T) {
 		}
 		return sys.Result{}
 	}}
-	f := stmSetup(t, calls, []stmCheck{bad, {"slow", stmTimedOut}}, stmPackages("c1", "c2")...)
+	f := stmSetup(t, calls, []stmCheck{bad, {"slow", stmTimedOut}}, stmRefusedPackages("c1", "c2")...)
 	var s stmSessions
 	s.shape(t, f, calls)
 	s.write(t, f)
@@ -188,17 +217,17 @@ func TestSTMLockChange(t *testing.T) {
 		}
 		return sys.Result{}
 	}}
-	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}, writer}, stmPackages("c1", "c2", "c3")...)
+	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}, writer}, stmRefusedPackages("c1", "c2", "c3")...)
 	var s stmSessions
 	s.shape(t, f, calls)
 	s.write(t, f)
 }
 
 // TestSTMNewSession: two sessions on the same tree, the published files of the first removed
-// between them. Each session runs the check once in its round 1 and skips it in its round 2.
+// between them. Each session runs the check twice in its round 1 and skips it in its round 2.
 func TestSTMNewSession(t *testing.T) {
 	calls := &stmCalls{}
-	steps := append(stmPackages("c1", "c2"), stmPackages("d1", "d2")...)
+	steps := append(stmRefusedPackages("c1", "c2"), stmRefusedPackages("d1", "d2")...)
 	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}}, steps...)
 	var s stmSessions
 	s.shape(t, f, calls)

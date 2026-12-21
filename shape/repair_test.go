@@ -147,7 +147,7 @@ func TestShapeRedMainWithoutRepairIsNotJudgedAtShape(t *testing.T) {
 }
 
 func TestShapeReportsOwnTimeAndTimeoutApart(t *testing.T) {
-	_, ev := stcShape(t, []string{"slow", "ok"}, map[string]stcSpec{"slow": {120 * time.Second, 137, true}, "ok": {time.Second, 0, false}})
+	_, ev := stcShapeRefused(t, []string{"slow", "ok"}, map[string]stcSpec{"slow": {120 * time.Second, 137, true}, "ok": {time.Second, 0, false}})
 	seconds, ok := ev["own check seconds"].(float64)
 	if !ok || seconds < 120 {
 		t.Fatalf("own check seconds = %v", ev["own check seconds"])

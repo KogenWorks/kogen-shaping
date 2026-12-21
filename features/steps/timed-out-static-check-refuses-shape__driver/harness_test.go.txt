@@ -1,0 +1,325 @@
+package shape
+
+// Acceptance harness of timed-out-static-check-refuses-shape. The steps file copies it into the
+// shape package's tests through a Go overlay as shape/tscr_acceptance_test.go (a path that never
+// exists in the repository). Every test shapes a request through the real Shape entry point with
+// a scripted shaper and fake static checks, and writes its JSON observation to TSCR_OUT.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+type tscrObs struct {
+	Published     bool              `json:"published"`
+	Calls         map[string]int    `json:"calls"`
+	RepeatAlone   bool              `json:"repeat_alone"`
+	Feedback      map[string]string `json:"feedback"`
+	StaticEvents  []map[string]any  `json:"static_events"`
+	RefusedEvents []map[string]any  `json:"refused_events"`
+	ShapeTime     map[string]any    `json:"shape_time"`
+	Stderr        string            `json:"stderr"`
+}
+
+type tscrCalls struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (c *tscrCalls) hit(name string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.n == nil {
+		c.n = map[string]int{}
+	}
+	c.n[name]++
+	return c.n[name]
+}
+
+func (c *tscrCalls) snapshot() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string]int{}
+	for k, v := range c.n {
+		out[k] = v
+	}
+	return out
+}
+
+func tscrFeedback(reqs []map[string]any) map[string]string {
+	out := map[string]string{}
+	for _, req := range reqs {
+		items, _ := req["input"].([]any)
+		for _, raw := range items {
+			m, ok := raw.(map[string]any)
+			if !ok || m["type"] != "function_call_output" {
+				continue
+			}
+			id, _ := m["call_id"].(string)
+			text, _ := m["output"].(string)
+			if id != "" {
+				out[id] = text
+			}
+		}
+	}
+	return out
+}
+
+func tscrWrite(t *testing.T, f *shpFx, published bool, calls *tscrCalls, repeatAlone bool) {
+	t.Helper()
+	out := os.Getenv("TSCR_OUT")
+	if out == "" {
+		t.Fatal("timed-out-static-check-refuses-shape: TSCR_OUT must be set")
+	}
+	ev := f.events()
+	var st map[string]any
+	if times := shpNamed(ev, "shape_time"); len(times) > 0 {
+		st = times[len(times)-1]
+	}
+	obs := tscrObs{
+		Published:     published,
+		Calls:         calls.snapshot(),
+		RepeatAlone:   repeatAlone,
+		Feedback:      tscrFeedback(f.Prov.reqs),
+		StaticEvents:  shpNamed(ev, "static_checks"),
+		RefusedEvents: shpNamed(ev, "submission_refused"),
+		ShapeTime:     st,
+		Stderr:        f.Stderr.String(),
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(out, b, 0o644)
+	}
+	if err != nil {
+		t.Fatalf("timed-out-static-check-refuses-shape: writing observation: %v", err)
+	}
+}
+
+func tscrPackages(ids ...string) []shpStep {
+	var steps []shpStep
+	for i, id := range ids {
+		files := shpFiles()
+		if i > 0 {
+			files["files"].([]any)[2] = map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps + "// round " + id + "\n"}
+		}
+		steps = append(steps, shpSubmit(id, files))
+	}
+	return append(steps, shpAck(ids[len(ids)-1]+"-ack"))
+}
+
+type tscrCheck struct {
+	name string
+	fn   func(n int) sys.Result
+}
+
+func tscrSetup(t *testing.T, calls *tscrCalls, checks []tscrCheck, coord bool, stopOnRefusalCallID string, steps ...shpStep) (*shpFx, *atomic.Bool, *atomic.Bool, *atomic.Int32, string, string, string) {
+	t.Helper()
+	f := newShpFx(t, steps...)
+	var modelActive, modelRan atomic.Bool
+	var otherActive atomic.Int32
+	slowFirstDone := filepath.Join(f.Aux, "slow-first-done")
+	readinessActive := filepath.Join(f.Aux, "readiness-active")
+	readinessRan := filepath.Join(f.Aux, "readiness-ran")
+	if coord {
+		script := fmt.Sprintf(`#!/bin/sh
+echo run >> '%[1]s/trace'
+case "$KOGEN_ACCEPTANCE_FEATURES" in */check.feature) : > "$KOGEN_ACCEPTANCE_REPORT"; exit 0;; esac
+touch '%[2]s'
+n=0
+while [ ! -f '%[3]s' ] && [ $n -lt 400 ]; do sleep 0.01; n=$((n+1)); done
+sleep 0.06
+rm -f '%[2]s'
+touch '%[4]s'
+if [ -f '%[1]s/exit' ]; then code=$(cat '%[1]s/exit'); else code=1; fi
+cp '%[1]s/report' "$KOGEN_ACCEPTANCE_REPORT"
+echo "$KOGEN_ACCEPTANCE_FEATURES" > '%[1]s/feature-path'
+exit $code
+`, f.Aux, readinessActive, slowFirstDone, readinessRan)
+		f.write("accept.sh", script)
+		if err := os.Chmod(filepath.Join(f.Root, "accept.sh"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.Prov.route = func(req map[string]any) *shpStep {
+		if coord && decisionRequest(req) {
+			modelActive.Store(true)
+			defer func() {
+				modelActive.Store(false)
+				modelRan.Store(true)
+			}()
+			deadline := time.Now().Add(4 * time.Second)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(slowFirstDone); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			time.Sleep(60 * time.Millisecond)
+			return nil
+		}
+		if stopOnRefusalCallID != "" {
+			if out := tscrFeedback([]map[string]any{req})[stopOnRefusalCallID]; out != "" &&
+				(strings.Contains(out, "Nothing was published.") || strings.Contains(out, "nothing was published.")) {
+				return &shpStep{status: 400, code: "invalid_request_error"}
+			}
+		}
+		return nil
+	}
+	var y strings.Builder
+	y.WriteString("version: 1\ncommands:\n  checks:\n")
+	for _, c := range checks {
+		c := c
+		command := "true kogen-tscr-" + nonWord.ReplaceAllString(t.Name(), "-") + "-" + c.name
+		fakeStaticChecks.Store(command, func(ctx context.Context) (sys.Result, error) {
+			return c.fn(calls.hit(c.name)), nil
+		})
+		t.Cleanup(func() { fakeStaticChecks.Delete(command) })
+		y.WriteString("    - name: " + c.name + "\n      run: '" + command + "'\n")
+	}
+	y.WriteString("  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+	f.write(".kogen/project.yaml", y.String())
+	f.write("mix.lock", "%{}\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "tscr checks")
+	return f, &modelActive, &modelRan, &otherActive, slowFirstDone, readinessActive, readinessRan
+}
+
+func checkAlone(otherActive *atomic.Int32, modelActive, modelRan *atomic.Bool, readinessActive, readinessRan string) bool {
+	_, activeErr := os.Stat(readinessActive)
+	_, ranErr := os.Stat(readinessRan)
+	return otherActive.Load() == 0 && !modelActive.Load() && modelRan.Load() && os.IsNotExist(activeErr) && ranErr == nil
+}
+
+func TestTSCRDoubleTimeout(t *testing.T) {
+	calls := &tscrCalls{}
+	clock := newBudgetClock()
+	var repeatAlone atomic.Bool
+	var f *shpFx
+	var modelActive, modelRan *atomic.Bool
+	var otherActive *atomic.Int32
+	var slowFirstDone, readinessActive, readinessRan string
+	checks := []tscrCheck{
+		{"slow", func(n int) sys.Result {
+			clock.Advance(120 * time.Second)
+			stmWork()
+			if n == 1 {
+				_ = os.WriteFile(slowFirstDone, nil, 0o644)
+			} else if n == 2 {
+				repeatAlone.Store(checkAlone(otherActive, modelActive, modelRan, readinessActive, readinessRan))
+			}
+			return sys.Result{Status: 137, TimedOut: true}
+		}},
+		{"other", func(n int) sys.Result {
+			otherActive.Add(1)
+			defer otherActive.Add(-1)
+			time.Sleep(20 * time.Millisecond)
+			return sys.Result{}
+		}},
+	}
+	f, modelActive, modelRan, otherActive, slowFirstDone, readinessActive, readinessRan = tscrSetup(t, calls, checks, true, "c1", tscrPackages("c1")...)
+	f.Now = clock.Now
+	exit, err := f.shape("Add calc.is_even(n).")
+	published := exit == 0 && err == nil && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug)
+	tscrWrite(t, f, published, calls, repeatAlone.Load())
+}
+
+func TestTSCRRepeatPasses(t *testing.T) {
+	calls := &tscrCalls{}
+	var repeatAlone atomic.Bool
+	var f *shpFx
+	var modelActive, modelRan *atomic.Bool
+	var otherActive *atomic.Int32
+	var slowFirstDone, readinessActive, readinessRan string
+	checks := []tscrCheck{
+		{"slow", func(n int) sys.Result {
+			stmWork()
+			if n == 1 {
+				_ = os.WriteFile(slowFirstDone, nil, 0o644)
+				return sys.Result{Status: 137, TimedOut: true}
+			}
+			repeatAlone.Store(checkAlone(otherActive, modelActive, modelRan, readinessActive, readinessRan))
+			return sys.Result{}
+		}},
+		{"other", func(n int) sys.Result {
+			otherActive.Add(1)
+			defer otherActive.Add(-1)
+			time.Sleep(20 * time.Millisecond)
+			return sys.Result{}
+		}},
+	}
+	f, modelActive, modelRan, otherActive, slowFirstDone, readinessActive, readinessRan = tscrSetup(t, calls, checks, true, "", tscrPackages("c1")...)
+	exit, err := f.shape("Add calc.is_even(n).")
+	published := exit == 0 && err == nil && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug)
+	tscrWrite(t, f, published, calls, repeatAlone.Load())
+}
+
+func TestTSCRRepeatFails(t *testing.T) {
+	calls := &tscrCalls{}
+	var repeatAlone atomic.Bool
+	var f *shpFx
+	var modelActive, modelRan *atomic.Bool
+	var otherActive *atomic.Int32
+	var slowFirstDone, readinessActive, readinessRan string
+	checks := []tscrCheck{
+		{"slow", func(n int) sys.Result {
+			stmWork()
+			if n == 1 {
+				_ = os.WriteFile(slowFirstDone, nil, 0o644)
+				return sys.Result{Status: 137, TimedOut: true}
+			}
+			if n == 2 {
+				repeatAlone.Store(checkAlone(otherActive, modelActive, modelRan, readinessActive, readinessRan))
+				return sys.Result{Status: 1, Output: "features/steps/is-even__steps.js:1:1: lint error\n"}
+			}
+			return sys.Result{}
+		}},
+		{"other", func(n int) sys.Result {
+			otherActive.Add(1)
+			defer otherActive.Add(-1)
+			time.Sleep(20 * time.Millisecond)
+			return sys.Result{}
+		}},
+	}
+	f, modelActive, modelRan, otherActive, slowFirstDone, readinessActive, readinessRan = tscrSetup(t, calls, checks, true, "c1", tscrPackages("c1")...)
+	exit, err := f.shape("Add calc.is_even(n).")
+	published := exit == 0 && err == nil && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug)
+	tscrWrite(t, f, published, calls, repeatAlone.Load())
+}
+
+func TestTSCRNotFound(t *testing.T) {
+	calls := &tscrCalls{}
+	checks := []tscrCheck{
+		{"missing", func(n int) sys.Result {
+			stmWork()
+			return sys.Result{Status: 127, Output: "/bin/sh: missing: command not found\n"}
+		}},
+	}
+	f, _, _, _, _, _, _ := tscrSetup(t, calls, checks, false, "", tscrPackages("c1")...)
+	exit, err := f.shape("Add calc.is_even(n).")
+	published := exit == 0 && err == nil && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug)
+	tscrWrite(t, f, published, calls, false)
+}
+
+func TestTSCRSkippedRound2(t *testing.T) {
+	calls := &tscrCalls{}
+	checks := []tscrCheck{
+		{"slow", func(n int) sys.Result {
+			stmWork()
+			return sys.Result{Status: 137, TimedOut: true}
+		}},
+	}
+	f, _, _, _, _, _, _ := tscrSetup(t, calls, checks, false, "c2", tscrPackages("c1", "c2")...)
+	exit, err := f.shape("Add calc.is_even(n).")
+	published := exit == 0 && err == nil && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug)
+	tscrWrite(t, f, published, calls, false)
+}

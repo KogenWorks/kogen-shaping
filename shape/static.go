@@ -69,6 +69,17 @@ type staticFile struct {
 	SHA256 string `json:"sha256"`
 }
 
+type staticTimeoutKey struct {
+	name       string
+	run        string
+	lockDigest string
+}
+
+type staticTimeoutRefusal struct {
+	name  string
+	round int // 0 when timed out twice in the current round; >0 when skipped from that earlier round
+}
+
 // staticRun is the result of one run of the gate on one candidate.
 type staticRun struct {
 	Outcome string        `json:"outcome"`
@@ -83,7 +94,8 @@ type staticRun struct {
 
 	executed bool // a selected check ran, for readiness overlap accounting
 	// kept is the prepared copy this run leaves for the session (nil: the copy was removed).
-	kept *staticPreparedCopy
+	kept           *staticPreparedCopy
+	timeoutRefusal []staticTimeoutRefusal
 }
 
 // staticRecord is .kogen/local/static-checks/<slug>.json.
@@ -224,11 +236,15 @@ type staticGateRunner struct {
 	slug     string
 	progress func(string)
 	// judged receives the lines of failed checks; Shape sets it to print them without its elapsed-time suffix.
-	judged func(string)
-	redact *verify.Redactor
-	base   *staticBaseMemo
-	passes map[staticPassKey]staticPass
-	round  int
+	judged   func(string)
+	redact   *verify.Redactor
+	base     *staticBaseMemo
+	passes   map[staticPassKey]staticPass
+	timeouts map[staticTimeoutKey]int
+	round    int
+	// waitAlone waits for concurrent model checks and readiness to finish before repeating a
+	// timed-out check alone.
+	waitAlone func()
 	// now is the shaping clock and uncharged receives the wall time of a timed-out check on it;
 	// both nil (Approve) measure and record nothing.
 	now       func() time.Time
@@ -751,6 +767,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	copyStart := time.Now()
 	var dir string
 	var allPaths []string
+	var lockDig string
 	reusedCopy := false
 	keepFresh := false
 	if g.kept != nil {
@@ -772,6 +789,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 					}
 					g.kept.setupDigest, g.kept.buildKey = digest, key
 				}
+				lockDig = g.kept.setupDigest
 				g.kept.tree = tree
 				run.kept = g.kept
 			}
@@ -804,6 +822,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			}
 		}()
 		digest := lockDigest(dir, allPaths)
+		lockDig = digest
 		if err := g.rd.Setup(ctx, g.s, dir, false); err != nil {
 			return nil, err
 		}
@@ -830,33 +849,18 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	}
 	opts := sys.Options{Timeout: verify.StepTimeout, KillGroupOnExit: true}
 	baseTree := ""
+	var toRepeat []int
 
-	for i := range run.Checks {
-		c := &run.Checks[i]
-		if c.Reused {
-			continue
-		}
-		run.executed = true
-		checkStart := time.Now()
-		shapingStart := g.shapingNow()
-		res, err := staticRunCommand(ctx, g.s, c.Run, dir, opts)
-		if err != nil {
-			return nil, err
-		}
-		c.WallMS = time.Since(checkStart).Milliseconds()
-		if res.TimedOut && g.timedOut != nil {
-			g.timedOut(c.Name)
-		}
-		if res.TimedOut && g.uncharged != nil {
-			g.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))
-		}
+	evaluateResult := func(i int, c *staticCheck, res sys.Result, reportUnavailable bool) error {
 		exit := res.Status
 		c.Exit = &exit
 		c.Output = g.bounded(res.Output)
 		if reason, unavailable := staticUnavailableReason(res); unavailable {
 			c.Status, c.Reason = staticUnavailable, reason
-			g.progress(fmt.Sprintf("kogen: static check %s unavailable: %s; the shaped files are not established by this check", c.Name, reason))
-			continue
+			if reportUnavailable {
+				g.progress(fmt.Sprintf("kogen: static check %s unavailable: %s; the shaped files are not established by this check", c.Name, reason))
+			}
+			return nil
 		}
 		if res.Status == 0 {
 			c.Status = staticPassed
@@ -864,11 +868,12 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 				g.passes[keys[i]] = staticPass{*c, g.round}
 			}
 			g.progress(fmt.Sprintf("kogen: static check %s passed", c.Name))
-			continue
+			return nil
 		}
 		if baseTree == "" {
+			var err error
 			if baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		baseline, baseReused := g.base.lookup(c.Name, c.Run, baseTree)
@@ -878,7 +883,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 				baseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)
 				return err
 			}); err != nil {
-				return nil, err
+				return err
 			}
 			c.BaseWallMS = time.Since(baseStart).Milliseconds()
 			g.base.store(c.Name, c.Run, baseTree, baseline, g.redact)
@@ -893,7 +898,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			c.Status = staticPreexisting
 			c.Paths = staticEntries(namedPaths(others, res.Output), res.Output, "")
 			g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) without the shaped files too%s: pre-existing failure in %s; the shaped files are not established by this check", c.Name, res.Status, reusedMark, listOr(c.Paths, "(no path named)")))
-			continue
+			return nil
 		}
 		c.Status = staticAttributable
 		c.Paths = staticEntries(namedPaths(shapedPaths, res.Output), res.Output, "")
@@ -902,10 +907,80 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			listed = shapedPaths
 		}
 		g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) because of the shaped files%s: %s", c.Name, res.Status, reusedMark, listOr(listed, "(not named by the check)")))
+		return nil
+	}
+
+	for i := range run.Checks {
+		c := &run.Checks[i]
+		if c.Reused {
+			continue
+		}
+		if g.timeouts != nil {
+			if prevRound, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {
+				c.Status = staticUnavailable
+				c.Reason = fmt.Sprintf("timed out after %d s in round %d; not run again in this session", int(verify.StepTimeout.Seconds()), prevRound)
+				g.progress(fmt.Sprintf("kogen: static check %s unavailable: %s", c.Name, c.Reason))
+				run.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name, round: prevRound})
+				continue
+			}
+		}
+		run.executed = true
+		checkStart := time.Now()
+		shapingStart := g.shapingNow()
+		res, err := staticRunCommand(ctx, g.s, c.Run, dir, opts)
+		if err != nil {
+			return nil, err
+		}
+		c.WallMS = time.Since(checkStart).Milliseconds()
+		if res.TimedOut && g.timeouts == nil && g.timedOut != nil {
+			g.timedOut(c.Name)
+		}
+		if res.TimedOut && g.uncharged != nil {
+			g.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))
+		}
+		if err := evaluateResult(i, c, res, true); err != nil {
+			return nil, err
+		}
+		if res.TimedOut && g.timeouts != nil {
+			toRepeat = append(toRepeat, i)
+		}
+	}
+
+	if len(toRepeat) > 0 {
+		if g.waitAlone != nil {
+			g.waitAlone()
+		}
+		for _, i := range toRepeat {
+			c := &run.Checks[i]
+			c.Status, c.Reason, c.Paths, c.Exit, c.Output, c.BaseWallMS = "", "", []string{}, nil, "", 0
+			checkStart := time.Now()
+			shapingStart := g.shapingNow()
+			res, err := staticRunCommand(ctx, g.s, c.Run, dir, opts)
+			if err != nil {
+				return nil, err
+			}
+			c.WallMS = time.Since(checkStart).Milliseconds()
+			if res.TimedOut && g.timedOut != nil {
+				g.timedOut(c.Name)
+			}
+			if g.uncharged != nil {
+				g.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))
+			}
+			if err := evaluateResult(i, c, res, false); err != nil {
+				return nil, err
+			}
+			if res.TimedOut {
+				g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = g.round
+				run.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name})
+			}
+		}
 	}
 
 	keepFresh = g.keepCopy && !reusedCopy
 	run.Outcome = staticChecked
+	if len(run.timeoutRefusal) > 0 {
+		run.Outcome = staticRefused
+	}
 	for _, c := range run.Checks {
 		switch c.Status {
 		case staticAttributable:
@@ -936,6 +1011,15 @@ func (r *staticRun) filePaths() []string {
 
 // refusal is the headline of a refused run and its problem lines.
 func (r *staticRun) refusal() (string, []string) {
+	var timeoutLines []string
+	secs := int(verify.StepTimeout.Seconds())
+	for _, t := range r.timeoutRefusal {
+		if t.round > 0 {
+			timeoutLines = append(timeoutLines, fmt.Sprintf("Static check %s timed out after %d s in round %d, alone and beside other checks; the shaped files are not established by it. Nothing was published.", t.name, secs, t.round))
+		} else {
+			timeoutLines = append(timeoutLines, fmt.Sprintf("Static check %s timed out after %d s, alone and beside other checks; the shaped files are not established by it. Nothing was published.", t.name, secs))
+		}
+	}
 	var problems []string
 	failing := 0
 	for _, c := range r.Checks {
@@ -956,9 +1040,12 @@ func (r *staticRun) refusal() (string, []string) {
 			problems = append(problems, "  | "+line)
 		}
 	}
+	if failing == 0 {
+		return "", timeoutLines
+	}
 	return fmt.Sprintf("Static checks: the shaped files fail %d configured static check(s); nothing was published. "+
 		"Each check ran unchanged on the final submitted bytes in a fresh copy of the candidate; repair the named files so that every check passes. "+
-		"Resubmitting this package unchanged is refused again.", failing), problems
+		"Resubmitting this package unchanged is refused again.", failing), append(problems, timeoutLines...)
 }
 
 // staticChecks judges this Shape submission, with pass reuse limited to this session.
@@ -974,7 +1061,11 @@ func (sh *shaping) staticChecks(ctx context.Context, hash string) (string, outco
 	if sh.staticPasses == nil {
 		sh.staticPasses = map[staticPassKey]staticPass{}
 	}
-	g.passes, g.round = sh.staticPasses, sh.submissions
+	if sh.staticTimeouts == nil {
+		sh.staticTimeouts = map[staticTimeoutKey]int{}
+	}
+	g.passes, g.timeouts, g.round = sh.staticPasses, sh.staticTimeouts, sh.submissions
+	g.waitAlone = sh.waitStaticAlone
 	g.now, g.uncharged, g.timedOut = sh.ev.clock, sh.ev.StaticUncharged, sh.ev.CheckTimedOut
 	run, err := g.run(ctx, head, tree, hash)
 	if err != nil {
@@ -998,7 +1089,11 @@ func (sh *shaping) staticChecks(ctx context.Context, hash string) (string, outco
 	}
 	headline, problems := run.refusal()
 	sh.refused(staticGate, problems)
-	return headline + "\n" + strings.Join(problems, "\n"), outcome{kind: outInvalid, problems: problems}, nil
+	text := strings.Join(problems, "\n")
+	if headline != "" {
+		text = headline + "\n" + text
+	}
+	return text, outcome{kind: outInvalid, problems: problems}, nil
 }
 
 // reuseMeaning says in words what a reused recorded outcome means; checked keeps its bare word.

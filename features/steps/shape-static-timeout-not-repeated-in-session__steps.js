@@ -61,7 +61,7 @@ function observe(key) {
 }
 
 function shown(o) {
-  return `published ${JSON.stringify(o.published)}, calls ${JSON.stringify(o.calls)}, static events ${JSON.stringify(o.sessions)}\nstderr (tail):\n${String(o.stderr).slice(-3000)}`;
+  return `published ${JSON.stringify(o.published)}, refused ${JSON.stringify(o.refused)}, calls ${JSON.stringify(o.calls)}, static events ${JSON.stringify(o.sessions)}\nstderr (tail):\n${String(o.stderr).slice(-3000)}`;
 }
 
 function check(o, session, n, name) {
@@ -78,6 +78,11 @@ When(P + 'the project for {word} is shaped', {timeout: 300000}, function (key) {
 
 Then(P + 'the Intent is published in session {int}', function (s) {
   assert.equal(this.stm.published[s - 1], true, `session ${s} did not publish\n` + shown(this.stm));
+});
+
+Then(P + 'session {int} is refused by the static gate without publishing', function (s) {
+  assert.equal(this.stm.published[s - 1], false, `session ${s} unexpectedly published\n` + shown(this.stm));
+  assert.equal((this.stm.refused || [])[s - 1], true, `session ${s} was not refused by the static gate\n` + shown(this.stm));
 });
 
 Then(P + 'after session {int} the check {string} was started {int} time(s) in total', function (s, name, n) {

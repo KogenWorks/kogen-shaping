@@ -335,6 +335,14 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 			}
 		}()
 	}
+	prevWait := sh.waitStaticAlone
+	sh.waitStaticAlone = func() {
+		wg.Wait()
+		if prevWait != nil {
+			prevWait()
+		}
+	}
+	defer func() { sh.waitStaticAlone = prevWait }()
 	var staticText string
 	var staticOut outcome
 	staticErr := sh.ev.Timed("static", func() (err error) {

@@ -1013,6 +1013,8 @@ type shaping struct {
 	readinessObserver func(ctx context.Context, files []string) (certification, error)
 	staticLast        *staticRun                   // the last static observation, for overlap accounting
 	staticPasses      map[staticPassKey]staticPass // passed checks of this Shape session only
+	staticTimeouts    map[staticTimeoutKey]int     // timed-out checks of this Shape session only (never persisted)
+	waitStaticAlone   func()                       // waits for concurrent readiness/model checks before repeating a timed-out static check
 	// keepStaticCopy marks Shape: its prepared static-check copy (staticKept) is kept between
 	// rounds and released when the session ends, errors or is cancelled. Refine's checks keep none.
 	keepStaticCopy   bool
@@ -2628,6 +2630,16 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 		}
 	}()
 	staticBefore, modelBefore, lastStatic := sh.phaseIntervals("static"), sh.phaseIntervals("model_checks"), sh.staticLast
+	if run != nil {
+		prevWait := sh.waitStaticAlone
+		sh.waitStaticAlone = func() {
+			<-run.done
+			if prevWait != nil {
+				prevWait()
+			}
+		}
+		defer func() { sh.waitStaticAlone = prevWait }()
+	}
 	if err = sh.postSubmitChecks(ctx, string(written), evidence, hash); err != nil {
 		return cheapResult{}, err
 	}

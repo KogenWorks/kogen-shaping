@@ -42,6 +42,21 @@ func stcShape(t *testing.T, names []string, specs map[string]stcSpec) (*stmFixtu
 	return s, times[0]
 }
 
+// stcShapeRefused shapes once with the fake checks (expecting a static refusal) and returns the
+// fixture and its shape_time event.
+func stcShapeRefused(t *testing.T, names []string, specs map[string]stcSpec) (*stmFixture, map[string]any) {
+	t.Helper()
+	clock := newBudgetClock()
+	s := stmNewRefusedSessions(t, names, stcFns(clock, specs), []string{"c1"})
+	s.Now = clock.Now
+	s.shapeRefused(t)
+	times := shpNamed(s.events(), "shape_time")
+	if len(times) != 1 {
+		t.Fatalf("shape_time events: %d", len(times))
+	}
+	return s, times[0]
+}
+
 func stcMS(t *testing.T, ev map[string]any, key string) int64 {
 	t.Helper()
 	v, ok := ev[key].(float64)
@@ -52,9 +67,38 @@ func stcMS(t *testing.T, ev map[string]any, key string) int64 {
 }
 
 func TestShapeTimeStaticTimeoutReportedUncharged(t *testing.T) {
-	_, ev := stcShape(t, []string{"slow"}, map[string]stcSpec{"slow": {120 * time.Second, 137, true}})
-	if got := stcMS(t, ev, "static_uncharged_ms"); got != 120000 {
-		t.Fatalf("static_uncharged_ms = %d, want 120000", got)
+	_, ev := stcShapeRefused(t, []string{"slow"}, map[string]stcSpec{"slow": {120 * time.Second, 137, true}})
+	if got := stcMS(t, ev, "static_uncharged_ms"); got != 240000 {
+		t.Fatalf("static_uncharged_ms = %d, want 240000", got)
+	}
+}
+
+func TestShapeTimeRepeatPassUncharged(t *testing.T) {
+	clock := newBudgetClock()
+	s := stmNew(t, []string{"slow"}, map[string]stmCheckFn{
+		"slow": func(n int) sys.Result {
+			if n == 1 {
+				clock.Advance(120 * time.Second)
+				stmWork()
+				return sys.Result{Status: 137, TimedOut: true}
+			}
+			clock.Advance(45 * time.Second)
+			stmWork()
+			return sys.Result{}
+		},
+	}, "c1")
+	s.Now = clock.Now
+	s.shapeOnce(t)
+	times := shpNamed(s.events(), "shape_time")
+	if len(times) != 1 {
+		t.Fatalf("shape_time events: %d", len(times))
+	}
+	ev := times[0]
+	if got := stcMS(t, ev, "static_uncharged_ms"); got != 165000 {
+		t.Fatalf("static_uncharged_ms = %d, want 165000", got)
+	}
+	if to, ok := ev["acceptance timeout"].([]any); !ok || len(to) != 0 {
+		t.Fatalf("acceptance timeout = %v, want empty array when repeat passed", ev["acceptance timeout"])
 	}
 }
 
@@ -69,16 +113,16 @@ func TestShapeTimeFailedStaticCheckNotUncharged(t *testing.T) {
 }
 
 func TestShapeTimeStaticTimeoutsSummed(t *testing.T) {
-	_, ev := stcShape(t, []string{"a", "b", "ok"}, map[string]stcSpec{
+	_, ev := stcShapeRefused(t, []string{"a", "b", "ok"}, map[string]stcSpec{
 		"a":  {150 * time.Second, 137, true},
 		"b":  {120 * time.Second, 137, true},
 		"ok": {30 * time.Second, 0, false},
 	})
-	if got := stcMS(t, ev, "static_ms"); got != 300000 {
-		t.Fatalf("static_ms = %d, want 300000", got)
+	if got := stcMS(t, ev, "static_ms"); got != 570000 {
+		t.Fatalf("static_ms = %d, want 570000", got)
 	}
-	if got := stcMS(t, ev, "static_uncharged_ms"); got != 240000 {
-		t.Fatalf("static_uncharged_ms = %d, want 240000", got)
+	if got := stcMS(t, ev, "static_uncharged_ms"); got != 480000 {
+		t.Fatalf("static_uncharged_ms = %d, want 480000", got)
 	}
 }
 
