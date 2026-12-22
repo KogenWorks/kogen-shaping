@@ -71,7 +71,7 @@ func TestDesignReferenceProblems(t *testing.T) {
 		{"item not an object", accepted(`["Shows a button."]`), malformed, notUnreadable},
 		{"differences not an array", accepted(`{}`), malformed, notUnreadable},
 		{"differences null", accepted(`null`), malformed, notUnreadable},
-		{"rule line", "x\n", []string{"Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed\n- a.png"}, nil},
+		{"rule line", "x\n", []string{`. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same` + "\n- a.png"}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -199,11 +199,12 @@ func TestDesignReferenceCardAndHash(t *testing.T) {
 			}
 		}
 	})
-	t.Run("card names accepted differences below their file", func(t *testing.T) {
+	t.Run("card names accepted differences and removals below their file", func(t *testing.T) {
 		text := strings.Replace(block, `"capture":"a.png"}`, `"capture":"a.png","accepted_differences":[`+
-			`{"difference":"Shows a button.","request":"r"},{"difference":"Shows a pill.","request":"r"}]}`, 1)
+			`{"difference":"Shows a button.","request":"r"},{"difference":"Shows a pill.","request":"r"}],`+
+			`"removes":[{"part":"Search button","words":"w"},{"part":"Old badge","words":"w"}]}`, 1)
 		got := cardFor("# Demo\n\n" + text)
-		want := "Design references\n  - a.png\n      accepted difference: Shows a button.\n      accepted difference: Shows a pill.\n  - b.png\n"
+		want := "Design references\n  - a.png\n      accepted difference: Shows a button.\n      accepted difference: Shows a pill.\n      removed from the screen: Search button\n      removed from the screen: Old badge\n  - b.png\n"
 		if !strings.Contains(got, want) {
 			t.Fatalf("got %q, want it to contain %q", got, want)
 		}
@@ -293,5 +294,131 @@ func TestCheckPackageReportsDesignReferencesWithoutBlockingPreflight(t *testing.
 	}
 	if !strings.Contains(l2.text(), "[intent]") || !strings.Contains(l2.text(), "[design_references]") || !strings.Contains(l2.text(), "a.png") || !strings.Contains(l2.text(), "KOGEN_CAPTURE_DIR") {
 		t.Fatalf("got %q, want both [intent] and [design_references] naming a.png and KOGEN_CAPTURE_DIR", l2.text())
+	}
+}
+
+func TestCheckPackageJudgesPicturePartsAndDecidesText(t *testing.T) {
+	f := newShpFx(t)
+	f.write(citedDir+"/a.png", "A")
+	sum := sha256.Sum256([]byte("A"))
+	hash := hex.EncodeToString(sum[:])
+	sentence := "The heading has a rounded icon on its left."
+	validShows := `"shows":[{"part":"Rounded icon left of the heading","now":"missing","words":"` + sentence + `"}]`
+	validRemoves := `"removes":[]`
+	intent := func(outside, extra string) string {
+		if extra != "" {
+			extra = "," + extra
+		}
+		return strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n"+outside+"\n\n```kogen-design-reference\n"+
+			`[{"file":"a.png","sha256":"`+hash+`","governs":"g","capture":"a.png"`+extra+"}]"+
+			"\n```\n\n## Decisions\n", 1)
+	}
+	baseOutside := sentence + "\n\n" + designPictureDecides
+	tests := []struct {
+		name    string
+		text    string
+		want    []string
+		notWant []string
+	}{
+		{
+			name:    "valid with empty removes",
+			text:    intent(baseOutside, validShows+","+validRemoves),
+			notWant: []string{"[design_references]"},
+		},
+		{
+			name: "missing shows",
+			text: intent(baseOutside, validRemoves),
+			want: []string{"- a.png: shows"},
+		},
+		{
+			name: "empty shows",
+			text: intent(baseOutside, `"shows":[],`+validRemoves),
+			want: []string{"- a.png: shows"},
+		},
+		{
+			name: "shows words outside intent",
+			text: intent(baseOutside, `"shows":[{"part":"Icon","now":"missing","words":"The heading is blue."}],`+validRemoves),
+			want: []string{"- a.png: shows"},
+		},
+		{
+			name: "shows words only inside block",
+			text: intent(baseOutside, `"shows":[{"part":"A rounded icon beside the heading","now":"missing","words":"A rounded icon beside the heading"}],`+validRemoves),
+			want: []string{"- a.png: shows"},
+		},
+		{
+			name: "shows blank part",
+			text: intent(baseOutside, `"shows":[{"part":"  ","now":"missing","words":"`+sentence+`"}],`+validRemoves),
+			want: []string{"- a.png: shows"},
+		},
+		{
+			name: "shows unknown now",
+			text: intent(baseOutside, `"shows":[{"part":"Icon","now":"unknown","words":"`+sentence+`"}],`+validRemoves),
+			want: []string{"- a.png: shows"},
+		},
+		{
+			name: "shows fourth field",
+			text: intent(baseOutside, `"shows":[{"part":"Icon","now":"missing","words":"`+sentence+`","why":"seen"}],`+validRemoves),
+			want: []string{"- a.png: shows"},
+		},
+		{
+			name: "missing removes",
+			text: intent(baseOutside, validShows),
+			want: []string{"- a.png: removes"},
+		},
+		{
+			name: "removes words outside intent",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"The Search button goes away."}]`),
+			want: []string{"- a.png: removes"},
+		},
+		{
+			name: "removes blank part",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":" ","words":"`+sentence+`"}]`),
+			want: []string{"- a.png: removes"},
+		},
+		{
+			name: "missing picture decides text",
+			text: intent(sentence, validShows+","+validRemoves),
+			want: []string{designPictureDecides},
+		},
+		{
+			name: "picture decides text only inside block",
+			text: intent(sentence, validShows+`,"removes":[{"part":"Old","words":"`+designPictureDecides+`"}]`),
+			want: []string{designPictureDecides},
+		},
+		{
+			name: "missing block also names picture decides text",
+			text: strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n"+sentence+"\n\n## Decisions\n", 1),
+			want: []string{"- a.png: no entry (the block is missing)", designPictureDecides},
+		},
+	}
+	for _, slug := range []string{shpSlug, "wrong"} {
+		for _, tc := range tests {
+			t.Run(slug+"/"+tc.name, func(t *testing.T) {
+				sh := &shaping{root: f.Root, slug: shpSlug, repo: f.Repo, cfg: &project.Config{},
+					request: "Build it.", proposed: map[string]string{
+						pfIntentPath:  strings.Replace(tc.text, "Slug: "+shpSlug, "Slug: "+slug, 1),
+						pfFeaturePath: shpFeature,
+						pfStepsPath:   shpSteps,
+					}}
+				l, err := sh.lintPackageWith(map[string]any{}, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := l.text()
+				for _, w := range tc.want {
+					if !strings.Contains(got, w) {
+						t.Errorf("got %q, want it to contain %q", got, w)
+					}
+				}
+				for _, w := range tc.notWant {
+					if strings.Contains(got, w) {
+						t.Errorf("got %q, want it not to contain %q", got, w)
+					}
+				}
+				if strings.Contains(got, "[intent]") != (slug != shpSlug) {
+					t.Errorf("got %q, want [intent] list only for the wrong slug", got)
+				}
+			})
+		}
 	}
 }

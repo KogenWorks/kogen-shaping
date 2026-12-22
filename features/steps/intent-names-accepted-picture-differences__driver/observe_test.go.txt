@@ -35,6 +35,8 @@ func TestIntentNamesAcceptedPictureDifferencesObservation(t *testing.T) {
 		t.Fatalf("INAD_IN: %v", err)
 	}
 	const picture = "PICTURE"
+	// decides is the text that an Intent with a cited picture must have.
+	const decides = "An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions."
 	sum := sha256.Sum256([]byte(picture))
 
 	var obs inadObs
@@ -50,11 +52,13 @@ func TestIntentNamesAcceptedPictureDifferencesObservation(t *testing.T) {
 		block, err := json.MarshalIndent([]map[string]any{{
 			"file": in.Picture, "sha256": hex.EncodeToString(sum[:]), "governs": "The whole home screen.",
 			"capture": "home.png", "accepted_differences": in.Differences,
+			"shows":   []any{map[string]any{"part": "The home screen.", "now": "missing", "words": "calc.is_even(n) returns True for even integers."}},
+			"removes": []any{},
 		}}, "", "  ")
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n```kogen-design-reference\n"+string(block)+"\n```\n\n## Decisions\n", 1)
+		text := strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n"+decides+"\n\n```kogen-design-reference\n"+string(block)+"\n```\n\n## Decisions\n", 1)
 		if in.Slug != "" {
 			text = strings.Replace(text, "Slug: "+shpSlug+"\n", "Slug: "+in.Slug+"\n", 1)
 		}

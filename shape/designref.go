@@ -18,6 +18,12 @@ const designReferenceInfo = "kogen-design-reference"
 
 const citedDir = ".kogen/local/knowledge/cited"
 
+// designPictureDecides is the sentence an Intent with cited images must carry outside the
+// kogen-design-reference block.
+const designPictureDecides = "An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions."
+
+const designReferenceRule = "design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in " + citedDir + "/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as \"unchanged\" or \"as today\" about something visible is right only when now is same"
+
 var citedImageExt = []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".tif", ".tiff"}
 
 var sha256HexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -31,6 +37,70 @@ type designReference struct {
 	// AcceptedDifferences is optional and kept raw, so a malformed value is refused by the
 	// name of its file and not as an unreadable block.
 	AcceptedDifferences json.RawMessage `json:"accepted_differences"`
+	Shows               json.RawMessage `json:"shows"`
+	Removes             json.RawMessage `json:"removes"`
+}
+
+// designShow is one item of an entry's shows list: a visible part of the picture, how the
+// current screen has it, and the words of the Intent that require it.
+type designShow struct {
+	part, now, words string
+}
+
+// designRemoval is one item of an entry's removes list: something the current screen shows
+// that the picture does not, and the words of the Intent that remove it.
+type designRemoval struct {
+	part, words string
+}
+
+// designShows reads an entry's shows list and reports whether it is malformed. It returns the
+// well-formed items also when others are not.
+func designShows(raw json.RawMessage) (items []designShow, malformed bool) {
+	if raw == nil {
+		return nil, true
+	}
+	var list []any
+	if err := json.Unmarshal(raw, &list); err != nil || len(list) == 0 {
+		return nil, true
+	}
+	for _, v := range list {
+		m, _ := v.(map[string]any)
+		part, ok1 := m["part"].(string)
+		now, ok2 := m["now"].(string)
+		words, ok3 := m["words"].(string)
+		if len(m) != 3 || !ok1 || !ok2 || !ok3 ||
+			strings.TrimSpace(part) == "" || strings.TrimSpace(words) == "" ||
+			(now != "same" && now != "different" && now != "missing") {
+			malformed = true
+			continue
+		}
+		items = append(items, designShow{part, now, words})
+	}
+	return items, malformed
+}
+
+// designRemovals reads an entry's removes list and reports whether it is malformed. It returns
+// the well-formed items also when others are not. An empty array is valid.
+func designRemovals(raw json.RawMessage) (items []designRemoval, malformed bool) {
+	if raw == nil {
+		return nil, true
+	}
+	var list []any
+	if err := json.Unmarshal(raw, &list); err != nil || list == nil {
+		return nil, true
+	}
+	for _, v := range list {
+		m, _ := v.(map[string]any)
+		part, ok1 := m["part"].(string)
+		words, ok2 := m["words"].(string)
+		if len(m) != 2 || !ok1 || !ok2 ||
+			strings.TrimSpace(part) == "" || strings.TrimSpace(words) == "" {
+			malformed = true
+			continue
+		}
+		items = append(items, designRemoval{part, words})
+	}
+	return items, malformed
 }
 
 // acceptedDifference is one item of an entry's accepted_differences: what the built screen
@@ -81,7 +151,14 @@ func saidIn(words string, texts map[string]string) bool {
 // designReferenceBlocks returns the bodies of every kogen-design-reference fenced block
 // and reports whether one was left unclosed.
 func designReferenceBlocks(text string) (blocks []string, unclosed bool) {
-	var cur []string
+	blocks, _, unclosed = designReferenceBlocksAndOutside(text)
+	return blocks, unclosed
+}
+
+// designReferenceBlocksAndOutside returns the bodies of every kogen-design-reference fenced
+// block, the text outside those blocks, and whether one was left unclosed.
+func designReferenceBlocksAndOutside(text string) (blocks []string, outside string, unclosed bool) {
+	var cur, rest []string
 	inFence := false
 	collecting := false
 	for _, line := range strings.Split(text, "\n") {
@@ -92,8 +169,10 @@ func designReferenceBlocks(text string) (blocks []string, unclosed bool) {
 				if strings.TrimSpace(strings.TrimPrefix(trimmed, "```")) == designReferenceInfo {
 					collecting = true
 					cur = nil
+					continue
 				}
 			}
+			rest = append(rest, line)
 			continue
 		}
 		if trimmed == "```" {
@@ -101,15 +180,21 @@ func designReferenceBlocks(text string) (blocks []string, unclosed bool) {
 				blocks = append(blocks, strings.Join(cur, "\n"))
 				collecting = false
 				cur = nil
+				inFence = false
+				rest = append(rest, "")
+				continue
 			}
 			inFence = false
+			rest = append(rest, line)
 			continue
 		}
 		if collecting {
 			cur = append(cur, line)
+		} else {
+			rest = append(rest, line)
 		}
 	}
-	return blocks, collecting
+	return blocks, strings.Join(rest, "\n"), collecting
 }
 
 // citedImages maps each image file name under the cited folder to its SHA-256.
@@ -161,34 +246,42 @@ func judgeDesignReferences(root, intentText string, sources map[string]string) (
 		names = append(names, n)
 	}
 	slices.Sort(names)
-	rule := "design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in " + citedDir + "/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed"
-	blocks, unclosed := designReferenceBlocks(intentText)
+	rule := designReferenceRule
+	blocks, outside, unclosed := designReferenceBlocksAndOutside(intentText)
+	var decidesLines []string
+	outsideOneLine := oneLine(outside)
+	if sources != nil && !strings.Contains(outsideOneLine, oneLine(designPictureDecides)) {
+		decidesLines = append(decidesLines, "- intent.md must state outside the kogen-design-reference block: "+designPictureDecides)
+	}
 	if unclosed {
 		lines := []string{rule, "- kogen-design-reference block is not closed"}
 		for _, n := range names {
 			lines = append(lines, "- "+n+": no entry (the block is not closed)")
 		}
-		return lines, nil
+		return append(lines, decidesLines...), nil
 	}
 	if len(blocks) == 0 {
 		lines := []string{rule}
 		for _, n := range names {
 			lines = append(lines, "- "+n+": no entry (the block is missing)")
 		}
-		return lines, nil
+		return append(lines, decidesLines...), nil
 	}
 	if len(blocks) > 1 {
-		return []string{rule, fmt.Sprintf("- %d kogen-design-reference blocks found; keep exactly one", len(blocks))}, nil
+		lines := []string{rule, fmt.Sprintf("- %d kogen-design-reference blocks found; keep exactly one", len(blocks))}
+		return append(lines, decidesLines...), nil
 	}
 	var refs []designReference
 	dec := json.NewDecoder(strings.NewReader(blocks[0]))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&refs); err != nil {
-		return []string{rule, "- the block is not a valid JSON array of objects with only the fields file, sha256, governs, capture and the optional accepted_differences: " + err.Error()}, nil
+		lines := []string{rule, "- the block is not a valid JSON array of objects with only the fields file, sha256, governs, capture and the optional accepted_differences: " + err.Error()}
+		return append(lines, decidesLines...), nil
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		return []string{rule, "- the block must contain only one JSON array"}, nil
+		lines := []string{rule, "- the block must contain only one JSON array"}
+		return append(lines, decidesLines...), nil
 	}
 	var lines []string
 	seen := map[string]bool{}
@@ -227,12 +320,31 @@ func judgeDesignReferences(root, intentText string, sources map[string]string) (
 				lines = append(lines, fmt.Sprintf("- %s: accepted_differences request %q is not in the request or in an answer; copy the words that ask for the difference, or remove it", r.File, d.request))
 			}
 		}
+		shows, showsMalformed := designShows(r.Shows)
+		if showsMalformed {
+			lines = append(lines, "- "+r.File+": shows must be a non-empty array of objects with exactly three non-blank strings, part, now (same, different or missing) and words")
+		}
+		for _, sh := range shows {
+			if !strings.Contains(outsideOneLine, oneLine(sh.words)) {
+				lines = append(lines, fmt.Sprintf("- %s: shows words %q are not in intent.md outside the kogen-design-reference block", r.File, sh.words))
+			}
+		}
+		removals, removalsMalformed := designRemovals(r.Removes)
+		if removalsMalformed {
+			lines = append(lines, "- "+r.File+": removes must be an array of objects with exactly two non-blank strings, part and words")
+		}
+		for _, rm := range removals {
+			if !strings.Contains(outsideOneLine, oneLine(rm.words)) {
+				lines = append(lines, fmt.Sprintf("- %s: removes words %q are not in intent.md outside the kogen-design-reference block", r.File, rm.words))
+			}
+		}
 	}
 	for _, n := range names {
 		if !seen[n] {
 			lines = append(lines, "- "+n+": no entry")
 		}
 	}
+	lines = append(lines, decidesLines...)
 	if len(lines) == 0 {
 		return nil, nil
 	}
@@ -256,6 +368,10 @@ func designReferenceCardLines(intentText string) []string {
 			differences, _ := acceptedDifferences(r.AcceptedDifferences)
 			for _, d := range differences {
 				lines = append(lines, "      accepted difference: "+oneLine(d.difference))
+			}
+			removals, _ := designRemovals(r.Removes)
+			for _, rm := range removals {
+				lines = append(lines, "      removed from the screen: "+oneLine(rm.part))
 			}
 		}
 	}

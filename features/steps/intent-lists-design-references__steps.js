@@ -15,6 +15,13 @@ const INTENT_REL = `.kogen/intents/${SLUG}/intent.md`;
 const FEATURE_REL = `.kogen/intents/${SLUG}/acceptance.feature`;
 const STEPS_REL = `features/steps/${SLUG}__steps.js`;
 
+// What an Intent with a cited picture must say, and the lists of parts that each entry carries.
+const PICTURE_DECIDES = 'An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions.';
+const PARTS = {
+  shows: [{part: 'The demo screen.', now: 'missing', words: 'Render the demo screen.'}],
+  removes: [],
+};
+
 const FEATURE_TEXT =
   'Feature: Screen demo\n' +
   '  Scenario: Screen check\n' +
@@ -88,7 +95,7 @@ function runCmd(bin, args, env) {
 }
 
 function makeIntent(designRefBlock) {
-  const block = designRefBlock ? `\n\`\`\`kogen-design-reference\n${designRefBlock}\n\`\`\`\n` : '';
+  const block = designRefBlock ? `\n${PICTURE_DECIDES}\n\n\`\`\`kogen-design-reference\n${designRefBlock}\n\`\`\`\n` : '';
   return (
     '# Add screen demo\n\n' +
     `Slug: ${SLUG}\n` +
@@ -268,8 +275,8 @@ When(P + 'standalone Shape runs with a proposal without a design-reference block
 When(P + 'standalone Shape runs with a proposal carrying valid design references for {string} and {string}', {timeout: 110000}, async function (first, second) {
   const state = this[KEY];
   const entries = [
-    {file: first, sha256: state.hashes[first], governs: 'Decides the first screen layout; leaves out footer copy.', capture: 'screen-a.png'},
-    {file: second, sha256: state.hashes[second], governs: 'Decides the second screen layout; leaves out modal state.', capture: 'screen-b.png'},
+    {file: first, sha256: state.hashes[first], governs: 'Decides the first screen layout; leaves out footer copy.', capture: 'screen-a.png', ...PARTS},
+    {file: second, sha256: state.hashes[second], governs: 'Decides the second screen layout; leaves out modal state.', capture: 'screen-b.png', ...PARTS},
   ];
   await runShapeWithProposal(state, makeIntent(JSON.stringify(entries, null, 2)));
 });
@@ -277,8 +284,8 @@ When(P + 'standalone Shape runs with a proposal carrying valid design references
 When(P + 'standalone Shape runs with a proposal whose hash for {string} is wrong and {string} is right', {timeout: 110000}, async function (wrongFile, rightFile) {
   const state = this[KEY];
   const entries = [
-    {file: wrongFile, sha256: '0'.repeat(64), governs: 'Decides the first screen layout; leaves out footer copy.', capture: 'screen-a.png'},
-    {file: rightFile, sha256: state.hashes[rightFile], governs: 'Decides the second screen layout; leaves out modal state.', capture: 'screen-b.png'},
+    {file: wrongFile, sha256: '0'.repeat(64), governs: 'Decides the first screen layout; leaves out footer copy.', capture: 'screen-a.png', ...PARTS},
+    {file: rightFile, sha256: state.hashes[rightFile], governs: 'Decides the second screen layout; leaves out modal state.', capture: 'screen-b.png', ...PARTS},
   ];
   await runShapeWithProposal(state, makeIntent(JSON.stringify(entries, null, 2)));
 });

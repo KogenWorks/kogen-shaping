@@ -219,7 +219,7 @@ func (sh *shaping) auditInventedKept(ev contractEvidence, reports []auditInvente
 		} else {
 			seen = append(seen, key)
 		}
-		if containsNormalized(ev.request, literal) || containsNormalized(questions, literal) {
+		if containsNormalized(ev.request, literal) || containsNormalized(questions, literal) || containsNormalized(designPictureDecides, literal) {
 			continue
 		}
 		driven := false

@@ -250,3 +250,35 @@ func TestApproveCardListsDroppedLiteralsOnlyWhenThereAreAny(t *testing.T) {
 		t.Fatalf("a run without dropped literals shows the heading:\n%s", got)
 	}
 }
+
+func TestAuditExemptsDesignPictureDecidesText(t *testing.T) {
+	parallel(t)
+	tests := []struct {
+		name    string
+		literal string
+	}{
+		{"whole text", designPictureDecides},
+		{"part of text", "Only its accepted differences are exceptions."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newShpFx(t)
+			sh := &shaping{root: f.Root, slug: shpSlug, repo: f.Repo, dropInvented: true, inventedOffered: true}
+			ev := contractEvidence{
+				intentPath:  pfIntentPath,
+				featurePath: pfFeaturePath,
+				request:     "Build the home screen as pictured.",
+				intent:      shpScopedIntentMD + "\n" + designPictureDecides + "\n",
+			}
+			reports := []auditInventedReport{{scenario: "", literal: tc.literal, why: "no source states it"}}
+			kept := sh.auditInventedKept(ev, reports, "")
+			if len(kept) != 0 {
+				t.Fatalf("got kept %v, want empty", kept)
+			}
+			lines, fixes := sh.auditInventedLines(ev, reports, "")
+			if len(lines) != 0 || len(fixes) != 0 || len(sh.inventedDropped) != 0 {
+				t.Fatalf("got lines=%v fixes=%v dropped=%v, want all empty", lines, fixes, sh.inventedDropped)
+			}
+		})
+	}
+}

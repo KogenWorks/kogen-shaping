@@ -1,0 +1,111 @@
+package shape
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// dpplObs is what one scripted shaping left. Problems is what designReferenceProblems returns
+// for a package without a block.
+type dpplObs struct {
+	Problems  []string `json:"problems"`
+	Exit      int      `json:"exit"`
+	Error     string   `json:"error"`
+	Feedback  string   `json:"feedback"` // the answer to the submission; "" when it was accepted at once
+	Reviews   int      `json:"reviews"`  // the contract review requests that were made
+	Refused   []any    `json:"refused"`  // the refusals of the contract review
+	Dropped   []any    `json:"dropped"`  // the literals of the review that Kogen dropped
+	Published bool     `json:"published"`
+	Card      string   `json:"card"` // what the approval prints, of a published Intent
+}
+
+func TestDesignPicturePartsAreListedObservation(t *testing.T) {
+	var in struct {
+		Picture  string                     `json:"picture"`
+		Prose    []string                   `json:"prose"`    // the paragraphs of the Intent outside the block
+		Fields   map[string]json.RawMessage `json:"fields"`   // the entry's shows and removes; null: no block, not submitted
+		Slug     string                     `json:"slug"`     // the Slug line of the submitted Intent when set
+		Invented string                     `json:"invented"` // what the contract review reports when set
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("DPPL_IN")), &in); err != nil {
+		t.Fatalf("DPPL_IN: %v", err)
+	}
+	const picture = "PICTURE"
+	sum := sha256.Sum256([]byte(picture))
+
+	obs := dpplObs{Refused: []any{}, Dropped: []any{}}
+	if in.Fields == nil {
+		f := newShpFx(t)
+		f.write(citedDir+"/"+in.Picture, picture)
+		lines, err := designReferenceProblems(f.Root, shpScopedIntentMD)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs.Problems = lines
+	} else {
+		entry := map[string]any{"file": in.Picture, "sha256": hex.EncodeToString(sum[:]), "governs": "The whole home screen.", "capture": "home.png"}
+		for k, v := range in.Fields {
+			entry[k] = v
+		}
+		block, err := json.MarshalIndent([]any{entry}, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n"+strings.Join(in.Prose, "\n\n")+"\n\n```kogen-design-reference\n"+string(block)+"\n```\n\n## Decisions\n", 1)
+		if in.Slug != "" {
+			text = strings.Replace(text, "Slug: "+shpSlug+"\n", "Slug: "+in.Slug+"\n", 1)
+		}
+		files := shpFiles()
+		files["files"].([]any)[0].(map[string]any)["content"] = text
+
+		// The package's red acceptance is acknowledged once its checks pass.
+		f := newShpFx(t, shpSubmit("package", files), shpAck("ack"))
+		f.write(citedDir+"/"+in.Picture, picture)
+		if in.Invented != "" {
+			f.Prov.contract = []shpStep{shpAnswer(shpCall("review", SubmitContractReviewTool, map[string]any{
+				"findings": []any{}, "environment": []any{},
+				"invented": []any{map[string]any{"scenario": "", "literal": in.Invented, "why": "no source states it"}},
+			}))}
+		}
+
+		obs.Exit, err = f.shape("Build the home screen as pictured.")
+		if err != nil {
+			obs.Error = err.Error()
+			if e, ok := sys.AsError(err); ok {
+				obs.Error = strings.Join(append([]string{obs.Error}, e.Lines...), "\n")
+			}
+		}
+		for _, req := range shpShaperRequests(f.Prov.requests()) {
+			if out, ok := shpOutputs(req)["package"]; ok {
+				obs.Feedback = out
+			}
+		}
+		obs.Reviews = len(f.Prov.contractRequests())
+		for _, e := range ccRefused(f) {
+			obs.Refused = append(obs.Refused, e)
+		}
+		for _, e := range shpNamed(f.events(), "invented_literal_dropped") {
+			obs.Dropped = append(obs.Dropped, e)
+		}
+		obs.Published = obs.Exit == 0 && err == nil && f.exists(pfIntentPath)
+		if obs.Published {
+			if _, err := f.approveAs(""); err != nil {
+				t.Fatalf("approve: %v", err)
+			}
+			obs.Card = f.Stdout.String()
+		}
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(os.Getenv("DPPL_OUT"), b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
