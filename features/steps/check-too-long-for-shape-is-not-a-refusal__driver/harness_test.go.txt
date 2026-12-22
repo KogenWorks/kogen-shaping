@@ -1,0 +1,288 @@
+package shape
+
+// Acceptance harness of check-too-long-for-shape-is-not-a-refusal. The steps file copies it into
+// the shape package's tests through a Go overlay as shape/ctls_acceptance_test.go (a path that
+// never exists in the repository). Every test shapes a request through the real Shape entry point
+// with a scripted shaper, fake static checks that inspect whether the shaped files are present in
+// the copy, and the fake shaping clock, and writes its JSON observation to CTLS_OUT.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+type ctlsObs struct {
+	Published     []bool              `json:"published"`
+	Calls         []map[string]int    `json:"calls"`
+	Feedback      []map[string]string `json:"feedback"`
+	StaticEvents  [][]map[string]any  `json:"static_events"`
+	RefusedEvents [][]map[string]any  `json:"refused_events"`
+	ShapeTime     []map[string]any    `json:"shape_time"`
+	Stderr        string              `json:"stderr"`
+}
+
+type ctlsCalls struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (c *ctlsCalls) hit(name string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.n == nil {
+		c.n = map[string]int{}
+	}
+	c.n[name]++
+	return c.n[name]
+}
+
+func (c *ctlsCalls) snapshot() map[string]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := map[string]int{}
+	for k, v := range c.n {
+		out[k] = v
+	}
+	return out
+}
+
+func ctlsFeedback(reqs []map[string]any) map[string]string {
+	out := map[string]string{}
+	for _, req := range reqs {
+		items, _ := req["input"].([]any)
+		for _, raw := range items {
+			m, ok := raw.(map[string]any)
+			if !ok || m["type"] != "function_call_output" {
+				continue
+			}
+			id, _ := m["call_id"].(string)
+			text, _ := m["output"].(string)
+			if id != "" {
+				out[id] = text
+			}
+		}
+	}
+	return out
+}
+
+func ctlsPackages(ids ...string) []shpStep {
+	var steps []shpStep
+	for i, id := range ids {
+		files := shpFiles()
+		if i > 0 {
+			files["files"].([]any)[2] = map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps + "// round " + id + "\n"}
+		}
+		steps = append(steps, shpSubmit(id, files))
+	}
+	return append(steps, shpAck(ids[len(ids)-1]+"-ack"))
+}
+
+type ctlsCheck struct {
+	name string
+	fn   func(n int, withShaped bool) sys.Result
+}
+
+func ctlsSetup(t *testing.T, calls *ctlsCalls, checks []ctlsCheck, stopOnRefusalCallID string, steps ...shpStep) *shpFx {
+	t.Helper()
+	f := newShpFx(t, steps...)
+	if stopOnRefusalCallID != "" {
+		f.Prov.route = func(req map[string]any) *shpStep {
+			if out := ctlsFeedback([]map[string]any{req})[stopOnRefusalCallID]; out != "" &&
+				(strings.Contains(out, "Nothing was published.") || strings.Contains(out, "nothing was published.")) {
+				return &shpStep{status: 400, code: "invalid_request_error"}
+			}
+			return nil
+		}
+	}
+	byCmd := map[string]ctlsCheck{}
+	var y strings.Builder
+	y.WriteString("version: 1\ncommands:\n  checks:\n")
+	for _, c := range checks {
+		command := "true kogen-ctls-" + nonWord.ReplaceAllString(t.Name(), "-") + "-" + c.name
+		byCmd[command] = c
+		y.WriteString("    - name: " + c.name + "\n      run: '" + command + "'\n")
+	}
+	y.WriteString("  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+	f.write(".kogen/project.yaml", y.String())
+	f.write("mix.lock", "%{}\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "ctls checks")
+
+	prevRun := staticRunCommand
+	staticRunCommand = func(ctx context.Context, s *sys.Session, command, dir string, opts sys.Options) (sys.Result, error) {
+		if c, ok := byCmd[strings.TrimPrefix(command, "set -x\n")]; ok {
+			_, err := os.Stat(filepath.Join(dir, "features/steps/is-even__steps.js"))
+			withShaped := err == nil
+			return c.fn(calls.hit(c.name), withShaped), nil
+		}
+		return prevRun(ctx, s, command, dir, opts)
+	}
+	t.Cleanup(func() { staticRunCommand = prevRun })
+	return f
+}
+
+type ctlsRunner struct {
+	obs         ctlsObs
+	prevStatic  int
+	prevRefused int
+	prevTime    int
+	prevReqs    int
+}
+
+func (r *ctlsRunner) run(t *testing.T, f *shpFx, calls *ctlsCalls) {
+	t.Helper()
+	exit, err := f.shape("Add calc.is_even(n).")
+	published := exit == 0 && err == nil && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug)
+	ev := f.events()
+
+	allStatic := shpNamed(ev, "static_checks")
+	if len(allStatic) < r.prevStatic {
+		r.prevStatic = 0
+	}
+	r.obs.StaticEvents = append(r.obs.StaticEvents, allStatic[r.prevStatic:])
+	r.prevStatic = len(allStatic)
+
+	allRef := shpNamed(ev, "submission_refused")
+	if len(allRef) < r.prevRefused {
+		r.prevRefused = 0
+	}
+	r.obs.RefusedEvents = append(r.obs.RefusedEvents, allRef[r.prevRefused:])
+	r.prevRefused = len(allRef)
+
+	allTime := shpNamed(ev, "shape_time")
+	if len(allTime) < r.prevTime {
+		r.prevTime = 0
+	}
+	var st map[string]any
+	if len(allTime) > r.prevTime {
+		st = allTime[len(allTime)-1]
+	}
+	r.prevTime = len(allTime)
+	r.obs.ShapeTime = append(r.obs.ShapeTime, st)
+
+	r.obs.Feedback = append(r.obs.Feedback, ctlsFeedback(f.Prov.reqs[r.prevReqs:]))
+	r.prevReqs = len(f.Prov.reqs)
+
+	r.obs.Published = append(r.obs.Published, published)
+	r.obs.Calls = append(r.obs.Calls, calls.snapshot())
+	r.obs.Stderr = f.Stderr.String()
+}
+
+func (r *ctlsRunner) write(t *testing.T) {
+	t.Helper()
+	out := os.Getenv("CTLS_OUT")
+	if out == "" {
+		t.Fatal("check-too-long-for-shape-is-not-a-refusal: CTLS_OUT must be set")
+	}
+	b, err := json.MarshalIndent(r.obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(out, b, 0o644)
+	}
+	if err != nil {
+		t.Fatalf("check-too-long-for-shape-is-not-a-refusal: writing observation: %v", err)
+	}
+}
+
+func TestCTLSPreexistingTimeout(t *testing.T) {
+	calls := &ctlsCalls{}
+	clock := newBudgetClock()
+	checks := []ctlsCheck{
+		{"slow", func(n int, withShaped bool) sys.Result {
+			clock.Advance(120 * time.Second)
+			stmWork()
+			return sys.Result{Status: 137, TimedOut: true}
+		}},
+	}
+	f := ctlsSetup(t, calls, checks, "c1", ctlsPackages("c1")...)
+	f.Now = clock.Now
+	var r ctlsRunner
+	r.run(t, f, calls)
+	r.write(t)
+}
+
+func TestCTLSAttributablePass(t *testing.T) {
+	calls := &ctlsCalls{}
+	clock := newBudgetClock()
+	checks := []ctlsCheck{
+		{"slow", func(n int, withShaped bool) sys.Result {
+			stmWork()
+			if withShaped {
+				clock.Advance(120 * time.Second)
+				return sys.Result{Status: 137, TimedOut: true}
+			}
+			clock.Advance(30 * time.Second)
+			return sys.Result{}
+		}},
+	}
+	f := ctlsSetup(t, calls, checks, "c1", ctlsPackages("c1")...)
+	f.Now = clock.Now
+	var r ctlsRunner
+	r.run(t, f, calls)
+	r.write(t)
+}
+
+func TestCTLSAttributableFail(t *testing.T) {
+	calls := &ctlsCalls{}
+	clock := newBudgetClock()
+	checks := []ctlsCheck{
+		{"slow", func(n int, withShaped bool) sys.Result {
+			stmWork()
+			if withShaped {
+				clock.Advance(120 * time.Second)
+				return sys.Result{Status: 137, TimedOut: true}
+			}
+			clock.Advance(20 * time.Second)
+			return sys.Result{Status: 1, Output: "existing failure\n"}
+		}},
+	}
+	f := ctlsSetup(t, calls, checks, "c1", ctlsPackages("c1")...)
+	f.Now = clock.Now
+	var r ctlsRunner
+	r.run(t, f, calls)
+	r.write(t)
+}
+
+func TestCTLSRound2Skip(t *testing.T) {
+	calls := &ctlsCalls{}
+	clock := newBudgetClock()
+	checks := []ctlsCheck{
+		{"slow", func(n int, withShaped bool) sys.Result {
+			clock.Advance(120 * time.Second)
+			stmWork()
+			return sys.Result{Status: 137, TimedOut: true}
+		}},
+	}
+	f := ctlsSetup(t, calls, checks, "", ctlsPackages("c1", "c2")...)
+	f.Now = clock.Now
+	var r ctlsRunner
+	r.run(t, f, calls)
+	r.write(t)
+}
+
+func TestCTLSBaseReuse(t *testing.T) {
+	calls := &ctlsCalls{}
+	clock := newBudgetClock()
+	checks := []ctlsCheck{
+		{"slow", func(n int, withShaped bool) sys.Result {
+			clock.Advance(120 * time.Second)
+			stmWork()
+			return sys.Result{Status: 137, TimedOut: true}
+		}},
+	}
+	steps := append(ctlsPackages("c1"), ctlsPackages("d1")...)
+	f := ctlsSetup(t, calls, checks, "", steps...)
+	f.Now = clock.Now
+	var r ctlsRunner
+	r.run(t, f, calls)
+	f.git("clean", "-fdq")
+	r.run(t, f, calls)
+	r.write(t)
+}

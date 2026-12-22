@@ -1,17 +1,17 @@
 Feature: Timed-out static checks repeat once alone and refuse Shape if they still time out
   This feature exercises the real Shape entry point with scripted static checks, a fake clock,
   readiness and model checks. A check that times out is repeated once alone; a second timeout
-  or a later-round session-memory hit refuses the submission through the static_checks gate.
+  or a later-round session-memory hit refuses the submission through the static_checks gate,
+  unless the check also times out without the shaped files.
 
-  Scenario: A check that times out twice refuses the submission without publishing
+  Scenario: A check that times out twice with the shaped files and also without them publishes with outcome unknown
     When timed-out-static-check-refuses-shape: the project for double-timeout is shaped
-    Then timed-out-static-check-refuses-shape: the Intent is not published
-    And timed-out-static-check-refuses-shape: check "slow" was started 2 times in total
+    Then timed-out-static-check-refuses-shape: the Intent is published
+    And timed-out-static-check-refuses-shape: check "slow" was started 3 times in total
     And timed-out-static-check-refuses-shape: the second run of "slow" ran alone
-    And timed-out-static-check-refuses-shape: the round 1 refusal text is "Static check slow timed out after 120 s, alone and beside other checks; the shaped files are not established by it. Nothing was published."
+    And timed-out-static-check-refuses-shape: the round 1 static outcome is "unknown"
     And timed-out-static-check-refuses-shape: the progress line "kogen: static check slow unavailable: timed out after 120 s" appeared 1 time
-    And timed-out-static-check-refuses-shape: round 1 recorded a submission_refused event for gate "static_checks"
-    And timed-out-static-check-refuses-shape: shape_time recorded static_uncharged_ms 240000
+    And timed-out-static-check-refuses-shape: shape_time recorded static_uncharged_ms 360000
 
   Scenario: A check that times out first and passes alone publishes with outcome checked
     When timed-out-static-check-refuses-shape: the project for repeat-passes is shaped
@@ -34,10 +34,8 @@ Feature: Timed-out static checks repeat once alone and refuse Shape if they stil
     And timed-out-static-check-refuses-shape: check "missing" was started 1 time in total
     And timed-out-static-check-refuses-shape: the round 1 static outcome is "unknown"
 
-  Scenario: A check that timed out twice in round 1 is skipped and refused in round 2
+  Scenario: A check that timed out twice in round 1 and without the shaped files is skipped in round 2 and publishes
     When timed-out-static-check-refuses-shape: the project for skipped-round-2 is shaped
-    Then timed-out-static-check-refuses-shape: the Intent is not published
-    And timed-out-static-check-refuses-shape: check "slow" was started 2 times in total
-    And timed-out-static-check-refuses-shape: the round 2 refusal text contains "Static check slow timed out after 120 s"
-    And timed-out-static-check-refuses-shape: the round 2 refusal text contains "round 1"
-    And timed-out-static-check-refuses-shape: round 2 recorded a submission_refused event for gate "static_checks"
+    Then timed-out-static-check-refuses-shape: the Intent is published
+    And timed-out-static-check-refuses-shape: check "slow" was started 3 times in total
+    And timed-out-static-check-refuses-shape: the round 2 static outcome is "unknown"

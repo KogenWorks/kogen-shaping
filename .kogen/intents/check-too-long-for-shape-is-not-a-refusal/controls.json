@@ -1,0 +1,84 @@
+{
+  "correct": {
+    "files": {
+      "shape/shape.go": {
+        "patch": "diff --git a/shape/shape.go b/shape/shape.go\nindex 73544fd..efd065f 100644\n--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1032,7 +1032,7 @@ type shaping struct {\n \treadinessObserver func(ctx context.Context, files []string) (certification, error)\n \tstaticLast        *staticRun                   // the last static observation, for overlap accounting\n \tstaticPasses      map[staticPassKey]staticPass // passed checks of this Shape session only\n-\tstaticTimeouts    map[staticTimeoutKey]int     // timed-out checks of this Shape session only (never persisted)\n+\tstaticTimeouts    map[staticTimeoutKey]staticTimeoutEntry // timed-out checks of this Shape session only (never persisted)\n \twaitStaticAlone   func()                       // waits for concurrent readiness/model checks before repeating a timed-out static check\n \t// keepStaticCopy marks Shape: its prepared static-check copy (staticKept) is kept between\n \t// rounds and released when the session ends, errors or is cancelled. Refine's checks keep none.\n"
+      },
+      "shape/static.go": {
+        "patch": "diff --git a/shape/static.go b/shape/static.go\nindex 67d1586..f51ebbb 100644\n--- a/shape/static.go\n+++ b/shape/static.go\n@@ -76,6 +76,11 @@ type staticTimeoutKey struct {\n \tlockDigest string\n }\n \n+type staticTimeoutEntry struct {\n+\tround       int\n+\tpreexisting bool\n+}\n+\n type staticTimeoutRefusal struct {\n \tname  string\n \tround int // 0 when timed out twice in the current round; >0 when skipped from that earlier round\n@@ -241,7 +246,7 @@ type staticGateRunner struct {\n \tredact   *verify.Redactor\n \tbase     *staticBaseMemo\n \tpasses   map[staticPassKey]staticPass\n-\ttimeouts map[staticTimeoutKey]int\n+\ttimeouts map[staticTimeoutKey]staticTimeoutEntry\n \tround    int\n \t// waitAlone waits for concurrent model checks and readiness to finish before repeating a\n \t// timed-out check alone.\n@@ -360,11 +365,12 @@ func (g *staticGateRunner) baseTreeID(tree string, shapedPaths []string) (string\n \n // staticBase is the raw outcome of one check's base run (without the shaped files).\n type staticBase struct {\n-\tName   string `json:\"name\"`\n-\tRun    string `json:\"run\"`\n-\tTree   string `json:\"tree\"`\n-\tStatus int    `json:\"status\"`\n-\tOutput string `json:\"output\"`\n+\tName     string `json:\"name\"`\n+\tRun      string `json:\"run\"`\n+\tTree     string `json:\"tree\"`\n+\tStatus   int    `json:\"status\"`\n+\tOutput   string `json:\"output\"`\n+\tTimedOut bool   `json:\"timed_out,omitempty\"`\n }\n \n // staticBaseMemo holds base-run results keyed by check name, check command and base tree. It is\n@@ -399,20 +405,20 @@ func (m *staticBaseMemo) lookup(name, run, tree string) (sys.Result, bool) {\n \t}\n \tfor _, e := range m.entries {\n \t\tif e.Name == name && e.Run == run && e.Tree == tree {\n-\t\t\treturn sys.Result{Status: e.Status, Output: e.Output}, true\n+\t\t\treturn sys.Result{Status: e.Status, Output: e.Output, TimedOut: e.TimedOut}, true\n \t\t}\n \t}\n \treturn sys.Result{}, false\n }\n \n-// store remembers a finished base run (a timeout is not a function of the tree and is not kept).\n+// store remembers a base run (including a base timeout) for reuse on the same check, command and base tree.\n // The retained output is redacted; a failure to write only costs the reuse.\n func (m *staticBaseMemo) store(name, run, tree string, res sys.Result, redact *verify.Redactor) {\n-\tif m == nil || res.TimedOut {\n+\tif m == nil {\n \t\treturn\n \t}\n \tm.entries = slices.DeleteFunc(m.entries, func(e staticBase) bool { return e.Name == name && e.Run == run })\n-\tm.entries = append(m.entries, staticBase{name, run, tree, res.Status, redact.Redact(res.Output)})\n+\tm.entries = append(m.entries, staticBase{name, run, tree, res.Status, redact.Redact(res.Output), res.TimedOut})\n \tb, err := json.Marshal(struct {\n \t\tVersion int          `json:\"version\"`\n \t\tEntries []staticBase `json:\"entries\"`\n@@ -927,11 +933,16 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st\n \t\t\tcontinue\n \t\t}\n \t\tif g.timeouts != nil {\n-\t\t\tif prevRound, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {\n-\t\t\t\tc.Status = staticUnavailable\n-\t\t\t\tc.Reason = fmt.Sprintf(\"timed out after %d s in round %d; not run again in this session\", int(verify.StepTimeout.Seconds()), prevRound)\n-\t\t\t\tg.progress(fmt.Sprintf(\"kogen: static check %s unavailable: %s\", c.Name, c.Reason))\n-\t\t\t\trun.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name, round: prevRound})\n+\t\t\tif prev, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {\n+\t\t\t\tc.Reason = fmt.Sprintf(\"timed out after %d s in round %d; not run again in this session\", int(verify.StepTimeout.Seconds()), prev.round)\n+\t\t\t\tif prev.preexisting {\n+\t\t\t\t\tc.Status = staticPreexisting\n+\t\t\t\t\tg.progress(fmt.Sprintf(\"kogen: static check %s preexisting: %s\", c.Name, c.Reason))\n+\t\t\t\t} else {\n+\t\t\t\t\tc.Status = staticUnavailable\n+\t\t\t\t\tg.progress(fmt.Sprintf(\"kogen: static check %s unavailable: %s\", c.Name, c.Reason))\n+\t\t\t\t\trun.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name, round: prev.round})\n+\t\t\t\t}\n \t\t\t\tcontinue\n \t\t\t}\n \t\t}\n@@ -981,8 +992,39 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st\n \t\t\t\treturn nil, err\n \t\t\t}\n \t\t\tif res.TimedOut {\n-\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = g.round\n-\t\t\t\trun.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name})\n+\t\t\t\tif baseTree == \"\" {\n+\t\t\t\t\tif baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {\n+\t\t\t\t\t\treturn nil, err\n+\t\t\t\t\t}\n+\t\t\t\t}\n+\t\t\t\tbaseline, baseReused := g.base.lookup(c.Name, c.Run, baseTree)\n+\t\t\t\tif !baseReused {\n+\t\t\t\t\tbaseStart := time.Now()\n+\t\t\t\t\tbaseShapingStart := g.shapingNow()\n+\t\t\t\t\tif err := without(dir, shaped, func() (err error) {\n+\t\t\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n+\t\t\t\t\t\treturn err\n+\t\t\t\t\t}); err != nil {\n+\t\t\t\t\t\treturn nil, err\n+\t\t\t\t\t}\n+\t\t\t\t\tc.BaseWallMS = time.Since(baseStart).Milliseconds()\n+\t\t\t\t\tif g.uncharged != nil {\n+\t\t\t\t\t\tg.uncharged(min(g.shapingNow().Sub(baseShapingStart), verify.StepTimeout))\n+\t\t\t\t\t}\n+\t\t\t\t\tg.base.store(c.Name, c.Run, baseTree, baseline, g.redact)\n+\t\t\t\t}\n+\t\t\t\treusedMark := \"\"\n+\t\t\t\tif baseReused {\n+\t\t\t\t\treusedMark = \" (base result reused)\"\n+\t\t\t\t}\n+\t\t\t\tif baseline.TimedOut {\n+\t\t\t\t\tc.Status = staticPreexisting\n+\t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutEntry{round: g.round, preexisting: true}\n+\t\t\t\t\tg.judged(fmt.Sprintf(\"kogen: static check %s timed out after %d s without the shaped files too%s: cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))\n+\t\t\t\t} else {\n+\t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutEntry{round: g.round, preexisting: false}\n+\t\t\t\t\trun.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name})\n+\t\t\t\t}\n \t\t\t}\n \t\t}\n \t}\n@@ -1169,7 +1211,7 @@ func (sh *shaping) staticChecks(ctx context.Context, hash string) (string, outco\n \t\tsh.staticPasses = map[staticPassKey]staticPass{}\n \t}\n \tif sh.staticTimeouts == nil {\n-\t\tsh.staticTimeouts = map[staticTimeoutKey]int{}\n+\t\tsh.staticTimeouts = map[staticTimeoutKey]staticTimeoutEntry{}\n \t}\n \tg.passes, g.timeouts, g.round = sh.staticPasses, sh.staticTimeouts, sh.submissions\n \tg.waitAlone = sh.waitStaticAlone\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "refuses even when base run also times out",
+      "scenario": "A check that times out twice with the shaped files and also without them publishes with outcome unknown",
+      "step": "Then check-too-long-for-shape-is-not-a-refusal: the Intent is published in session 1",
+      "files": {
+        "shape/static.go": {
+          "patch": "diff --git a/shape/static.go b/shape/static.go\nindex f51ebbb..f7aed57 100644\n--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1017,7 +1017,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st\n \t\t\t\tif baseReused {\n \t\t\t\t\treusedMark = \" (base result reused)\"\n \t\t\t\t}\n-\t\t\t\tif baseline.TimedOut {\n+\t\t\t\tif false && baseline.TimedOut {\n \t\t\t\t\tc.Status = staticPreexisting\n \t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutEntry{round: g.round, preexisting: true}\n \t\t\t\t\tg.judged(fmt.Sprintf(\"kogen: static check %s timed out after %d s without the shaped files too%s: cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))\n"
+        }
+      }
+    },
+    {
+      "name": "records unavailable instead of preexisting for base timeout",
+      "scenario": "A check that times out twice with the shaped files and also without them publishes with outcome unknown",
+      "step": "And check-too-long-for-shape-is-not-a-refusal: in session 1 round 1 check \"slow\" has status \"preexisting\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "diff --git a/shape/static.go b/shape/static.go\nindex f51ebbb..8043281 100644\n--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1018,7 +1018,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st\n \t\t\t\t\treusedMark = \" (base result reused)\"\n \t\t\t\t}\n \t\t\t\tif baseline.TimedOut {\n-\t\t\t\t\tc.Status = staticPreexisting\n+\t\t\t\t\tc.Status = staticUnavailable\n \t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutEntry{round: g.round, preexisting: true}\n \t\t\t\t\tg.judged(fmt.Sprintf(\"kogen: static check %s timed out after %d s without the shaped files too%s: cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))\n \t\t\t\t} else {\n"
+        }
+      }
+    },
+    {
+      "name": "runs base check with shaped files still present",
+      "scenario": "A check that times out twice with the shaped files and passes without them is refused with the timeout text",
+      "step": "Then check-too-long-for-shape-is-not-a-refusal: the Intent is not published in session 1",
+      "files": {
+        "shape/static.go": {
+          "patch": "diff --git a/shape/static.go b/shape/static.go\nindex f51ebbb..6e14e5f 100644\n--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1001,10 +1001,8 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st\n \t\t\t\tif !baseReused {\n \t\t\t\t\tbaseStart := time.Now()\n \t\t\t\t\tbaseShapingStart := g.shapingNow()\n-\t\t\t\t\tif err := without(dir, shaped, func() (err error) {\n-\t\t\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n-\t\t\t\t\t\treturn err\n-\t\t\t\t\t}); err != nil {\n+\t\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n+\t\t\t\t\tif err != nil {\n \t\t\t\t\t\treturn nil, err\n \t\t\t\t\t}\n \t\t\t\t\tc.BaseWallMS = time.Since(baseStart).Milliseconds()\n"
+        }
+      }
+    },
+    {
+      "name": "treats non-timeout base failure as preexisting instead of refusing",
+      "scenario": "A check that times out twice with the shaped files and fails without them is refused with the timeout text",
+      "step": "Then check-too-long-for-shape-is-not-a-refusal: the Intent is not published in session 1",
+      "files": {
+        "shape/static.go": {
+          "patch": "diff --git a/shape/static.go b/shape/static.go\nindex f51ebbb..f5342bb 100644\n--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1017,7 +1017,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st\n \t\t\t\tif baseReused {\n \t\t\t\t\treusedMark = \" (base result reused)\"\n \t\t\t\t}\n-\t\t\t\tif baseline.TimedOut {\n+\t\t\t\tif baseline.TimedOut || baseline.Status != 0 {\n \t\t\t\t\tc.Status = staticPreexisting\n \t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutEntry{round: g.round, preexisting: true}\n \t\t\t\t\tg.judged(fmt.Sprintf(\"kogen: static check %s timed out after %d s without the shaped files too%s: cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))\n"
+        }
+      }
+    },
+    {
+      "name": "re-runs preexisting timed-out check in round 2 of the same session",
+      "scenario": "In round 2 of the same session a pre-existing timed-out check is not started and does not refuse",
+      "step": "And check-too-long-for-shape-is-not-a-refusal: after session 1 check \"slow\" was started 3 times in total",
+      "files": {
+        "shape/static.go": {
+          "patch": "diff --git a/shape/static.go b/shape/static.go\nindex f51ebbb..1321a6f 100644\n--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1019,7 +1019,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st\n \t\t\t\t}\n \t\t\t\tif baseline.TimedOut {\n \t\t\t\t\tc.Status = staticPreexisting\n-\t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutEntry{round: g.round, preexisting: true}\n+\t\t\t\t\t// bug: do not record preexisting timeout in session memory\n \t\t\t\t\tg.judged(fmt.Sprintf(\"kogen: static check %s timed out after %d s without the shaped files too%s: cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))\n \t\t\t\t} else {\n \t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutEntry{round: g.round, preexisting: false}\n"
+        }
+      }
+    },
+    {
+      "name": "does not reuse stored base timeout across sessions",
+      "scenario": "A new session on the same base tree reuses the recorded base timeout",
+      "step": "And check-too-long-for-shape-is-not-a-refusal: after session 2 check \"slow\" was started 5 times in total",
+      "files": {
+        "shape/static.go": {
+          "patch": "diff --git a/shape/static.go b/shape/static.go\nindex f51ebbb..76d0d9b 100644\n--- a/shape/static.go\n+++ b/shape/static.go\n@@ -414,7 +414,7 @@ func (m *staticBaseMemo) lookup(name, run, tree string) (sys.Result, bool) {\n // store remembers a base run (including a base timeout) for reuse on the same check, command and base tree.\n // The retained output is redacted; a failure to write only costs the reuse.\n func (m *staticBaseMemo) store(name, run, tree string, res sys.Result, redact *verify.Redactor) {\n-\tif m == nil {\n+\tif m == nil || res.TimedOut {\n \t\treturn\n \t}\n \tm.entries = slices.DeleteFunc(m.entries, func(e staticBase) bool { return e.Name == name && e.Run == run })\n"
+        }
+      }
+    },
+    {
+      "name": "charges base run time to shaping budget",
+      "scenario": "A check that times out twice with the shaped files and also without them publishes with outcome unknown",
+      "step": "And check-too-long-for-shape-is-not-a-refusal: session 1 shape_time recorded static_uncharged_ms 360000",
+      "files": {
+        "shape/static.go": {
+          "patch": "diff --git a/shape/static.go b/shape/static.go\nindex f51ebbb..3e49683 100644\n--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1008,9 +1008,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st\n \t\t\t\t\t\treturn nil, err\n \t\t\t\t\t}\n \t\t\t\t\tc.BaseWallMS = time.Since(baseStart).Milliseconds()\n-\t\t\t\t\tif g.uncharged != nil {\n-\t\t\t\t\t\tg.uncharged(min(g.shapingNow().Sub(baseShapingStart), verify.StepTimeout))\n-\t\t\t\t\t}\n+\t\t\t\t\t_ = baseShapingStart\n \t\t\t\t\tg.base.store(c.Name, c.Run, baseTree, baseline, g.redact)\n \t\t\t\t}\n \t\t\t\treusedMark := \"\"\n"
+        }
+      }
+    }
+  ]
+}

@@ -112,92 +112,55 @@ func (s *stmFixture) shapeOnce(t *testing.T) {
 	}
 }
 
-// stmNewRefusedSessions scripts one session per list of ids: a different package per id, ending
-// with a provider error so a session refused by the static gate ends cleanly.
-func stmNewRefusedSessions(t *testing.T, names []string, fns map[string]stmCheckFn, sessions ...[]string) *stmFixture {
+// stmAssertPreexisting asserts the entry of a check that timed out twice and without the shaped files.
+func stmAssertPreexisting(t *testing.T, c map[string]any, round int, baseReused bool) {
 	t.Helper()
-	var steps []shpStep
-	for _, ids := range sessions {
-		for i, id := range ids {
-			files := shpFiles()
-			if i > 0 {
-				files["files"].([]any)[2] = map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps + "// round " + id + "\n"}
-			}
-			steps = append(steps, shpSubmit(id, files))
-		}
-		steps = append(steps, shpStep{status: 400, code: "invalid_request_error"})
+	baseWall := c["base_wall_ms"].(float64)
+	if c["status"] != "preexisting" || c["wall_ms"].(float64) <= 0 || c["reason"] != stmTimeoutReason || c["reused"] != false {
+		t.Fatalf("round %d entry: got %v, want preexisting wall_ms>0 reason=%q reused=false", round, c, stmTimeoutReason)
 	}
-	s := &stmFixture{shpFx: newShpFx(t, steps...), calls: map[string]int{}}
-	var y strings.Builder
-	y.WriteString("version: 1\ncommands:\n  checks:\n")
-	for _, name := range names {
-		name, fn := name, fns[name]
-		command := "true kogen-stm-unit-" + nonWord.ReplaceAllString(t.Name(), "-") + "-" + name
-		fakeStaticChecks.Store(command, func(ctx context.Context) (sys.Result, error) {
-			s.mu.Lock()
-			s.calls[name]++
-			n := s.calls[name]
-			s.mu.Unlock()
-			return fn(n), nil
-		})
-		t.Cleanup(func() { fakeStaticChecks.Delete(command) })
-		y.WriteString("    - name: " + name + "\n      run: '" + command + "'\n")
+	if baseReused && baseWall != 0 {
+		t.Fatalf("round %d entry: got base_wall_ms=%v, want 0 when base reused", round, baseWall)
 	}
-	y.WriteString("  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
-	s.write(".kogen/project.yaml", y.String())
-	s.write("mix.lock", "%{}\n")
-	s.git("add", "-A")
-	s.git("commit", "-qm", "stm checks")
-	return s
-}
-
-func (s *stmFixture) shapeRefused(t *testing.T) {
-	t.Helper()
-	exit, _ := s.shape("Add calc.is_even(n).")
-	if exit == 0 && strings.Contains(s.Stdout.String(), "Next: kogen intent approve "+shpSlug) {
-		t.Fatalf("shape unexpectedly published:\n%s", s.Stdout.String())
-	}
-}
-
-// stmAssertTimedOut asserts the entry of a check that ran and timed out: unavailable, measured, not reused.
-func stmAssertTimedOut(t *testing.T, c map[string]any, round int) {
-	t.Helper()
-	if c["status"] != "unavailable" || c["wall_ms"].(float64) <= 0 || c["reason"] != stmTimeoutReason || c["reused"] != false {
-		t.Fatalf("round %d entry: %v", round, c)
+	if !baseReused && baseWall <= 0 {
+		t.Fatalf("round %d entry: got base_wall_ms=%v, want >0 when base ran", round, baseWall)
 	}
 }
 
 // stmAssertSkipped asserts the entry of a check skipped from session timeout memory.
-func stmAssertSkipped(t *testing.T, c map[string]any, round, fromRound int) {
+func stmAssertSkipped(t *testing.T, c map[string]any, round, fromRound int, status string) {
 	t.Helper()
 	wantReason := "timed out after 120 s in round " + string(rune('0'+fromRound)) + "; not run again in this session"
-	if c["status"] != "unavailable" || c["wall_ms"].(float64) != 0 || c["reason"] != wantReason || c["reused"] != false {
-		t.Fatalf("round %d entry: got %v, want unavailable wall_ms=0 reason=%q", round, c, wantReason)
+	if c["status"] != status || c["wall_ms"].(float64) != 0 || c["reason"] != wantReason || c["reused"] != false {
+		t.Fatalf("round %d entry: got %v, want %s wall_ms=0 reason=%q", round, c, status, wantReason)
 	}
 }
 
 func TestStaticTimeoutRetriedInSession(t *testing.T) {
-	s := stmNewRefusedSessions(t, []string{"slow"}, map[string]stmCheckFn{"slow": stmTimeout}, []string{"c1", "c2"})
-	s.shapeRefused(t)
-	if n := s.count("slow"); n != 2 {
-		t.Fatalf("slow started %d times, want 2", n)
+	s := stmNew(t, []string{"slow"}, map[string]stmCheckFn{"slow": stmTimeout}, "c1", "c2")
+	s.shapeOnce(t)
+	if n := s.count("slow"); n != 3 {
+		t.Fatalf("slow started %d times, want 3", n)
 	}
 	ev := s.events()
-	stmAssertTimedOut(t, stmEntry(t, ev, 1, "slow"), 1)
-	stmAssertSkipped(t, stmEntry(t, ev, 2, "slow"), 2, 1)
+	stmAssertPreexisting(t, stmEntry(t, ev, 1, "slow"), 1, false)
+	stmAssertSkipped(t, stmEntry(t, ev, 2, "slow"), 2, 1, "preexisting")
 	line := "kogen: static check slow unavailable: " + stmTimeoutReason + "; the shaped files are not established by this check"
 	if got := strings.Count(s.Stderr.String(), line+" ("); got != 1 {
 		t.Fatalf("progress line printed %d times, want 1:\n%s", got, s.Stderr.String())
+	}
+	if !strings.Contains(s.Stderr.String(), "unchanged repository") {
+		t.Fatalf("progress missing unchanged repository notice:\n%s", s.Stderr.String())
 	}
 	rec, err := os.ReadFile(filepath.Join(s.Root, ".kogen/local/static-checks/"+shpSlug+".json"))
 	if err != nil || !strings.Contains(string(rec), stmTimeoutReason) {
 		t.Fatalf("static-checks record: %v\n%s", err, rec)
 	}
-	if got := shpNamed(ev, "static_checks")[0]["outcome"]; got != "refused" {
-		t.Fatalf("round 1 outcome %v, want refused", got)
+	if got := shpNamed(ev, "static_checks")[0]["outcome"]; got != "unknown" {
+		t.Fatalf("round 1 outcome %v, want unknown", got)
 	}
-	if got := shpNamed(ev, "static_checks")[1]["outcome"]; got != "refused" {
-		t.Fatalf("round 2 outcome %v, want refused", got)
+	if got := shpNamed(ev, "static_checks")[1]["outcome"]; got != "unknown" {
+		t.Fatalf("round 2 outcome %v, want unknown", got)
 	}
 }
 
@@ -231,8 +194,8 @@ func TestStaticTimeoutMemoryKeepsFailedChecks(t *testing.T) {
 		}
 		return sys.Result{}
 	}
-	s := stmNewRefusedSessions(t, []string{"bad", "slow"}, map[string]stmCheckFn{"bad": bad, "slow": stmTimeout}, []string{"c1", "c2"})
-	s.shapeRefused(t)
+	s := stmNew(t, []string{"bad", "slow"}, map[string]stmCheckFn{"bad": bad, "slow": stmTimeout}, "c1", "c2")
+	s.shapeOnce(t)
 	ev := s.events()
 	if got := stmEntry(t, ev, 1, "bad")["status"]; got != "preexisting" {
 		t.Fatalf("bad in round 1: %v", got)
@@ -240,33 +203,118 @@ func TestStaticTimeoutMemoryKeepsFailedChecks(t *testing.T) {
 	if got := stmEntry(t, ev, 2, "bad"); got["status"] != "passed" || got["wall_ms"].(float64) <= 0 {
 		t.Fatalf("bad in round 2: %v", got)
 	}
-	stmAssertSkipped(t, stmEntry(t, ev, 2, "slow"), 2, 1)
-	if n := s.count("slow"); n != 2 {
-		t.Fatalf("slow started %d times, want 2", n)
+	stmAssertSkipped(t, stmEntry(t, ev, 2, "slow"), 2, 1, "preexisting")
+	if n := s.count("slow"); n != 3 {
+		t.Fatalf("slow started %d times, want 3", n)
 	}
 }
 
 func TestStaticTimeoutRetriedAcrossRoundsAndSessions(t *testing.T) {
-	s := stmNewRefusedSessions(t, []string{"slow"}, map[string]stmCheckFn{"slow": stmTimeout}, []string{"c1", "c2", "c3"})
-	s.shapeRefused(t)
+	s := stmNew(t, []string{"slow"}, map[string]stmCheckFn{"slow": stmTimeout}, "c1", "c2", "c3")
+	s.shapeOnce(t)
 	ev := s.events()
-	stmAssertTimedOut(t, stmEntry(t, ev, 1, "slow"), 1)
-	stmAssertSkipped(t, stmEntry(t, ev, 2, "slow"), 2, 1)
-	stmAssertSkipped(t, stmEntry(t, ev, 3, "slow"), 3, 1)
-	if n := s.count("slow"); n != 2 {
-		t.Fatalf("slow started %d times, want 2", n)
+	stmAssertPreexisting(t, stmEntry(t, ev, 1, "slow"), 1, false)
+	stmAssertSkipped(t, stmEntry(t, ev, 2, "slow"), 2, 1, "preexisting")
+	stmAssertSkipped(t, stmEntry(t, ev, 3, "slow"), 3, 1, "preexisting")
+	if n := s.count("slow"); n != 3 {
+		t.Fatalf("slow started %d times, want 3", n)
 	}
 
-	// A new session on the same tree starts with no memory.
-	n := stmNewRefusedSessions(t, []string{"slow"}, map[string]stmCheckFn{"slow": stmTimeout}, []string{"c1", "c2"}, []string{"d1", "d2"})
-	n.shapeRefused(t)
+	// A new session on the same tree starts with no session memory, but reuses the base timeout.
+	n := stmNewSessions(t, []string{"slow"}, map[string]stmCheckFn{"slow": stmTimeout}, []string{"c1", "c2"}, []string{"d1", "d2"})
+	n.shapeOnce(t)
 	n.git("clean", "-fdq")
 	before := len(shpNamed(n.events(), "static_checks"))
-	n.shapeRefused(t)
+	n.shapeOnce(t)
 	ev = n.events()
-	if got := n.count("slow"); got != 4 {
-		t.Fatalf("slow started %d times over two sessions, want 4", got)
+	if got := n.count("slow"); got != 5 {
+		t.Fatalf("slow started %d times over two sessions, want 5", got)
 	}
-	stmAssertTimedOut(t, stmEntry(t, ev, before+1, "slow"), 1)
-	stmAssertSkipped(t, stmEntry(t, ev, before+2, "slow"), 2, 1)
+	stmAssertPreexisting(t, stmEntry(t, ev, before+1, "slow"), 1, true)
+	stmAssertSkipped(t, stmEntry(t, ev, before+2, "slow"), 2, 1, "preexisting")
+}
+
+func TestStaticTimeoutAttributableRefused(t *testing.T) {
+	cases := []struct {
+		name          string
+		baseWall      time.Duration
+		baseResult    sys.Result
+		wantUncharged int64
+	}{
+		{
+			name:          "base passes within limit",
+			baseWall:      30 * time.Second,
+			baseResult:    sys.Result{},
+			wantUncharged: 270000,
+		},
+		{
+			name:          "base fails within limit",
+			baseWall:      20 * time.Second,
+			baseResult:    sys.Result{Status: 1, Output: "existing failure\n"},
+			wantUncharged: 260000,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newBudgetClock()
+			var mu sync.Mutex
+			calls := 0
+			f := newShpFx(t, shpSubmit("c1", shpFiles()), shpStep{status: 400, code: "invalid_request_error"})
+			f.Now = clock.Now
+			command := fakeStaticCheck(t, func(ctx context.Context) (sys.Result, error) {
+				mu.Lock()
+				calls++
+				n := calls
+				mu.Unlock()
+				stmWork()
+				if n <= 2 {
+					clock.Advance(120 * time.Second)
+					return sys.Result{Status: 137, TimedOut: true}, nil
+				}
+				clock.Advance(tc.baseWall)
+				return tc.baseResult, nil
+			})
+			f.write(".kogen/project.yaml", fakeStaticChecksConfig(command))
+			f.write("mix.lock", "%{}\n")
+			f.git("add", "-A")
+			f.git("commit", "-qm", "attr check")
+
+			exit, _ := f.shape("Add calc.is_even(n).")
+			if exit == 0 && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug) {
+				t.Fatalf("shape unexpectedly published:\n%s", f.Stdout.String())
+			}
+			if calls != 3 {
+				t.Fatalf("slow started %d times, want 3", calls)
+			}
+			ev := f.events()
+			if got := shpNamed(ev, "static_checks")[0]["outcome"]; got != "refused" {
+				t.Fatalf("outcome = %v, want refused", got)
+			}
+			if got := stmEntry(t, ev, 1, "slow")["status"]; got != "unavailable" {
+				t.Fatalf("status = %v, want unavailable", got)
+			}
+			wantRefusal := "Static check slow timed out after 120 s, alone and beside other checks; the shaped files are not established by it. Nothing was published."
+			refused := shpNamed(ev, "submission_refused")
+			if len(refused) == 0 {
+				t.Fatalf("no submission_refused event recorded")
+			}
+			times := shpNamed(ev, "shape_time")
+			if len(times) != 1 || stcMS(t, times[0], "static_uncharged_ms") != tc.wantUncharged {
+				t.Fatalf("shape_time = %v, want static_uncharged_ms %d", times, tc.wantUncharged)
+			}
+			found := false
+			for _, req := range f.Prov.reqs {
+				items, _ := req["input"].([]any)
+				for _, raw := range items {
+					m, ok := raw.(map[string]any)
+					if ok && m["type"] == "function_call_output" && m["call_id"] == "c1" && m["output"] == wantRefusal {
+						found = true
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("refusal text %q not found in provider feedback", wantRefusal)
+			}
+		})
+	}
 }

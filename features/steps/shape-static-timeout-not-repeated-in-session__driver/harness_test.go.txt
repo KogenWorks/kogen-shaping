@@ -165,7 +165,7 @@ func (s *stmSessions) write(t *testing.T, f *shpFx) {
 // TestSTMNotRepeated: the check slow times out in round 1; round 2 submits another package.
 func TestSTMNotRepeated(t *testing.T) {
 	calls := &stmCalls{}
-	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}}, stmRefusedPackages("c1", "c2")...)
+	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}}, stmPackages("c1", "c2")...)
 	var s stmSessions
 	s.shape(t, f, calls)
 	s.write(t, f)
@@ -198,7 +198,7 @@ func TestSTMKeepsFailed(t *testing.T) {
 		}
 		return sys.Result{}
 	}}
-	f := stmSetup(t, calls, []stmCheck{bad, {"slow", stmTimedOut}}, stmRefusedPackages("c1", "c2")...)
+	f := stmSetup(t, calls, []stmCheck{bad, {"slow", stmTimedOut}}, stmPackages("c1", "c2")...)
 	var s stmSessions
 	s.shape(t, f, calls)
 	s.write(t, f)
@@ -217,17 +217,18 @@ func TestSTMLockChange(t *testing.T) {
 		}
 		return sys.Result{}
 	}}
-	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}, writer}, stmRefusedPackages("c1", "c2", "c3")...)
+	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}, writer}, stmPackages("c1", "c2", "c3")...)
 	var s stmSessions
 	s.shape(t, f, calls)
 	s.write(t, f)
 }
 
 // TestSTMNewSession: two sessions on the same tree, the published files of the first removed
-// between them. Each session runs the check twice in its round 1 and skips it in its round 2.
+// between them. Each session runs the check twice in its round 1 (with base result reused in
+// session 2) and skips it in its round 2.
 func TestSTMNewSession(t *testing.T) {
 	calls := &stmCalls{}
-	steps := append(stmRefusedPackages("c1", "c2"), stmRefusedPackages("d1", "d2")...)
+	steps := append(stmPackages("c1", "c2"), stmPackages("d1", "d2")...)
 	f := stmSetup(t, calls, []stmCheck{{"slow", stmTimedOut}}, steps...)
 	var s stmSessions
 	s.shape(t, f, calls)

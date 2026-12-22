@@ -1030,10 +1030,10 @@ type shaping struct {
 	// readinessObserver is a test seam: when set, it is called instead of certify for every
 	// readiness observation of a package.
 	readinessObserver func(ctx context.Context, files []string) (certification, error)
-	staticLast        *staticRun                   // the last static observation, for overlap accounting
-	staticPasses      map[staticPassKey]staticPass // passed checks of this Shape session only
-	staticTimeouts    map[staticTimeoutKey]int     // timed-out checks of this Shape session only (never persisted)
-	waitStaticAlone   func()                       // waits for concurrent readiness/model checks before repeating a timed-out static check
+	staticLast        *staticRun                             // the last static observation, for overlap accounting
+	staticPasses      map[staticPassKey]staticPass           // passed checks of this Shape session only
+	staticTimeouts    map[staticTimeoutKey]staticTimeoutMemo // timed-out checks of this Shape session only (never persisted)
+	waitStaticAlone   func()                                 // waits for concurrent readiness/model checks before repeating a timed-out static check
 	// keepStaticCopy marks Shape: its prepared static-check copy (staticKept) is kept between
 	// rounds and released when the session ends, errors or is cancelled. Refine's checks keep none.
 	keepStaticCopy   bool

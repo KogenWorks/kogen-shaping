@@ -76,6 +76,11 @@ type staticTimeoutKey struct {
 	lockDigest string
 }
 
+type staticTimeoutMemo struct {
+	round       int
+	preexisting bool
+}
+
 type staticTimeoutRefusal struct {
 	name  string
 	round int // 0 when timed out twice in the current round; >0 when skipped from that earlier round
@@ -241,7 +246,7 @@ type staticGateRunner struct {
 	redact   *verify.Redactor
 	base     *staticBaseMemo
 	passes   map[staticPassKey]staticPass
-	timeouts map[staticTimeoutKey]int
+	timeouts map[staticTimeoutKey]staticTimeoutMemo
 	round    int
 	// waitAlone waits for concurrent model checks and readiness to finish before repeating a
 	// timed-out check alone.
@@ -360,11 +365,12 @@ func (g *staticGateRunner) baseTreeID(tree string, shapedPaths []string) (string
 
 // staticBase is the raw outcome of one check's base run (without the shaped files).
 type staticBase struct {
-	Name   string `json:"name"`
-	Run    string `json:"run"`
-	Tree   string `json:"tree"`
-	Status int    `json:"status"`
-	Output string `json:"output"`
+	Name     string `json:"name"`
+	Run      string `json:"run"`
+	Tree     string `json:"tree"`
+	Status   int    `json:"status"`
+	Output   string `json:"output"`
+	TimedOut bool   `json:"timed_out,omitempty"`
 }
 
 // staticBaseMemo holds base-run results keyed by check name, check command and base tree. It is
@@ -399,20 +405,20 @@ func (m *staticBaseMemo) lookup(name, run, tree string) (sys.Result, bool) {
 	}
 	for _, e := range m.entries {
 		if e.Name == name && e.Run == run && e.Tree == tree {
-			return sys.Result{Status: e.Status, Output: e.Output}, true
+			return sys.Result{Status: e.Status, Output: e.Output, TimedOut: e.TimedOut}, true
 		}
 	}
 	return sys.Result{}, false
 }
 
-// store remembers a finished base run (a timeout is not a function of the tree and is not kept).
+// store remembers a base run (including a timeout).
 // The retained output is redacted; a failure to write only costs the reuse.
 func (m *staticBaseMemo) store(name, run, tree string, res sys.Result, redact *verify.Redactor) {
-	if m == nil || res.TimedOut {
+	if m == nil {
 		return
 	}
 	m.entries = slices.DeleteFunc(m.entries, func(e staticBase) bool { return e.Name == name && e.Run == run })
-	m.entries = append(m.entries, staticBase{name, run, tree, res.Status, redact.Redact(res.Output)})
+	m.entries = append(m.entries, staticBase{Name: name, Run: run, Tree: tree, Status: res.Status, Output: redact.Redact(res.Output), TimedOut: res.TimedOut})
 	b, err := json.Marshal(struct {
 		Version int          `json:"version"`
 		Entries []staticBase `json:"entries"`
@@ -927,11 +933,16 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			continue
 		}
 		if g.timeouts != nil {
-			if prevRound, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {
-				c.Status = staticUnavailable
-				c.Reason = fmt.Sprintf("timed out after %d s in round %d; not run again in this session", int(verify.StepTimeout.Seconds()), prevRound)
-				g.progress(fmt.Sprintf("kogen: static check %s unavailable: %s", c.Name, c.Reason))
-				run.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name, round: prevRound})
+			if prev, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {
+				c.Reason = fmt.Sprintf("timed out after %d s in round %d; not run again in this session", int(verify.StepTimeout.Seconds()), prev.round)
+				if prev.preexisting {
+					c.Status = staticPreexisting
+					g.progress(fmt.Sprintf("kogen: static check %s preexisting: %s", c.Name, c.Reason))
+				} else {
+					c.Status = staticUnavailable
+					g.progress(fmt.Sprintf("kogen: static check %s unavailable: %s", c.Name, c.Reason))
+					run.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name, round: prev.round})
+				}
 				continue
 			}
 		}
@@ -981,8 +992,40 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 				return nil, err
 			}
 			if res.TimedOut {
-				g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = g.round
-				run.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name})
+				if baseTree == "" {
+					var err error
+					if baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {
+						return nil, err
+					}
+				}
+				baseline, baseReused := g.base.lookup(c.Name, c.Run, baseTree)
+				if !baseReused {
+					baseStart := time.Now()
+					baseShapingStart := g.shapingNow()
+					if err := without(dir, shaped, func() (err error) {
+						baseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)
+						return err
+					}); err != nil {
+						return nil, err
+					}
+					c.BaseWallMS = time.Since(baseStart).Milliseconds()
+					if g.uncharged != nil {
+						g.uncharged(min(g.shapingNow().Sub(baseShapingStart), verify.StepTimeout))
+					}
+					g.base.store(c.Name, c.Run, baseTree, baseline, g.redact)
+				}
+				if baseline.TimedOut {
+					c.Status = staticPreexisting
+					reusedMark := ""
+					if baseReused {
+						reusedMark = " (base result reused)"
+					}
+					g.progress(fmt.Sprintf("kogen: static check %s timed out after %d s%s: check cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))
+					g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutMemo{round: g.round, preexisting: true}
+				} else {
+					g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutMemo{round: g.round, preexisting: false}
+					run.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name})
+				}
 			}
 		}
 	}
@@ -1169,7 +1212,7 @@ func (sh *shaping) staticChecks(ctx context.Context, hash string) (string, outco
 		sh.staticPasses = map[staticPassKey]staticPass{}
 	}
 	if sh.staticTimeouts == nil {
-		sh.staticTimeouts = map[staticTimeoutKey]int{}
+		sh.staticTimeouts = map[staticTimeoutKey]staticTimeoutMemo{}
 	}
 	g.passes, g.timeouts, g.round = sh.staticPasses, sh.staticTimeouts, sh.submissions
 	g.waitAlone = sh.waitStaticAlone

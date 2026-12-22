@@ -317,6 +317,32 @@ func TestStaticBaseRunReused(t *testing.T) {
 	}
 }
 
+// TestStaticBaseTimeoutReused: a base timeout result is stored and reused across runners for the
+// same check name, command and base tree, and not reused when the name or command changes.
+func TestStaticBaseTimeoutReused(t *testing.T) {
+	dir := t.TempDir()
+	redact := verify.NewRedactor(nil, "")
+	m := loadStaticBase(dir, "slug")
+	m.store("slow", "cmd-a", "tree-1", sys.Result{Status: 137, TimedOut: true, Output: "hung"}, redact)
+
+	reloaded := loadStaticBase(dir, "slug")
+	got, ok := reloaded.lookup("slow", "cmd-a", "tree-1")
+	if !ok || !got.TimedOut || got.Status != 137 {
+		t.Fatalf("lookup same key: got (%+v, %v), want TimedOut=true Status=137", got, ok)
+	}
+	for _, tc := range []struct{ label, name, cmd, tree string }{
+		{"different name", "other", "cmd-a", "tree-1"},
+		{"different command", "slow", "cmd-b", "tree-1"},
+		{"different tree", "slow", "cmd-a", "tree-2"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			if res, ok := reloaded.lookup(tc.name, tc.cmd, tc.tree); ok {
+				t.Fatalf("lookup %s: got (%+v, true), want miss", tc.label, res)
+			}
+		})
+	}
+}
+
 // TestStaticChecksRecordTimes: each check records the wall time of its run on the candidate and of
 // the base run that executed in this gate run, the run records the time of the copy, a check whose
 // base run did not happen records 0 for it, a later round that reuses the base result records 0
