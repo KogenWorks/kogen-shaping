@@ -1,0 +1,323 @@
+package shape
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"image"
+	stdpng "image/png"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-executor/executor"
+)
+
+const ccodpRequest = "Build the home screen as pictured. Keep the Help link."
+
+// ccodpRound is one answer of the scripted review.
+type ccodpRound struct {
+	Opens         bool             `json:"opens"`         // it opens the picture before it answers
+	Conflicts     []map[string]any `json:"conflicts"`     // picture, path, quote and why; null: no such field in the answer
+	Contradiction bool             `json:"contradiction"` // it also reports two texts that contradict each other
+}
+
+type ccodpIn struct {
+	Checker string       `json:"checker"` // images, blind or native
+	Picture string       `json:"picture"` // "": the Intent cites no picture
+	Bytes   int          `json:"bytes"`   // size of the picture; 0: a small valid PNG
+	Revise  bool         `json:"revise"`  // the package revises a published Intent; external checkers only
+	Rounds  []ccodpRound `json:"rounds"`  // the last one repeats
+	Verdict string       `json:"verdict"` // what the confirmation answers for a conflict; other findings are confirmed
+}
+
+type ccodpObs struct {
+	Exit      int             `json:"exit"`
+	Error     string          `json:"error"`
+	Published bool            `json:"published"`
+	Feedback  string          `json:"feedback"` // the answer to the first submission
+	Problems  []any           `json:"problems"` // the lines of the first refusal of contract_review
+	Progress  string          `json:"progress"`
+	Review    string          `json:"review"`  // instructions and input of the first review
+	Confirm   string          `json:"confirm"` // instructions and input of the first confirmation; "" when none
+	Again     []string        `json:"again"`   // what the first review was told after an answer
+	Findings  []string        `json:"findings"`
+	Schema    json.RawMessage `json:"schema"`
+	Tools     [][]string      `json:"tools"` // offered to the native review and confirmation
+}
+
+// ccodpChecker answers the contract review and confirmation from the script.
+type ccodpChecker struct {
+	mu     sync.Mutex
+	in     ccodpIn
+	next   int
+	opened bool // native: the picture was requested for the current round
+	obs    *ccodpObs
+}
+
+func (c *ccodpChecker) path() string { return citedDir + "/" + c.in.Picture }
+
+// answer is the review's payload of round r, with every field the review tool has today.
+func (c *ccodpChecker) answer(r ccodpRound) map[string]any {
+	out := map[string]any{"findings": []any{}, "environment": []any{}, "properties": []any{}, "invented": []any{}, "guarantees": []any{},
+		"failure_modes": []any{}, "required_controls": []any{}, "outside_checkout": []any{}}
+	if r.Contradiction {
+		out["findings"] = []any{ccContradiction()}
+	}
+	if r.Conflicts != nil {
+		list := []any{}
+		for _, conflict := range r.Conflicts {
+			item := map[string]any{"file": c.path()}
+			for k, v := range conflict {
+				item[k] = v
+			}
+			if item["path"] == "intent.md" {
+				item["path"] = ccIntentPath
+			}
+			list = append(list, item)
+		}
+		out["picture_conflicts"] = list
+	}
+	return out
+}
+
+func (c *ccodpChecker) round() ccodpRound {
+	r := c.in.Rounds[min(c.next, len(c.in.Rounds)-1)]
+	c.next++
+	return r
+}
+
+var ccodpFinding = regexp.MustCompile(`^(\d+)\. `)
+
+// verdicts answers every numbered finding of a confirmation task.
+func (c *ccodpChecker) verdicts(task string) map[string]any {
+	_, list, _ := strings.Cut(task, "# Findings to verify\n\n")
+	verdicts := []any{}
+	c.obs.Findings = []string{}
+	for _, line := range strings.Split(list, "\n") {
+		m := ccodpFinding.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		c.obs.Findings = append(c.obs.Findings, line)
+		n, _ := strconv.Atoi(m[1])
+		verdict := "confirmed"
+		for _, r := range c.in.Rounds {
+			for _, conflict := range r.Conflicts {
+				if strings.Contains(line, conflict["picture"].(string)) {
+					verdict = c.in.Verdict
+				}
+			}
+		}
+		verdicts = append(verdicts, ccVerdict(n, verdict, "checked it myself"))
+	}
+	return map[string]any{"verdicts": verdicts}
+}
+
+// ccodpExec is the scripted external executor whose contract sessions the checker answers.
+type ccodpExec struct {
+	*shapeExec
+	c *ccodpChecker
+}
+
+func (e *ccodpExec) Describe() executor.Descriptor {
+	d := e.shapeExec.Describe()
+	rc := d.RoleCapabilities[executor.RoleShape]
+	rc.Images = e.c.in.Checker == "images"
+	d.RoleCapabilities = map[string]executor.RoleCapabilities{executor.RoleShape: rc}
+	return d
+}
+
+func (e *ccodpExec) Start(ctx context.Context, t executor.Task, emit executor.Sink) (executor.Session, error) {
+	if !isContractTask(t) {
+		return e.shapeExec.Start(ctx, t, emit)
+	}
+	return &ccodpSession{e: e, task: t, emit: emit, review: strings.Contains(string(t.Schema), `"findings"`)}, nil
+}
+
+type ccodpSession struct {
+	e      *ccodpExec
+	task   executor.Task
+	emit   executor.Sink
+	review bool
+	n      int
+}
+
+func (s *ccodpSession) Handle() executor.Handle {
+	return executor.Handle{Role: s.task.Role, Executor: executor.ClaudeCode, Version: "claude-code 9.9.9", SessionID: "contract", Resume: executor.ResumeNone}
+}
+func (s *ccodpSession) Close() error { return nil }
+func (s *ccodpSession) Round(_ context.Context, in executor.Input) (executor.RoundResult, error) {
+	c := s.e.c
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s.n++
+	var payload map[string]any
+	if s.review {
+		if s.n == 1 && c.obs.Review == "" {
+			c.obs.Review, c.obs.Schema = s.task.Brief.Stable, s.task.Schema
+		}
+		if s.n > 1 {
+			c.obs.Again = append(c.obs.Again, in.Feedback)
+		}
+		r := c.round()
+		if r.Opens {
+			s.emit(map[string]any{"event": "executor_tool", "name": "Read", "tool_use_id": "picture", "denied": false, "result_error": false,
+				"arguments": map[string]any{"file_path": filepath.Join(s.task.Root, c.path())}})
+		}
+		payload = c.answer(r)
+	} else {
+		if c.obs.Confirm == "" {
+			c.obs.Confirm = s.task.Brief.Stable
+		}
+		payload = c.verdicts(s.task.Brief.Stable)
+	}
+	b, err := json.Marshal(payload)
+	return executor.RoundResult{Structured: b, Ending: executor.EndFinish, Handle: s.Handle(),
+		Usage: executor.Usage{State: executor.UsageUnknown, Source: executor.UsageHarness}}, err
+}
+
+// native answers a contract request of the native checker; nil for every other request.
+func (c *ccodpChecker) native(req map[string]any) *shpStep {
+	kind := contractKind(req)
+	if kind == "" {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	task := req["instructions"].(string) + "\n\n" + ccInput(req)
+	var step shpStep
+	if kind == SubmitContractConfirmationTool {
+		if c.obs.Confirm == "" {
+			c.obs.Confirm = task
+			c.obs.Tools = append(c.obs.Tools, shpToolNames(req))
+		}
+		step = shpAnswer(shpCall("confirmation", kind, c.verdicts(task)))
+		return &step
+	}
+	if c.obs.Review == "" {
+		c.obs.Review = task
+		c.obs.Tools = append(c.obs.Tools, shpToolNames(req))
+	}
+	if c.in.Rounds[min(c.next, len(c.in.Rounds)-1)].Opens && !c.opened {
+		c.opened = true
+		step = shpAnswer(shpCall("picture", "view_image", map[string]any{"path": c.path()}))
+		return &step
+	}
+	c.opened = false
+	step = shpAnswer(shpCall("review", kind, c.answer(c.round())))
+	return &step
+}
+
+func ccodpPicture(t *testing.T, size int) []byte {
+	if size > 0 {
+		b := make([]byte, size)
+		copy(b, "\x89PNG\r\n\x1a\n")
+		return b
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	for i := range img.Pix {
+		img.Pix[i] = 255
+	}
+	var b bytes.Buffer
+	if err := stdpng.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestContractCheckOpensTheDesignPictureObservation(t *testing.T) {
+	var in ccodpIn
+	if err := json.Unmarshal([]byte(os.Getenv("CCODP_IN")), &in); err != nil {
+		t.Fatalf("CCODP_IN: %v", err)
+	}
+	obs := ccodpObs{Problems: []any{}, Again: []string{}, Findings: []string{}, Schema: json.RawMessage("null"), Tools: [][]string{}}
+	c := &ccodpChecker{in: in, obs: &obs}
+
+	files := shpFiles()
+	picture := ccodpPicture(t, in.Bytes)
+	if in.Picture != "" {
+		sum := sha256.Sum256(picture)
+		block, err := json.MarshalIndent([]any{map[string]any{
+			"file": in.Picture, "sha256": hex.EncodeToString(sum[:]), "governs": "The whole home screen.", "capture": "home.png",
+			"shows":                []any{map[string]any{"part": "Heading at the top", "now": "same", "words": "The heading is at the top."}},
+			"removes":              []any{map[string]any{"part": "Search button", "words": "The Search button goes away.", "identifiers": []any{"homeSearchBtn"}}},
+			"accepted_differences": []any{map[string]any{"difference": "The screen has a Help link and the picture has none.", "request": "Keep the Help link."}},
+		}}, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["files"].([]any)[0].(map[string]any)["content"] = strings.Replace(shpScopedIntentMD, "\n## Decisions\n",
+			"\nThe heading is at the top. The Search button goes away. The Help link stays.\n\n"+designPictureDecides+
+				"\n\n```kogen-design-reference\n"+string(block)+"\n```\n\n## Decisions\n", 1)
+	}
+	f := newShpFx(t, shpSubmit("package", files), shpAck("ack"))
+	f.write("home.txt", "homeSearchBtn\n")
+	f.git("add", "home.txt")
+	f.git("commit", "-qm", "home screen")
+	if in.Picture != "" {
+		f.write(c.path(), string(picture))
+	}
+
+	var err error
+	if in.Revise {
+		r := newRefFx(t, refOpts{external: true})
+		f = r.shpFx
+		f.write(c.path(), string(picture))
+		revision := result(map[string]any{"files": files["files"].([]any)[:1]})
+		x := &ccodpExec{shapeExec: &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){revision, revision, revision}}, c: c}
+		f.newSession()
+		obs.Exit, err = Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: r.hash0, Request: ccodpRequest, Client: f.Client,
+			External: func(project.Role) (executor.Executor, error) { return x, nil }})
+		if len(x.inputs) > 1 {
+			obs.Feedback = x.inputs[1].Feedback
+		}
+		for _, e := range shpNamed(r.evidenceEvents(), "contract_review") {
+			if e["result"] == "refused" {
+				obs.Problems = append(obs.Problems, e)
+			}
+		}
+	} else if in.Checker == "native" {
+		f.Prov.route = c.native
+		obs.Exit, err = f.shape(ccodpRequest)
+		for _, req := range shpShaperRequests(f.Prov.requests()) {
+			if out, ok := shpOutputs(req)["package"]; ok && obs.Feedback == "" {
+				obs.Feedback = out
+			}
+		}
+	} else {
+		f.useExternalShape()
+		ack := map[string]any{"files": []any{map[string]any{"path": ccFeaturePath, "content": shpFeature}}}
+		x := &ccodpExec{shapeExec: &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(files), result(ack)}}, c: c}
+		f.newSession()
+		obs.Exit, err = Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: ccodpRequest, Client: f.Client,
+			External: func(project.Role) (executor.Executor, error) { return x, nil }})
+		if len(x.inputs) > 1 {
+			obs.Feedback = x.inputs[1].Feedback
+		}
+	}
+	if err != nil {
+		obs.Error = err.Error()
+	}
+	if !in.Revise { // a revision keeps its events in its own evidence folder
+		if refused := ccRefused(f); len(refused) > 0 {
+			obs.Problems = refused[0]["problems"].([]any)
+		}
+	}
+	obs.Published = obs.Exit == 0 && err == nil && f.exists(ccIntentPath)
+	obs.Progress = f.Stderr.String()
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(os.Getenv("CCODP_OUT"), b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

@@ -114,6 +114,7 @@ var contractReviewInstructions = strings.Join([]string{
 	"Report explicit requirements in the exact Request or candidate Intent to supply and preflight executable wrong-implementation controls for this package in required_controls, with path <request> or the candidate intent.md path, an exact quote and the required control names (empty for an unnamed requirement). Do not report suggestions or requirements for another package. Use [] when none.",
 	"Read-only: use only read_file, list_files and search_text, then call " + SubmitContractReviewTool + " once.",
 	"Every requirement must be decidable from the checkout and the Intent: the Review reads only the checkout. In the array outside_checkout report, as {requirement, outside_file, why}, each requirement in the candidate intent.md or acceptance expectation in the candidate acceptance.feature or a step file the Intent lists under Acceptance that can be decided only by reading a file outside the checkout (a host path such as /home/user/fix.patch or a path above the repository root); requirement is {path, quote} with the exact text copied from that candidate file, outside_file the outside file and why the reason. A path mentioned only as background or evidence, or an Intent that states the requirement in its own words, is not a finding. When unsure, report nothing. Answer outside_checkout [] when there is none.",
+	"Answer picture_conflicts [] when there is none or when the input has no section Design references.",
 	"An expectation is an assertion, an expected value or output, or a call with its arguments, in the candidate acceptance.feature or in a step file the Intent lists under Acceptance. Report a finding only when the expectation contradicts the candidate intent.md (a rule, table, example or boundary it states) or another acceptance expectation in this candidate, or the original Request, or the behaviour of repository code or text that the candidate does not change and the Intent keeps unchanged (for example an output envelope, a required argument, or a file another command writes).",
 	"Compare expectations across all scenarios against the same finished implementation and the Request, including a file required to change in one scenario and stay unchanged in another. Different fixture inputs can validly give different results; do not report those as conflicts. For a cross-scenario finding name both scenarios in why and quote the conflicting expectation as contract; for a request conflict use contract.path <request> and quote the Request exactly.",
 	"Also report a finding when an expectation in a candidate step file cannot hold because of the same test's own earlier statements or the fixtures it relies on, in exactly three cases: (1) a record or value the test removed or replaced earlier in the same test is used again later (for example a fixture record destroyed at one line and looked up again at a later line); (2) a created or numbered record collides with a uniqueness rule that repository code the Intent keeps unchanged enforces and that the fixtures already occupy (for example a unique index on cards(account_id, number) with fixtures already owning numbers 1-3, or a counter reset that makes the next number repeat one already created); (3) an expected value is computed in a different request or tenant context than the one the checked output is produced in (for example an expected href built outside the untenanted block while the page renders untenanted). Give the expectation as expectation and, as contract, the exact earlier statement from a candidate file in the package (or the exact text of the unchanged repository file) that makes it impossible. A scenario that fails only because the requested feature is missing is not a finding. When unsure, report nothing.",
@@ -181,15 +182,22 @@ func contractReviewSchema() map[string]any {
 		"required":             []any{"requirement", "outside_file", "why"},
 		"additionalProperties": false,
 	}
+	picture := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"file": s, "picture": s, "path": s, "quote": s, "why": s},
+		"required":             []any{"file", "picture", "path", "quote", "why"},
+		"additionalProperties": false,
+	}
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"findings": map[string]any{"type": "array", "items": item}, "environment": map[string]any{"type": "array", "items": env}, "properties": map[string]any{"type": "array", "items": propertySchema()},
 			"required_controls": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"path": s, "quote": s, "names": map[string]any{"type": "array", "items": s}}, "required": []any{"path", "quote", "names"}, "additionalProperties": false}},
 			"invented":          map[string]any{"type": "array", "items": invented}, "guarantees": map[string]any{"type": "array", "items": guarantee}, "failure_modes": map[string]any{"type": "array", "items": mode},
-			"outside_checkout": map[string]any{"type": "array", "items": outside},
+			"outside_checkout":  map[string]any{"type": "array", "items": outside},
+			"picture_conflicts": map[string]any{"type": "array", "items": picture},
 		},
-		"required":             []any{"findings", "environment", "properties", "invented", "guarantees", "failure_modes", "required_controls", "outside_checkout"},
+		"required":             []any{"findings", "environment", "properties", "invented", "guarantees", "failure_modes", "required_controls", "outside_checkout", "picture_conflicts"},
 		"additionalProperties": false,
 	}
 }
@@ -322,12 +330,7 @@ func outsideHeadline(n int) string {
 // applyOutsideVerdicts gives each evidenced item its counted verdict, the first verdict for its
 // number counting from first, and returns the item lines and fix lines of the confirmed ones.
 func applyOutsideVerdicts(items []contractOutsideItem, first int, verdicts []contractVerdict) (lines, fixes []string) {
-	counted := map[int]contractVerdict{}
-	for _, v := range verdicts {
-		if _, seen := counted[v.finding]; !seen {
-			counted[v.finding] = v
-		}
-	}
+	counted := countedVerdicts(verdicts)
 	n := first
 	for i := range items {
 		it := &items[i]
@@ -349,6 +352,17 @@ func applyOutsideVerdicts(items []contractOutsideItem, first int, verdicts []con
 		}
 	}
 	return lines, fixes
+}
+
+// countedVerdicts is the first verdict for each number.
+func countedVerdicts(verdicts []contractVerdict) map[int]contractVerdict {
+	counted := map[int]contractVerdict{}
+	for _, v := range verdicts {
+		if _, seen := counted[v.finding]; !seen {
+			counted[v.finding] = v
+		}
+	}
+	return counted
 }
 
 func countOutsideEvidenced(items []contractOutsideItem) int {
@@ -605,7 +619,9 @@ type contractConfirmed struct {
 	environment      []string
 	// outside are the item lines of the confirmed outside-checkout findings, outsideFixes their fix lines.
 	outside, outsideFixes []string
-	properties            []string
+	// pictures are the item lines of the confirmed picture conflicts.
+	pictures   []string
+	properties []string
 	// wrong are the lines of the wrong-implementation check, with their headline.
 	wrong         []string
 	wrongHeadline string
@@ -620,12 +636,12 @@ type contractConfirmed struct {
 }
 
 func (c contractConfirmed) empty() bool {
-	return len(c.contradictions) == 0 && len(c.failureModes) == 0 && len(c.environment) == 0 && len(c.outside) == 0 && len(c.properties) == 0 && len(c.wrong) == 0
+	return len(c.contradictions) == 0 && len(c.failureModes) == 0 && len(c.environment) == 0 && len(c.outside) == 0 && len(c.pictures) == 0 && len(c.properties) == 0 && len(c.wrong) == 0
 }
 
 // all is every line, contradictions first, as the contradictions record keeps them.
 func (c contractConfirmed) all() []string {
-	return slices.Concat(c.contradictionLines(), c.failureModeLines(), c.environment, interleaveFixes(c.outside, c.outsideFixes), c.properties, c.wrong)
+	return slices.Concat(c.contradictionLines(), c.failureModeLines(), c.environment, interleaveFixes(c.outside, c.outsideFixes), c.pictures, c.properties, c.wrong)
 }
 
 func interleaveFixes(items, fixes []string) []string {
@@ -728,6 +744,9 @@ func contractFeedback(c contractConfirmed) string {
 	}
 	if len(c.outside) > 0 {
 		out = append(append(out, outsideHeadline(len(c.outside))), interleaveFixes(c.outside, c.outsideFixes)...)
+	}
+	if len(c.pictures) > 0 {
+		out = append(append(out, pictureHeadline(len(c.pictures))), c.pictures...)
 	}
 	if len(c.properties) > 0 {
 		out = append(append(out, propertyHeadline(countProblemLines(c.properties))), c.properties...)
@@ -986,6 +1005,26 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	}
 	sections = append(sections, [2]string{"Configured Build checks", string(checks)})
 	reviewInput := contractReviewInput(sh.slug, sections, source.exactRequest)
+	images := sh.ext == nil
+	if !images {
+		caps, _ := sh.ext.Describe().For(executor.RoleShape)
+		images = caps.Images
+	}
+	pictures, err := contractPicturesOf(sh.root, string(intentBytes), images)
+	if err != nil {
+		return contractConfirmed{}, err
+	}
+	confirmationInput := reviewInput
+	if pictures != nil {
+		section := func(text string) string { return "\n\n# " + contractPictureSection + "\n\n" + pictures.section(text) }
+		if images {
+			reviewInput += section(contractPictureReviewText)
+			confirmationInput += section(contractPictureConfirmationText)
+		} else {
+			reviewInput += section(contractPictureBlindText)
+		}
+	}
+	var pictureItems []contractPictureItem
 
 	// audited are the lines of the invented contract and failure mode audit, once the review is parsed.
 	var audited contractConfirmed
@@ -1001,20 +1040,25 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	}
 	incomplete := func(reason string, findings, evidenced int, items []contractItem, envItems []contractEnvItem, outsideItems []contractOutsideItem) (contractConfirmed, error) {
 		sh.progress("kogen: contract check incomplete (" + reason + "); the candidate goes on")
-		recordReview(withOutsideEvent(contractEvent(hash, "incomplete", reason, findings, evidenced, 0, items, envItems), outsideItems))
+		recordReview(withPictureEvent(withOutsideEvent(contractEvent(hash, "incomplete", reason, findings, evidenced, 0, items, envItems), outsideItems), pictureItems))
 		out := audited
 		out.incomplete = true
 		out.properties = append(slices.Clone(out.properties), repair.refusals...)
 		return out, nil
 	}
 
-	args, why, err := sh.contractCall(ctx, "review", reviewInput)
+	args, why, err := sh.contractCall(ctx, "review", reviewInput, pictures)
 	if err != nil {
 		return contractConfirmed{}, err
 	}
 	sh.reviewProps = nil
 	if why != "" {
 		return incomplete(why, 0, 0, nil, nil, nil)
+	}
+	if pictures != nil {
+		for _, path := range pictures.unopened() {
+			sh.progress("kogen: contract check: picture not opened: " + path)
+		}
 	}
 	findings, envFindings, props, audit := args.findings, args.environment, args.properties, args.audit
 	if raw, exists := args.raw["required_controls"]; exists {
@@ -1139,7 +1183,15 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		}
 	}
 	firstOutside := len(evidenced) - countOutsideEvidenced(outsideItems) + 1
-	total := len(findings) + len(envFindings) + len(outsideItems)
+	firstPicture := len(evidenced) + 1
+	pictureItems = make([]contractPictureItem, len(args.pictures))
+	for i, f := range args.pictures {
+		pictureItems[i] = ev.pictureItem(f, pictures)
+		if pictureItems[i].evidenced {
+			evidenced = append(evidenced, contractPictureFindingLine(len(evidenced)+1, pictureItems[i]))
+		}
+	}
+	total := len(findings) + len(envFindings) + len(outsideItems) + len(pictureItems)
 	sent := len(evidenced)
 	counted := make([]bool, len(props))
 	for i, p := range props {
@@ -1162,11 +1214,11 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 		if !proven.empty() {
 			result = "refused"
 		}
-		recordReview(withOutsideEvent(contractEvent(hash, result, "", total, 0, len(repair.refusals)+len(baselineRefusals)+len(audited.contradictions)+len(audited.failureModes), items, envItems), outsideItems))
+		recordReview(withPictureEvent(withOutsideEvent(contractEvent(hash, result, "", total, 0, len(repair.refusals)+len(baselineRefusals)+len(audited.contradictions)+len(audited.failureModes), items, envItems), outsideItems), pictureItems))
 		recordProperties()
 		return proven, nil
 	}
-	args, why, err = sh.contractCall(ctx, "confirmation", reviewInput+"\n\n# Findings to verify\n\n"+strings.Join(evidenced, "\n"))
+	args, why, err = sh.contractCall(ctx, "confirmation", confirmationInput+"\n\n# Findings to verify\n\n"+strings.Join(evidenced, "\n"), pictures)
 	if err != nil {
 		return contractConfirmed{}, err
 	}
@@ -1179,13 +1231,14 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	lines := applyVerdicts(items, envItems, verdicts)
 	lines.addAudit(audited)
 	lines.outside, lines.outsideFixes = applyOutsideVerdicts(outsideItems, firstOutside, verdicts)
+	lines.pictures = applyPictureVerdicts(pictureItems, firstPicture, verdicts)
 	lines.properties = append(applyPropertyVerdicts(props, problems, sent+1, verdicts), slices.Concat(repair.refusals, baselineRefusals)...)
 	result := "clean"
-	confirmed := len(lines.contradictions) + len(lines.failureModes) + len(lines.environment) + len(lines.outside)
+	confirmed := len(lines.contradictions) + len(lines.failureModes) + len(lines.environment) + len(lines.outside) + len(lines.pictures)
 	if !lines.empty() {
 		result = "refused"
 	}
-	recordReview(withOutsideEvent(contractEvent(hash, result, "", total, sent, confirmed, items, envItems), outsideItems))
+	recordReview(withPictureEvent(withOutsideEvent(contractEvent(hash, result, "", total, sent, confirmed, items, envItems), outsideItems), pictureItems))
 	recordProperties()
 	return lines, nil
 }
@@ -1197,11 +1250,13 @@ type contractAnswer struct {
 	properties  []propertyReport
 	audit       auditReport
 	outside     []contractOutsideFinding
+	pictures    []contractPictureFinding
 	verdicts    []contractVerdict
 }
 
+// parse replaces the whole answer with the one in args.
 func (a *contractAnswer) parse(kind string, args map[string]any) error {
-	a.raw = args
+	*a = contractAnswer{raw: args}
 	var why string
 	if kind == "confirmation" {
 		a.verdicts, why = parseContractConfirmation(args)
@@ -1218,6 +1273,12 @@ func (a *contractAnswer) parse(kind string, args map[string]any) error {
 			}
 		}
 		if why == "" {
+			if v, has := rest["picture_conflicts"]; has {
+				delete(rest, "picture_conflicts")
+				a.pictures, why = parsePictureConflicts(v)
+			}
+		}
+		if why == "" {
 			delete(rest, "required_controls")
 			a.findings, a.environment, a.properties, why = parseContractReviewProperties(rest)
 		}
@@ -1228,17 +1289,47 @@ func (a *contractAnswer) parse(kind string, args map[string]any) error {
 	return nil
 }
 
-func (sh *shaping) contractCall(ctx context.Context, kind, input string) (*contractAnswer, string, error) {
+// contractCall is one review or confirmation. pictures are the cited pictures of the check, nil
+// when there is none.
+func (sh *shaping) contractCall(ctx context.Context, kind, input string, pictures *contractPictures) (*contractAnswer, string, error) {
 	instructions, submit, schema, def, doing := contractReviewInstructions, SubmitContractReviewTool, contractReviewSchema(), contractReviewToolDef(), "kogen: checking the contract"
 	if kind == "confirmation" {
 		instructions, submit, schema, def, doing = contractConfirmationInstructions, SubmitContractConfirmationTool, contractConfirmationSchema(), contractConfirmationToolDef(), "kogen: confirming contract findings"
 	}
+	readOnly := contractReadOnly()
+	if pictures != nil && pictures.images {
+		instructions = contractPictureInstructions(instructions)
+		readOnly = append(readOnly, tools.ViewImageTool)
+	}
 	instructions = sh.withRules(instructions)
 	var answer contractAnswer
 	goal := answerGoal{tool: submit, invalid: errors.New, parse: func(args map[string]any) error { return answer.parse(kind, args) }}
+	// first is the valid answer given before the question to open a picture: it counts when the
+	// session gives no further one.
+	var first *contractAnswer
+	if kind == "review" && pictures != nil && pictures.images {
+		goal.followUp = func() string {
+			if first != nil {
+				return ""
+			}
+			question := pictures.question()
+			if question != "" {
+				given := answer
+				first = &given
+			}
+			return question
+		}
+	}
 
 	if sh.ext != nil {
-		why, err := sh.contractExternal(ctx, kind, instructions+"\n\n"+input, schema, &goal)
+		var observe func(map[string]any)
+		if pictures != nil {
+			observe = func(e map[string]any) { pictures.noteExternal(sh.root, e) }
+		}
+		why, err := sh.contractExternal(ctx, kind, instructions+"\n\n"+input, schema, &goal, observe)
+		if first != nil && (err == nil && why != "" || sh.noFurtherAnswer(ctx, err)) {
+			return first, "", nil
+		}
 		if err != nil || why != "" {
 			return nil, why, err
 		}
@@ -1249,9 +1340,9 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (*contr
 	if err != nil {
 		return nil, "", err
 	}
-	defs := append(agent.AsAny(agent.Defs(contractReadOnly()...)), def)
+	defs := append(agent.AsAny(agent.Defs(readOnly...)), def)
 	cacheID := startConversation(sh.ev, "contract-"+kind)
-	tl := sh.agentTools(ctx, contractReadOnly())
+	tl := sh.agentTools(ctx, readOnly)
 	conversation := []any{map[string]any{"role": "user", "content": input}}
 	used := 0
 	requests := 0
@@ -1282,10 +1373,16 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (*contr
 		}
 		call := sh.ev.BeginCall("shape", "", revision.Map(), "contract "+kind, sh.role).Sized(sh.client, req)
 		t0 := time.Now()
-		resp, err := sh.client.Respond(ctx, sh.s, req, call)
-		call.End(resp, err)
+		resp, err := tools.Deliver(conversation, "shape", sh.ev.Record, func() (*provider.Response, error) {
+			r, err := sh.client.Respond(ctx, sh.s, req, call)
+			call.End(r, err)
+			return r, err
+		})
 		if err != nil {
 			if e, ok := sys.AsError(err); ok && e.Class == "provider" {
+				if first != nil {
+					return nil, nil, stopped
+				}
 				return nil, nil, sh.providerFailed(e)
 			}
 			return nil, nil, err
@@ -1340,10 +1437,20 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (*contr
 				return "", err
 			}
 			used++
+			if c.Name == tools.ViewImageTool && pictures != nil {
+				event := tools.ReadEvent(c, out, "shape")
+				if event != nil {
+					sh.ev.Record(event)
+				}
+				pictures.noteView(sh.root, c.Args(), event != nil)
+			}
 			conversation = append(conversation, toolOutput(c, out))
 		}
 		return "Call " + submit + " with the result.", nil
 	})
+	if first != nil && sh.noFurtherAnswer(ctx, err) {
+		return first, "", nil
+	}
 	if err == stopped {
 		return nil, why, nil
 	}
@@ -1353,14 +1460,14 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string) (*contr
 	return &answer, "", nil
 }
 
-func (sh *shaping) contractExternal(ctx context.Context, kind, task string, schema map[string]any, goal *answerGoal) (string, error) {
+func (sh *shaping) contractExternal(ctx context.Context, kind, task string, schema map[string]any, goal *answerGoal, observe func(map[string]any)) (string, error) {
 	folder := "executor-contract-review"
 	if kind == "confirmation" {
 		folder = "executor-contract-confirm"
 	}
 	sh.contractSessions[kind]++
 	x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
-		fmt.Sprintf("%s/%s-%d", sh.ev.Dir, folder, sh.contractSessions[kind]), sh.slug, sh.role, task, "", mustJSON(schema), sh.ev, sh.evidence, nil)
+		fmt.Sprintf("%s/%s-%d", sh.ev.Dir, folder, sh.contractSessions[kind]), sh.slug, sh.role, task, "", mustJSON(schema), sh.ev, sh.evidence, observe)
 	if err != nil {
 		return "", err
 	}

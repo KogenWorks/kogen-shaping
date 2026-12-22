@@ -607,6 +607,10 @@ func (r *refine) prepare() error {
 	if err := verify.CopyTree(r.root, r.scratch); err != nil {
 		return err
 	}
+	// CopyTree leaves .kogen/local out; the contract check opens the cited pictures.
+	if err := copyCitedImages(r.root, r.scratch); err != nil {
+		return err
+	}
 	// The warm clone has its own Git metadata. Keep the source's ignore rules so that local
 	// workspace warmth cannot become candidate inputs merely because clone did not copy
 	// info/exclude or local config.

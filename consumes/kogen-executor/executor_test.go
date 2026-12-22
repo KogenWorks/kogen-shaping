@@ -111,13 +111,13 @@ func TestExecutorRoundLimit(t *testing.T) {
 
 // TestExecutorDescriptor pins what shape/external.go reads of an executor's descriptor: its
 // name, whether it serves the shape role (ValidateRole) and that role's capabilities (For,
-// with MaxRounds).
+// with MaxRounds and Images).
 func TestExecutorDescriptor(t *testing.T) {
 	serving := executor.Descriptor{
 		Name:     "claude-code",
 		Contract: executor.Contract,
 		RoleCapabilities: map[string]executor.RoleCapabilities{
-			executor.RoleShape: {MaxRounds: 8, Structured: true},
+			executor.RoleShape: {MaxRounds: 8, Structured: true, Images: true},
 		},
 	}
 	var name string = serving.Name
@@ -129,12 +129,16 @@ func TestExecutorDescriptor(t *testing.T) {
 	if !ok || rounds != 8 {
 		t.Errorf("executor.Descriptor.For(RoleShape) = %+v, %v, want the shape capabilities with MaxRounds 8", caps, ok)
 	}
+	var images bool = caps.Images
+	if !images {
+		t.Errorf("executor.RoleCapabilities.Images of the shape role = false, want true")
+	}
 	if caps, ok := serving.For(executor.RoleReview); ok || caps.MaxRounds != 0 {
 		t.Errorf("executor.Descriptor.For(review) = %+v, %v, want no capabilities for a role the descriptor does not list", caps, ok)
 	}
-	buildOnly := executor.Descriptor{Name: "builder", Contract: executor.Contract, Capabilities: executor.Capabilities{Roles: []string{"build"}, MaxRounds: 3}}
-	if caps, ok := buildOnly.For("build"); !ok || caps.MaxRounds != 3 {
-		t.Errorf("executor.Descriptor.For(build) of an aggregate build claim = %+v, %v, want MaxRounds 3", caps, ok)
+	buildOnly := executor.Descriptor{Name: "builder", Contract: executor.Contract, Capabilities: executor.Capabilities{Roles: []string{"build"}, Images: true, MaxRounds: 3}}
+	if caps, ok := buildOnly.For("build"); !ok || caps.MaxRounds != 3 || !caps.Images {
+		t.Errorf("executor.Descriptor.For(build) of an aggregate build claim = %+v, %v, want MaxRounds 3 and Images", caps, ok)
 	}
 	if _, ok := buildOnly.For(executor.RoleShape); ok {
 		t.Errorf("executor.Descriptor.For(RoleShape) of a build-only descriptor = true, want false")

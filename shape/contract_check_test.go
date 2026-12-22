@@ -2,11 +2,13 @@ package shape
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -388,6 +390,25 @@ func TestContractPayloadValidation(t *testing.T) {
 	} {
 		if _, _, why := parseContractReview(decode(payload)); (why == "") != valid {
 			t.Errorf("review %s: reason %q, want valid=%v", payload, why, valid)
+		}
+	}
+	required := contractReviewSchema()["required"].([]any)
+	if !slices.Contains(required, any("picture_conflicts")) {
+		t.Errorf("the review schema requires %v, want picture_conflicts", required)
+	}
+	const conflict = `{"file":"f","picture":"p","path":"","quote":"","why":"w"}`
+	for payload, valid := range map[string]bool{
+		`{"findings":[],"environment":[]}`:                                                                               true,
+		`{"findings":[],"environment":[],"picture_conflicts":[]}`:                                                        true,
+		`{"findings":[],"environment":[],"picture_conflicts":[` + conflict + `]}`:                                        true,
+		`{"findings":[],"environment":[],"picture_conflicts":{}}`:                                                        false,
+		`{"findings":[],"environment":[],"picture_conflicts":["x"]}`:                                                     false,
+		`{"findings":[],"environment":[],"picture_conflicts":[{"file":"f","picture":"p","path":"","quote":""}]}`:         false,
+		`{"findings":[],"environment":[],"picture_conflicts":[{"file":"f","picture":1,"path":"","quote":"","why":"w"}]}`: false,
+	} {
+		var answer contractAnswer
+		if err := answer.parse("review", decode(payload)); (err == nil) != valid {
+			t.Errorf("review %s: error %v, want valid=%v", payload, err, valid)
 		}
 	}
 	for payload, valid := range map[string]bool{
@@ -881,7 +902,7 @@ func TestContractCheckReadOnlyToolRoundsAndIncompleteReviews(t *testing.T) {
 		}
 		defer ev.Finish()
 		sh := &shaping{s: f.S, repo: f.Repo, root: f.Root, slug: shpSlug, ev: ev, client: f.Client, role: ccRole(t, f), contractSessions: map[string]int{}}
-		args, why, err := sh.contractCall(context.Background(), "review", strings.Repeat("x", 600000))
+		args, why, err := sh.contractCall(context.Background(), "review", strings.Repeat("x", 600000), nil)
 		if err != nil || args != nil || !strings.Contains(why, "is above the 524288-byte ceiling") {
 			t.Fatalf("args %v, reason %q, err %v", args, why, err)
 		}
@@ -1312,5 +1333,291 @@ func TestContractCheckUnevidencedOutsideCheckoutRecorded(t *testing.T) {
 	item := list[0].(map[string]any)
 	if item["evidenced"] != false {
 		t.Fatalf("got evidenced=%v, want false", item["evidenced"])
+	}
+}
+
+// ---- design pictures ----
+
+const (
+	ccPicture     = citedDir + "/a.png"
+	ccPictureWhy  = "no shows line covers the icon"
+	ccPictureSeen = "a rounded icon left of the heading"
+	ccPictureLine = "- " + ccPicture + " | picture: " + ccPictureSeen + " | why: " + ccPictureWhy + " | confirmed: it does"
+	ccRequest     = "Add calc.is_even(n)."
+)
+
+// ccPictureFiles cites a picture of the given bytes in the checkout and returns the package
+// whose Intent has its design-reference entry.
+func ccPictureFiles(f *shpFx, picture string) map[string]any {
+	f.write(ccPicture, picture)
+	block := `[{"file":"a.png","sha256":"` + fmt.Sprintf("%x", sha256.Sum256([]byte(picture))) + `","governs":"The whole screen.","capture":"home.png",` +
+		`"shows":[{"part":"Heading at the top","now":"same","words":"The heading is at the top."}],"removes":[]}]`
+	files := shpFiles()
+	files["files"].([]any)[0].(map[string]any)["content"] = strings.Replace(shpScopedIntentMD, "\n## Decisions\n",
+		"\nThe heading is at the top.\n\n"+designPictureDecides+"\n\n```kogen-design-reference\n"+block+"\n```\n\n## Decisions\n", 1)
+	return files
+}
+
+func ccConflict(path, quote string) map[string]any {
+	return map[string]any{"file": "a.png", "picture": ccPictureSeen, "path": path, "quote": quote, "why": ccPictureWhy}
+}
+
+func ccPictureReview(findings []any, conflicts ...any) func(int, string) (executor.RoundResult, error) {
+	if findings == nil {
+		findings = []any{}
+	}
+	return result(map[string]any{"findings": findings, "environment": []any{}, "picture_conflicts": conflicts})
+}
+
+// ccRead is the event of an external session's read of the picture.
+func ccRead(denied bool) []map[string]any {
+	return []map[string]any{{"event": "executor_tool", "name": "Read", "tool_use_id": "p", "denied": denied, "result_error": false,
+		"arguments": map[string]any{"file_path": ccPicture}}}
+}
+
+func TestContractCheckDesignPictures(t *testing.T) {
+	parallel(t)
+	confirm := func(verdict string) func(int, string) (executor.RoundResult, error) {
+		return result(map[string]any{"verdicts": []any{ccVerdict(1, verdict, "it does")}})
+	}
+	conflict := ccPictureReview(nil, ccConflict("", ""))
+	contradiction := ccPictureReview([]any{ccContradiction()}, ccConflict("", ""))
+	protocol := func(int, string) (executor.RoundResult, error) {
+		return executor.RoundResult{}, executor.Fail(executor.ReasonProtocol, "no structured result")
+	}
+	invalid := result(map[string]any{"findings": "x"})
+
+	cases := []struct {
+		name     string
+		images   bool
+		contract []func(int, string) (executor.RoundResult, error)
+		events   map[int][]map[string]any
+		sessions int // contract sessions of the first candidate
+		asked    int // questions to open the picture
+		refused  string
+		unopened bool
+	}{
+		{name: "a confirmed conflict refuses with its line", images: true,
+			contract: []func(int, string) (executor.RoundResult, error){conflict, confirm("confirmed")},
+			events:   map[int][]map[string]any{1: ccRead(false)}, sessions: 2, refused: ccPictureLine},
+		{name: "a refuted conflict does not refuse", images: true,
+			contract: []func(int, string) (executor.RoundResult, error){conflict, confirm("refuted")},
+			events:   map[int][]map[string]any{1: ccRead(false)}, sessions: 2},
+		{name: "the same answer again is valid and the picture opened for it counts", images: true,
+			contract: []func(int, string) (executor.RoundResult, error){conflict, conflict, confirm("confirmed")},
+			events:   map[int][]map[string]any{2: ccRead(false)}, sessions: 2, asked: 1, refused: ccPictureLine},
+		{name: "the later answer replaces the first", images: true,
+			contract: []func(int, string) (executor.RoundResult, error){contradiction, conflict, confirm("refuted")},
+			events:   map[int][]map[string]any{2: ccRead(false)}, sessions: 2, asked: 1},
+		{name: "the first answer counts when the session ends without another", images: true,
+			contract: []func(int, string) (executor.RoundResult, error){contradiction, protocol, confirm("confirmed")},
+			sessions: 2, asked: 1, refused: "four is even", unopened: true},
+		{name: "the first answer counts when the later ones are invalid", images: true,
+			contract: []func(int, string) (executor.RoundResult, error){contradiction, invalid, invalid, confirm("confirmed")},
+			sessions: 2, asked: 1, refused: "four is even", unopened: true},
+		{name: "a denied read is tried: no question, and its conflicts are dropped", images: true,
+			contract: []func(int, string) (executor.RoundResult, error){contradiction, confirm("confirmed")},
+			events:   map[int][]map[string]any{1: ccRead(true)}, sessions: 2, refused: "four is even", unopened: true},
+		{name: "a checker without images is asked nothing",
+			contract: []func(int, string) (executor.RoundResult, error){contradiction, confirm("confirmed")},
+			events:   map[int][]map[string]any{1: ccRead(false)}, sessions: 2, refused: "four is even"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			parallel(t)
+			f := newShpFx(t)
+			f.useExternalShape()
+			files := ccPictureFiles(f, "picture")
+			ack := map[string]any{"files": []any{map[string]any{"path": ccFeaturePath, "content": shpFeature}}}
+			x := &shapeExec{t: t, images: c.images, contract: c.contract, contractEvents: c.events,
+				rounds: []func(int, string) (executor.RoundResult, error){result(files), result(ack)}}
+			exit, err := f.shapeWith(x, ccRequest)
+
+			if len(x.contractStarts) < c.sessions {
+				t.Fatalf("%d contract sessions, want %d\n%s", len(x.contractStarts), c.sessions, f.Stderr)
+			}
+			review, confirmation := x.contractStarts[0].Brief.Stable, x.contractStarts[1].Brief.Stable
+			section := "\n\n# Design references\n\n- " + ccPicture + "\n  shows: [{\"part\":\"Heading at the top\",\"now\":\"same\",\"words\":\"The heading is at the top.\"}]\n  removes: []\n  accepted_differences: []\n\n"
+			tools := "use only read_file, list_files, search_text and view_image"
+			if c.images {
+				shpContains(t, "review", review, section+contractPictureReviewText)
+				shpContains(t, "confirmation", confirmation, section+contractPictureConfirmationText+"\n\n# Findings to verify")
+				shpContains(t, "review", review, tools)
+				shpContains(t, "confirmation", confirmation, tools)
+			} else {
+				shpContains(t, "review", review, section+contractPictureBlindText)
+				if strings.Contains(confirmation, "# Design references\n") || strings.Contains(review+confirmation, tools) {
+					t.Fatalf("a checker without images was given pictures:\n%s", confirmation)
+				}
+			}
+
+			var asked []string
+			for _, in := range x.contractInputs {
+				if strings.Contains(in.Feedback, "without opening") {
+					asked = append(asked, in.Feedback)
+				}
+			}
+			if len(asked) != c.asked || c.asked > 0 && !strings.Contains(asked[0], ccPicture) {
+				t.Fatalf("questions %q, want %d with the picture's path", asked, c.asked)
+			}
+			if got := strings.Contains(f.Stderr.String(), "kogen: contract check: picture not opened: "+ccPicture); got != c.unopened {
+				t.Fatalf("picture not opened line %v, want %v\n%s", got, c.unopened, f.Stderr)
+			}
+			if strings.Contains(f.Stderr.String(), "contract check incomplete") {
+				t.Fatalf("incomplete\n%s", f.Stderr)
+			}
+			if c.refused == "" {
+				if err != nil || exit != 0 {
+					t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+				}
+				return
+			}
+			feedback := x.inputs[1].Feedback
+			shpContains(t, "feedback", feedback, c.refused)
+			if got := strings.Contains(feedback, ccPictureSeen); got != (c.refused == ccPictureLine) {
+				t.Fatalf("picture conflict in the refusal %v:\n%s", got, feedback)
+			}
+			if c.refused == ccPictureLine {
+				shpContains(t, "feedback", feedback, pictureHeadline(1)+"\n"+ccPictureLine)
+			}
+		})
+	}
+}
+
+// A run interrupted while the review is asked to open the picture stops: the first answer does
+// not carry the check on.
+func TestContractCheckInterruptedPictureQuestionStops(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.useExternalShape()
+	files := ccPictureFiles(f, "picture")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	interrupt := func(int, string) (executor.RoundResult, error) {
+		cancel()
+		return executor.RoundResult{}, executor.Fail(executor.ReasonInterrupted, "the round was interrupted")
+	}
+	x := &shapeExec{t: t, images: true, rounds: []func(int, string) (executor.RoundResult, error){result(files)},
+		contract: []func(int, string) (executor.RoundResult, error){ccPictureReview([]any{ccContradiction()}, ccConflict("", "")), interrupt}}
+	f.newSession()
+	exit, err := Shape(ctx, f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: ccRequest, Client: f.Client, External: x.external()})
+	if err == nil && exit == 0 {
+		t.Errorf("got exit 0 and no error, want the interrupt\n%s", f.Stderr)
+	}
+	if got := len(x.contractStarts); got != 1 {
+		t.Errorf("got %d contract sessions, want 1: no confirmation after an interrupt\n%s", got, f.Stderr)
+	}
+}
+
+func TestContractPictureEvidenceRule(t *testing.T) {
+	parallel(t)
+	other := citedDir + "/b.png"
+	pictures := &contractPictures{images: true, opened: map[string]bool{ccPicture: true},
+		entries: []contractPicture{{file: "a.png", path: ccPicture}, {file: "b.png", path: other}}}
+	cases := []struct {
+		name   string
+		change func(f *contractPictureFinding)
+		want   bool
+	}{
+		{"no quote", func(*contractPictureFinding) {}, true},
+		{"the repository path", func(f *contractPictureFinding) { f.file = ccPicture }, true},
+		{"a picture that is not cited", func(f *contractPictureFinding) { f.file = "c.png" }, false},
+		{"a picture that was not opened", func(f *contractPictureFinding) { f.file = other }, false},
+		{"blank picture", func(f *contractPictureFinding) { f.picture = " \n" }, false},
+		{"blank why", func(f *contractPictureFinding) { f.why = " " }, false},
+		{"a path without a quote", func(f *contractPictureFinding) { f.path = ccIntentPath }, false},
+		{"a quote without a path", func(f *contractPictureFinding) { f.quote = "returns True" }, false},
+		{"a quote of intent.md", func(f *contractPictureFinding) { f.path, f.quote = ccIntentPath, "calc.is_even(n)  returns\nTrue" }, true},
+		{"a quote of the feature", func(f *contractPictureFinding) { f.path, f.quote = ccFeaturePath, "Given is-even: the number 4" }, true},
+		{"a quote of a step file", func(f *contractPictureFinding) { f.path, f.quote = ccStepsPath, "Given('is-even: the number {int}'" }, true},
+		{"a quote of another file", func(f *contractPictureFinding) { f.path, f.quote = "cli/code.go", "func Code()" }, false},
+		{"a quote the file lacks", func(f *contractPictureFinding) { f.path, f.quote = ccIntentPath, "returns False" }, false},
+		{"a blank quote", func(f *contractPictureFinding) { f.path, f.quote = ccIntentPath, " " }, false},
+	}
+	for _, c := range cases {
+		f := contractPictureFinding{file: "a.png", picture: ccPictureSeen, why: ccPictureWhy}
+		c.change(&f)
+		if got := ccEvidence().pictureItem(f, pictures).evidenced; got != c.want {
+			t.Errorf("%s: evidenced = %v, want %v", c.name, got, c.want)
+		}
+	}
+	blind := *pictures
+	blind.images = false
+	finding := contractPictureFinding{file: "a.png", picture: ccPictureSeen, why: ccPictureWhy}
+	if ccEvidence().pictureItem(finding, &blind).evidenced || ccEvidence().pictureItem(finding, nil).evidenced {
+		t.Error("evidenced without images or without pictures")
+	}
+}
+
+func TestContractCheckNumbersPictureFindings(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.useExternalShape()
+	files := ccPictureFiles(f, "picture")
+	review := result(map[string]any{
+		"findings":    []any{ccContradiction()},
+		"environment": []any{ccEnvFindingArgs("Even numbers", ccEnvOutput)},
+		"properties": []any{map[string]any{"property": "speed", "kind": "new", "observable": true, "request": "Add calc.is_even(n)",
+			"scenarios": []any{}, "decision": "", "issues": []any{}}},
+		"outside_checkout":  []any{map[string]any{"requirement": map[string]any{"path": ccIntentPath, "quote": "calc.is_even(n)"}, "outside_file": "/home/u/x", "why": "w"}},
+		"picture_conflicts": []any{ccConflict("", "")},
+	})
+	confirm := result(map[string]any{"verdicts": []any{ccVerdict(4, "confirmed", "it does")}})
+	x := &shapeExec{t: t, images: true, contract: []func(int, string) (executor.RoundResult, error){review, confirm},
+		contractEvents: map[int][]map[string]any{1: ccRead(false)}, rounds: []func(int, string) (executor.RoundResult, error){result(files)}}
+	f.shapeWith(x, ccRequest)
+
+	if len(x.contractStarts) < 2 {
+		t.Fatalf("%d contract sessions\n%s", len(x.contractStarts), f.Stderr)
+	}
+	_, list, _ := strings.Cut(x.contractStarts[1].Brief.Stable, "# Findings to verify\n\n")
+	lines := strings.Split(list, "\n")
+	want := []string{"1. scenario: ", "2. scenario: Even numbers | fresh-copy output:", "3. requirement: ", "4. picture conflict: " + ccPicture, "5. "}
+	if len(lines) != len(want) {
+		t.Fatalf("findings %q", lines)
+	}
+	for i, prefix := range want {
+		if !strings.HasPrefix(lines[i], prefix) {
+			t.Errorf("finding %d is %q, want it to start with %q", i+1, lines[i], prefix)
+		}
+	}
+	shpContains(t, "feedback", x.inputs[1].Feedback, pictureHeadline(1)+"\n"+ccPictureLine)
+	if strings.Contains(x.inputs[1].Feedback, contractHeadline(1)) {
+		t.Errorf("another verdict was counted:\n%s", x.inputs[1].Feedback)
+	}
+}
+
+func TestContractCheckNativePictureThatViewImageRefuses(t *testing.T) {
+	parallel(t)
+	picture := "\x89PNG\r\n\x1a\n" + strings.Repeat("x", 140000)
+	f := newShpFx(t)
+	f.Prov.seq = []shpStep{shpSubmit("c1", ccPictureFiles(f, picture))}
+	f.Prov.contract = []shpStep{
+		shpAnswer(shpCall("v", "view_image", map[string]any{"path": ccPicture})),
+		shpAnswer(shpCall("r1", SubmitContractReviewTool, map[string]any{"findings": []any{ccContradiction()}, "environment": []any{},
+			"picture_conflicts": []any{ccConflict("", "")}})),
+		ccConfirm("v1", ccVerdict(1, "confirmed", "four is even")),
+	}
+	f.shape(ccRequest)
+
+	reqs := f.Prov.contractRequests()
+	if len(reqs) < 3 {
+		t.Fatalf("%d contract requests\n%s", len(reqs), f.Stderr)
+	}
+	for _, i := range []int{0, 2} {
+		if !slices.Contains(shpToolNames(reqs[i]), "view_image") {
+			t.Errorf("request %d offers %v, want view_image", i, shpToolNames(reqs[i]))
+		}
+	}
+	shpContains(t, "view_image result", shpOutputs(reqs[1])["v"], "invalid PNG")
+	shpContains(t, "progress", f.Stderr.String(), "kogen: contract check: picture not opened: "+ccPicture)
+	refused := ccRefused(f)
+	if len(refused) == 0 {
+		t.Fatalf("not refused\n%s", f.Stderr)
+	}
+	problems := fmt.Sprint(refused[0]["problems"])
+	shpContains(t, "problems", problems, "four is even")
+	if strings.Contains(problems, ccPictureSeen) {
+		t.Errorf("the refused picture's conflict counted: %s", problems)
 	}
 }

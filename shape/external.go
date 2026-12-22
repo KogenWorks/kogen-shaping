@@ -552,6 +552,12 @@ func externalReadPath(root string, event map[string]any) string {
 	}
 	args, _ := event["arguments"].(map[string]any)
 	p, _ := args["file_path"].(string)
+	return checkoutPath(root, p)
+}
+
+// checkoutPath is the repository path of the file of the checkout at root that p names, absolute
+// or relative to root; "" when it names none.
+func checkoutPath(root, p string) string {
 	if p == "" {
 		return ""
 	}

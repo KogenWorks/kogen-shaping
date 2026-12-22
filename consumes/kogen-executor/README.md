@@ -45,7 +45,7 @@ The uses were listed with go/types: every identifier in kogen-shaping's non-test
 outside `contract/`, `consumes/` and `features/`, today `shape` and `cmd/kogen-shape`) that resolves
 to an exported package-level object of a package of this module (`pkg.Name`), or to a method or
 field of one of its named types (`pkg.Type.Member`). The same analysis over this directory's test
-files must name each of them, and the inventory below must equal that list: 61 uses, each row naming
+files must name each of them, and the inventory below must equal that list: 62 uses, each row naming
 the tests that assert it. Other exported identifiers of the producer, or of the other Kogen
 dependencies, appear in the tests only to arrange or observe a use.
 
@@ -80,6 +80,7 @@ dependencies, appear in the tests only to arrange or observe a use.
 | `executor.Input.Feedback` | TestExecutorInterfaces |
 | `executor.ReasonProtocol` | TestExecutorConstants, TestExecutorFail |
 | `executor.ReasonUnavailable` | TestExecutorConstants, TestExecutorFail |
+| `executor.RoleCapabilities.Images` | TestExecutorDescriptor |
 | `executor.RoleCapabilities.MaxRounds` | TestExecutorDescriptor |
 | `executor.RoleShape` | TestExecutorConstants, TestExecutorDescriptor |
 | `executor.RoundLimit` | TestExecutorRoundLimit |

@@ -1,6 +1,8 @@
 package shape
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -81,4 +83,36 @@ func TestRefineGivesTheExternalRefinerShapesRefusalText(t *testing.T) {
 	shpEq(t, "feedback 3", noTimeLine(x.inputs[2].Feedback), unwrittenFeedback)
 	refEqual(t, "package", f.pkg(), before)
 	noNativeRequests(t, f.shpFx)
+}
+
+// The contract review of a revision runs in a copy of the checkout, which gets the cited
+// images: it opens one there, and a confirmed conflict refuses the revision.
+func TestRefineReviewOpensTheCitedPicture(t *testing.T) {
+	parallel(t)
+	f := newRefFx(t, refOpts{external: true})
+	intent := ccPictureFiles(f.shpFx, "picture")["files"].([]any)[0].(map[string]any)["content"].(string)
+	revision := result(map[string]any{"files": []any{map[string]any{"path": refIntentPath, "content": intent}}})
+	var found string
+	review := func(n int, root string) (executor.RoundResult, error) {
+		b, err := os.ReadFile(filepath.Join(root, ccPicture))
+		if err != nil || root == f.Root {
+			t.Errorf("the picture in the copy %s: %v", root, err)
+		}
+		found = string(b)
+		return ccPictureReview(nil, ccConflict("", ""))(n, root)
+	}
+	read := ccRead(false)
+	x := &shapeExec{t: t, images: true, rounds: []func(int, string) (executor.RoundResult, error){revision, revision, revision},
+		contract:       []func(int, string) (executor.RoundResult, error){review, result(map[string]any{"verdicts": []any{ccVerdict(1, "confirmed", "it does")}})},
+		contractEvents: map[int][]map[string]any{1: read}}
+	before := f.pkg()
+	_, err := f.refineWith(x, f.hash0)
+	shpWantError(t, err, "shape", "refinement_invalid", "no valid ready correction after 3 submissions; the original draft is preserved", 1)
+	if len(x.contractStarts) != 2 {
+		t.Fatalf("%d contract sessions\n%s", len(x.contractStarts), f.Stderr)
+	}
+	shpEq(t, "picture", found, "picture")
+	shpContains(t, "review", x.contractStarts[0].Brief.Stable, "\n\n# Design references\n\n- "+ccPicture)
+	shpContains(t, "feedback", x.inputs[1].Feedback, ccPictureLine)
+	refEqual(t, "package", f.pkg(), before)
 }

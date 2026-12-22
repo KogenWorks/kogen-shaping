@@ -38,6 +38,10 @@ type shapeExec struct {
 	contract       []func(n int, root string) (executor.RoundResult, error)
 	contractCalls  int // contract review and confirmation rounds
 	contractStarts []executor.Task
+	contractInputs []executor.Input
+	// contractEvents are the events of a contract round, by its number from 1.
+	contractEvents map[int][]map[string]any
+	images         bool // the executor declares images for the shape role
 	// decision, when set, answers the decision check sessions in order (the last repeats); they
 	// do not count in rounds or calls, and starts holds only the other sessions. Without it every
 	// check has no item.
@@ -69,7 +73,7 @@ func isDecisionTask(t executor.Task) bool {
 
 func (x *shapeExec) Describe() executor.Descriptor {
 	rc := executor.RoleCapabilities{Resume: executor.ResumeNone, Continuation: true, Usage: executor.UsageHarness, Structured: true, MaxRounds: x.cap,
-		Limitations: []string{"no Shape workers", "no Kogen scratch probe"}}
+		Images: x.images, Limitations: []string{"no Shape workers", "no Kogen scratch probe"}}
 	return executor.Descriptor{Name: executor.ClaudeCode, Contract: executor.Contract, Version: "claude-code 9.9.9",
 		RoleCapabilities: map[string]executor.RoleCapabilities{executor.RoleShape: rc}}
 }
@@ -148,7 +152,12 @@ func (s *shapeSession) Round(_ context.Context, in executor.Input) (executor.Rou
 		if len(s.x.contract) > 0 {
 			fn = s.x.contract[min(s.x.contractCalls-1, len(s.x.contract)-1)]
 		}
+		s.x.contractInputs = append(s.x.contractInputs, in)
+		events := s.x.contractEvents[s.x.contractCalls]
 		s.x.mu.Unlock()
+		for _, event := range events {
+			s.emit(event)
+		}
 		res, err := fn(s.n, s.task.Root)
 		if err != nil {
 			return executor.RoundResult{}, err

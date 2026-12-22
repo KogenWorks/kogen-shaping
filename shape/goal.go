@@ -77,6 +77,9 @@ type answerGoal struct {
 	parse    func(map[string]any) error
 	previous map[string]any
 	failure  error
+	// followUp, when set, is asked about each valid answer: a question to put to the session
+	// before an answer is taken, or "". It refuses nothing: the same answer stays valid.
+	followUp func() string
 }
 
 func (a *answerGoal) check(args map[string]any) (string, error) {
@@ -87,6 +90,9 @@ func (a *answerGoal) check(args map[string]any) (string, error) {
 	a.failure = a.parse(args)
 	if a.failure != nil {
 		return a.failure.Error(), nil
+	}
+	if a.followUp != nil {
+		return a.followUp(), nil
 	}
 	return "", nil
 }
