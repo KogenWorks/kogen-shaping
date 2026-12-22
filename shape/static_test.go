@@ -22,7 +22,7 @@ func TestStaticCheckUnavailable(t *testing.T) {
 		res    sys.Result
 		reason string
 	}{
-		{"timeout", sys.Result{Status: 137, TimedOut: true}, "timed out after 120 s"},
+		{"timeout", sys.Result{Status: 137, TimedOut: true}, "timed out after 1800 s"},
 		{"exit 127", sys.Result{Status: 127, Output: "boom"}, "exit 127"},
 		{"exit 126", sys.Result{Status: 126}, "exit 126"},
 		{"output words with exit 0", sys.Result{Output: "/bin/sh: gofmt: command not found\n"}, ""},

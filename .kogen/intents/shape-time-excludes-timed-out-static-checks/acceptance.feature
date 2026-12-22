@@ -19,10 +19,10 @@ Feature: Shaping time excludes timed-out static checks
       {"static_uncharged_ms": 0}
       """
 
-  Scenario: Each timed-out check excludes at most 120 s and a passing check is charged
+  Scenario: Each timed-out check excludes at most 1800 s and a passing check is charged
     Then shape-time-excludes-timed-out-static-checks: the shape_time of case "bounded" includes:
       """
-      {"static_ms": 300000, "static_uncharged_ms": 240000}
+      {"static_ms": 10920000, "static_uncharged_ms": 10800000}
       """
 
   Scenario: The budget refusal charges the passing checks only and names the uncharged time

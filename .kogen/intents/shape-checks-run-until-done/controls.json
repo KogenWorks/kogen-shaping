@@ -1,0 +1,81 @@
+{
+ "correct": {
+  "files": {
+   "shape/static.go": {
+    "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -44,2 +44,6 @@\n \n+// staticCheckTimeout bounds one run of a configured check. A check runs until it is done; the limit\n+// only ends a hung process. It is not the limit of an acceptance step (verify.StepTimeout).\n+const staticCheckTimeout = 30 * time.Minute\n+\n // staticRunCommand runs one configured check in the fresh copy. It is a seam for tests, which\n@@ -132,3 +136,3 @@\n \tif res.TimedOut {\n-\t\treturn fmt.Sprintf(\"timed out after %d s\", int(verify.StepTimeout.Seconds())), true\n+\t\treturn fmt.Sprintf(\"timed out after %d s\", int(staticCheckTimeout.Seconds())), true\n \t}\n@@ -881,3 +885,3 @@\n \t}\n-\topts := sys.Options{Timeout: verify.StepTimeout, KillGroupOnExit: true}\n+\topts := sys.Options{Timeout: staticCheckTimeout, KillGroupOnExit: true}\n \tbaseTree := \"\"\n@@ -951,3 +955,3 @@\n \t\t\tif prev, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {\n-\t\t\t\tc.Reason = fmt.Sprintf(\"timed out after %d s in round %d; not run again in this session\", int(verify.StepTimeout.Seconds()), prev.round)\n+\t\t\t\tc.Reason = fmt.Sprintf(\"timed out after %d s in round %d; not run again in this session\", int(staticCheckTimeout.Seconds()), prev.round)\n \t\t\t\tif prev.preexisting {\n@@ -975,3 +979,3 @@\n \t\tif res.TimedOut && g.uncharged != nil {\n-\t\t\tg.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))\n+\t\t\tg.uncharged(min(g.shapingNow().Sub(shapingStart), staticCheckTimeout))\n \t\t}\n@@ -1003,3 +1007,3 @@\n \t\t\tif g.uncharged != nil {\n-\t\t\t\tg.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))\n+\t\t\t\tg.uncharged(min(g.shapingNow().Sub(shapingStart), staticCheckTimeout))\n \t\t\t}\n@@ -1027,3 +1031,3 @@\n \t\t\t\t\tif g.uncharged != nil {\n-\t\t\t\t\t\tg.uncharged(min(g.shapingNow().Sub(baseShapingStart), verify.StepTimeout))\n+\t\t\t\t\t\tg.uncharged(min(g.shapingNow().Sub(baseShapingStart), staticCheckTimeout))\n \t\t\t\t\t}\n@@ -1037,3 +1041,3 @@\n \t\t\t\t\t}\n-\t\t\t\t\tg.progress(fmt.Sprintf(\"kogen: static check %s timed out after %d s%s: check cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))\n+\t\t\t\t\tg.progress(fmt.Sprintf(\"kogen: static check %s timed out after %d s%s: check cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(staticCheckTimeout.Seconds()), reusedMark))\n \t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutMemo{round: g.round, preexisting: true}\n@@ -1192,3 +1196,3 @@\n \tvar timeoutLines []string\n-\tsecs := int(verify.StepTimeout.Seconds())\n+\tsecs := int(staticCheckTimeout.Seconds())\n \tfor _, t := range r.timeoutRefusal {\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "failing-base-run-keeps-the-step-limit",
+   "scenario": "A check that fails after 336 s because of an added file is refused naming that file",
+   "step": "Then shape-checks-run-until-done: the static checks refuse the submission naming only \"features/steps/is-even__steps.js\"",
+   "files": {
+    "shape/static.go": {
+     "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -918,3 +918,3 @@\n \t\t\tif err := without(dir, shaped, restore, func() (err error) {\n-\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n+\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, sys.Options{Timeout: verify.StepTimeout, KillGroupOnExit: true})\n \t\t\t\treturn err\n"
+    }
+   }
+  },
+  {
+   "name": "timed-out-base-run-keeps-the-step-limit",
+   "scenario": "A check that never ends is cut off after 1800 s in each of its three runs",
+   "step": "Then shape-checks-run-until-done: the first run, the repeat alone and the base run were each given 1800 s and no other run was made",
+   "files": {
+    "shape/static.go": {
+     "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1024,3 +1024,3 @@\n \t\t\t\t\tif err := without(dir, shaped, restore, func() (err error) {\n-\t\t\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n+\t\t\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, sys.Options{Timeout: verify.StepTimeout, KillGroupOnExit: true})\n \t\t\t\t\t\treturn err\n"
+    }
+   }
+  },
+  {
+   "name": "recorded-reason-names-the-step-limit",
+   "scenario": "A check that never ends is cut off after 1800 s in each of its three runs",
+   "step": "And shape-checks-run-until-done: the recorded reason of the check is \"timed out after 1800 s\" in round 1 and \"timed out after 1800 s in round 1; not run again in this session\" in round 2",
+   "files": {
+    "shape/static.go": {
+     "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -955,3 +955,3 @@\n \t\t\tif prev, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {\n-\t\t\t\tc.Reason = fmt.Sprintf(\"timed out after %d s in round %d; not run again in this session\", int(staticCheckTimeout.Seconds()), prev.round)\n+\t\t\t\tc.Reason = fmt.Sprintf(\"timed out after %d s in round %d; not run again in this session\", int(verify.StepTimeout.Seconds()), prev.round)\n \t\t\t\tif prev.preexisting {\n"
+    }
+   }
+  },
+  {
+   "name": "progress-names-the-step-limit",
+   "scenario": "A check that never ends is cut off after 1800 s in each of its three runs",
+   "step": "And shape-checks-run-until-done: every progress line about the time-out names \"timed out after 1800 s\"",
+   "files": {
+    "shape/static.go": {
+     "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1041,3 +1041,3 @@\n \t\t\t\t\t}\n-\t\t\t\t\tg.progress(fmt.Sprintf(\"kogen: static check %s timed out after %d s%s: check cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(staticCheckTimeout.Seconds()), reusedMark))\n+\t\t\t\t\tg.progress(fmt.Sprintf(\"kogen: static check %s timed out after %d s%s: check cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check\", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))\n \t\t\t\t\tg.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutMemo{round: g.round, preexisting: true}\n"
+    }
+   }
+  },
+  {
+   "name": "uncharged-time-capped-at-the-step-limit",
+   "scenario": "A check that never ends is cut off after 1800 s in each of its three runs",
+   "step": "And shape-checks-run-until-done: shape_time reports static_uncharged_ms 5400000",
+   "files": {
+    "shape/static.go": {
+     "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -979,3 +979,3 @@\n \t\tif res.TimedOut && g.uncharged != nil {\n-\t\t\tg.uncharged(min(g.shapingNow().Sub(shapingStart), staticCheckTimeout))\n+\t\t\tg.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))\n \t\t}\n@@ -1007,3 +1007,3 @@\n \t\t\tif g.uncharged != nil {\n-\t\t\t\tg.uncharged(min(g.shapingNow().Sub(shapingStart), staticCheckTimeout))\n+\t\t\t\tg.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))\n \t\t\t}\n@@ -1031,3 +1031,3 @@\n \t\t\t\t\tif g.uncharged != nil {\n-\t\t\t\t\t\tg.uncharged(min(g.shapingNow().Sub(baseShapingStart), staticCheckTimeout))\n+\t\t\t\t\t\tg.uncharged(min(g.shapingNow().Sub(baseShapingStart), verify.StepTimeout))\n \t\t\t\t\t}\n"
+    }
+   }
+  },
+  {
+   "name": "refusal-names-the-step-limit",
+   "scenario": "A check that never ends only with the package is refused naming the limit in force",
+   "step": "Then shape-checks-run-until-done: the submission is refused with \"Static check slow timed out after 1800 s, alone and beside other checks; the shaped files are not established by it. Nothing was published.\"",
+   "files": {
+    "shape/static.go": {
+     "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1196,3 +1196,3 @@\n \tvar timeoutLines []string\n-\tsecs := int(staticCheckTimeout.Seconds())\n+\tsecs := int(verify.StepTimeout.Seconds())\n \tfor _, t := range r.timeoutRefusal {\n"
+    }
+   }
+  },
+  {
+   "name": "approval-keeps-the-step-limit",
+   "scenario": "Approval gives the check the same limit",
+   "step": "Then shape-checks-run-until-done: the static checks refuse the submission naming only \"features/steps/fixture_steps.js\"",
+   "files": {
+    "shape/static.go": {
+     "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -886,2 +886,5 @@\n \topts := sys.Options{Timeout: staticCheckTimeout, KillGroupOnExit: true}\n+\tif g.timeouts == nil {\n+\t\topts.Timeout = verify.StepTimeout\n+\t}\n \tbaseTree := \"\"\n"
+    }
+   }
+  }
+ ]
+}

@@ -31,7 +31,7 @@ Feature: The static base run keeps replaced files
 
   Scenario: The base run after a timed-out check sees the original file
     When static-base-run-keeps-replaced-files: Shape runs on the first package with every failing run of the check timing out
-    Then static-base-run-keeps-replaced-files: the submission is refused with "Static check check timed out after 120 s, alone and beside other checks"
+    Then static-base-run-keeps-replaced-files: the submission is refused with "Static check check timed out after 1800 s, alone and beside other checks"
     And static-base-run-keeps-replaced-files: the base run saw the replaced file with its original bytes and as "executable"
 
   Scenario: Approval without a recorded static result refuses the same package

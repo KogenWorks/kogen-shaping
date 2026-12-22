@@ -99,15 +99,15 @@ func TestShapeTimeFailedStaticCheckNotUncharged(t *testing.T) {
 
 func TestShapeTimeStaticTimeoutsSummed(t *testing.T) {
 	_, ev := stcShape(t, []string{"a", "b", "ok"}, map[string]stcSpec{
-		"a":  {150 * time.Second, 137, true},
-		"b":  {120 * time.Second, 137, true},
+		"a":  {1830 * time.Second, 137, true},
+		"b":  {1800 * time.Second, 137, true},
 		"ok": {30 * time.Second, 0, false},
 	})
-	if got := stcMS(t, ev, "static_ms"); got != 840000 {
-		t.Fatalf("static_ms = %d, want 840000", got)
+	if got := stcMS(t, ev, "static_ms"); got != 10920000 {
+		t.Fatalf("static_ms = %d, want 10920000", got)
 	}
-	if got := stcMS(t, ev, "static_uncharged_ms"); got != 720000 {
-		t.Fatalf("static_uncharged_ms = %d, want 720000", got)
+	if got := stcMS(t, ev, "static_uncharged_ms"); got != 10800000 {
+		t.Fatalf("static_uncharged_ms = %d, want 10800000", got)
 	}
 }
 

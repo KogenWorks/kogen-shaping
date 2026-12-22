@@ -11,8 +11,8 @@ Feature: A static check that timed out is not run again in the same Shape sessio
     And shape-static-timeout-not-repeated-in-session: after session 1 the check "slow" was started 3 times in total
     And shape-static-timeout-not-repeated-in-session: in session 1 the static checks event 1 lists the check "slow" as "preexisting" with wall_ms greater than 0
     And shape-static-timeout-not-repeated-in-session: in session 1 the static checks event 2 lists the check "slow" as "preexisting" with wall_ms 0
-    And shape-static-timeout-not-repeated-in-session: in session 1 the static checks event 2 gives the check "slow" the reason "timed out after 120 s in round 1; not run again in this session"
-    And shape-static-timeout-not-repeated-in-session: the progress shows the line "timed out after 120 s in round 1; not run again in this session"
+    And shape-static-timeout-not-repeated-in-session: in session 1 the static checks event 2 gives the check "slow" the reason "timed out after 1800 s in round 1; not run again in this session"
+    And shape-static-timeout-not-repeated-in-session: the progress shows the line "timed out after 1800 s in round 1; not run again in this session"
     And shape-static-timeout-not-repeated-in-session: the static-checks record lists the check "slow" as "preexisting" with wall_ms 0
 
   Scenario: A check that was not found in round 1 is run again in round 2 and reports its new result

@@ -79,8 +79,8 @@ func TestSteFailedAcceptance(t *testing.T) {
 
 func TestSteBoundedAcceptance(t *testing.T) {
 	steCase(t, "bounded", []string{"a", "b", "ok"}, map[string]steSpec{
-		"a":  {150 * time.Second, 137, true},
-		"b":  {120 * time.Second, 137, true},
+		"a":  {1830 * time.Second, 137, true},
+		"b":  {1800 * time.Second, 137, true},
 		"ok": {30 * time.Second, 0, false},
 	})
 }

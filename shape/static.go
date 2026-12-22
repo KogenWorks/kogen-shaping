@@ -40,6 +40,10 @@ const (
 	staticRefused = "refused"
 
 	staticGate = "static_checks"
+
+	// staticCheckTimeout ends a hung run of a configured check. A check runs until it is done, and
+	// a project's whole suite needs far longer than one acceptance step (verify.StepTimeout).
+	staticCheckTimeout = 30 * time.Minute
 )
 
 // staticRunCommand runs one configured check in the fresh copy. It is a seam for tests, which
@@ -130,7 +134,7 @@ func writeStaticRecord(root, slug string, run *staticRun) error {
 // or exited 126 or 127.
 func staticUnavailableReason(res sys.Result) (string, bool) {
 	if res.TimedOut {
-		return fmt.Sprintf("timed out after %d s", int(verify.StepTimeout.Seconds())), true
+		return fmt.Sprintf("timed out after %d s", int(staticCheckTimeout.Seconds())), true
 	}
 	if res.Status == 126 || res.Status == 127 {
 		return fmt.Sprintf("exit %d", res.Status), true
@@ -879,7 +883,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			others = append(others, p)
 		}
 	}
-	opts := sys.Options{Timeout: verify.StepTimeout, KillGroupOnExit: true}
+	opts := sys.Options{Timeout: staticCheckTimeout, KillGroupOnExit: true}
 	baseTree := ""
 	var toRepeat []int
 
@@ -949,7 +953,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		}
 		if g.timeouts != nil {
 			if prev, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {
-				c.Reason = fmt.Sprintf("timed out after %d s in round %d; not run again in this session", int(verify.StepTimeout.Seconds()), prev.round)
+				c.Reason = fmt.Sprintf("timed out after %d s in round %d; not run again in this session", int(staticCheckTimeout.Seconds()), prev.round)
 				if prev.preexisting {
 					c.Status = staticPreexisting
 					g.progress(fmt.Sprintf("kogen: static check %s preexisting: %s", c.Name, c.Reason))
@@ -973,7 +977,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			g.timedOut(c.Name)
 		}
 		if res.TimedOut && g.uncharged != nil {
-			g.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))
+			g.uncharged(min(g.shapingNow().Sub(shapingStart), staticCheckTimeout))
 		}
 		if err := evaluateResult(i, c, res, true); err != nil {
 			return nil, err
@@ -1001,7 +1005,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 				g.timedOut(c.Name)
 			}
 			if g.uncharged != nil {
-				g.uncharged(min(g.shapingNow().Sub(shapingStart), verify.StepTimeout))
+				g.uncharged(min(g.shapingNow().Sub(shapingStart), staticCheckTimeout))
 			}
 			if err := evaluateResult(i, c, res, false); err != nil {
 				return nil, err
@@ -1025,7 +1029,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 					}
 					c.BaseWallMS = time.Since(baseStart).Milliseconds()
 					if g.uncharged != nil {
-						g.uncharged(min(g.shapingNow().Sub(baseShapingStart), verify.StepTimeout))
+						g.uncharged(min(g.shapingNow().Sub(baseShapingStart), staticCheckTimeout))
 					}
 					g.base.store(c.Name, c.Run, baseTree, baseline, g.redact)
 				}
@@ -1035,7 +1039,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 					if baseReused {
 						reusedMark = " (base result reused)"
 					}
-					g.progress(fmt.Sprintf("kogen: static check %s timed out after %d s%s: check cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check", c.Name, int(verify.StepTimeout.Seconds()), reusedMark))
+					g.progress(fmt.Sprintf("kogen: static check %s timed out after %d s%s: check cannot finish within the limit on the unchanged repository either; the shaped files are not established by this check", c.Name, int(staticCheckTimeout.Seconds()), reusedMark))
 					g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutMemo{round: g.round, preexisting: true}
 				} else {
 					g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutMemo{round: g.round, preexisting: false}
@@ -1190,7 +1194,7 @@ func (r *staticRun) filePaths() []string {
 // refusal is the headline of a refused run and its problem lines.
 func (r *staticRun) refusal() (string, []string) {
 	var timeoutLines []string
-	secs := int(verify.StepTimeout.Seconds())
+	secs := int(staticCheckTimeout.Seconds())
 	for _, t := range r.timeoutRefusal {
 		if t.round > 0 {
 			timeoutLines = append(timeoutLines, fmt.Sprintf("Static check %s timed out after %d s in round %d, alone and beside other checks; the shaped files are not established by it. Nothing was published.", t.name, secs, t.round))

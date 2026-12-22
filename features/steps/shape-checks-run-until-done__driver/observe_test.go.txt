@@ -1,0 +1,155 @@
+package shape
+
+// Acceptance driver of shape-checks-run-until-done. The steps file compiles it into the shape
+// package's tests through a Go overlay. Each case shapes (or approves) a scripted package whose one
+// configured check "slow" is a stand-in on the fake clock that records the limit it was given. The
+// observations are written as JSON to SCRD_OUT.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	scrdCommand = "true kogen-shape-checks-run-until-done"
+	scrdShaped  = "features/steps/is-even__steps.js"
+	scrdApprove = "features/steps/fixture_steps.js"
+)
+
+// scrdRun is one run of the check: the limit it was given and whether the package's file was there.
+type scrdRun struct {
+	LimitSeconds float64 `json:"limit_seconds"`
+	WithPackage  bool    `json:"with_package"`
+}
+
+type scrdObs struct {
+	Published bool             `json:"published"`
+	Runs      []scrdRun        `json:"runs"`
+	Refusal   string           `json:"refusal"`
+	Static    []map[string]any `json:"static"`
+	ShapeTime map[string]any   `json:"shape_time"`
+	Progress  string           `json:"progress"`
+}
+
+// scrdStandIn answers one run of the check: how long it would take, and how it ends when the limit
+// it was given allows that. hang never ends by itself.
+type scrdStandIn func(withPackage bool) (takes time.Duration, res sys.Result)
+
+const scrdHang = time.Duration(1<<63 - 1)
+
+// scrdObserve runs fn while the check is the stand-in, and returns the runs of the check.
+func scrdObserve(clock *budgetClock, file string, standIn scrdStandIn, fn func()) []scrdRun {
+	runs := []scrdRun{}
+	real := staticRunCommand
+	defer func() { staticRunCommand = real }()
+	staticRunCommand = func(ctx context.Context, s *sys.Session, command, dir string, opts sys.Options) (sys.Result, error) {
+		if strings.TrimPrefix(command, "set -x\n") != scrdCommand {
+			return real(ctx, s, command, dir, opts)
+		}
+		_, err := os.Stat(filepath.Join(dir, file))
+		runs = append(runs, scrdRun{opts.Timeout.Seconds(), err == nil})
+		stmWork()
+		takes, res := standIn(err == nil)
+		if takes > opts.Timeout {
+			clock.Advance(opts.Timeout)
+			return sys.Result{Status: 137, TimedOut: true}, nil
+		}
+		clock.Advance(takes)
+		return res, nil
+	}
+	fn()
+	return runs
+}
+
+func scrdShape(t *testing.T, standIn scrdStandIn, ids ...string) scrdObs {
+	t.Helper()
+	var steps []shpStep
+	for i, id := range ids {
+		files := shpFiles()
+		if i > 0 {
+			files["files"].([]any)[2] = map[string]any{"path": scrdShaped, "content": shpSteps + "// round " + id + "\n"}
+		}
+		steps = append(steps, shpSubmit(id, files))
+	}
+	f := newShpFx(t, append(steps, shpAck("ack"))...)
+	clock := newBudgetClock()
+	f.Now = clock.Now
+	f.write(".kogen/project.yaml", fakeStaticChecksConfig(scrdCommand))
+	f.git("add", "-A")
+	f.git("commit", "-qm", "check")
+	var obs scrdObs
+	obs.Runs = scrdObserve(clock, scrdShaped, standIn, func() {
+		exit, err := f.shape("Add calc.is_even(n).")
+		obs.Published = exit == 0 && err == nil && f.exists(".kogen/intents/"+shpSlug+"/intent.md")
+	})
+	for _, req := range shpShaperRequests(f.Prov.requests()) {
+		if out, ok := shpOutputs(req)[ids[0]]; ok {
+			obs.Refusal = out
+			break
+		}
+	}
+	obs.Static = shpNamed(f.events(), "static_checks")
+	if times := shpNamed(f.events(), "shape_time"); len(times) > 0 {
+		obs.ShapeTime = times[len(times)-1]
+	}
+	obs.Progress = f.Stderr.String()
+	return obs
+}
+
+func scrdApproval(t *testing.T, standIn scrdStandIn) scrdObs {
+	t.Helper()
+	f := staticFx(t, "    - name: slow\n      run: '"+scrdCommand+"'\n")
+	var obs scrdObs
+	obs.Runs = scrdObserve(newBudgetClock(), scrdApprove, standIn, func() {
+		exit, out, err := f.approve(ApproveInput{Hash: f.sha(), By: "Fixture"})
+		obs.Published, obs.Progress = exit == 0 && err == nil, out
+		if e, ok := sys.AsError(err); ok {
+			obs.Refusal = strings.Join(e.Lines, "\n")
+		}
+	})
+	return obs
+}
+
+// scrdFails is a check that takes the given time and fails naming file only when file is there.
+func scrdFails(takes time.Duration, file string) scrdStandIn {
+	return func(withPackage bool) (time.Duration, sys.Result) {
+		if withPackage {
+			return takes, sys.Result{Status: 1, Output: file + ":1:1: bad\n"}
+		}
+		return takes, sys.Result{}
+	}
+}
+
+func TestShapeChecksRunUntilDoneObservation(t *testing.T) {
+	path := os.Getenv("SCRD_OUT")
+	if path == "" {
+		t.Fatal("SCRD_OUT must be set")
+	}
+	hangs := func(bool) (time.Duration, sys.Result) { return scrdHang, sys.Result{} }
+	hangsWithPackage := func(withPackage bool) (time.Duration, sys.Result) {
+		if withPackage {
+			return scrdHang, sys.Result{}
+		}
+		return time.Second, sys.Result{}
+	}
+	out := map[string]scrdObs{
+		"fails":              scrdShape(t, scrdFails(336*time.Second, scrdShaped), "c1"),
+		"hangs":              scrdShape(t, hangs, "c1", "c2"),
+		"hangs-with-package": scrdShape(t, hangsWithPackage, "c1"),
+		"approval":           scrdApproval(t, scrdFails(336*time.Second, scrdApprove)),
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err == nil {
+		err = os.WriteFile(path, b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

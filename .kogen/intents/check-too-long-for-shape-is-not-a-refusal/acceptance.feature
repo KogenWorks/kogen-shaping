@@ -1,7 +1,7 @@
 Feature: Static checks that time out on the unchanged repository do not refuse Shape
   This feature exercises the real Shape entry point with fake static checks and the shaping clock.
   If a configured static check times out twice in a submission, Shape runs it once without the
-  shaped files under the same 120 s limit before judging. A check that also times out without the
+  shaped files under the same 1800 s limit before judging. A check that also times out without the
   shaped files is recorded as preexisting with static outcome unknown and does not refuse Shape.
 
   Scenario: A check that times out twice with the shaped files and also without them publishes with outcome unknown
@@ -18,7 +18,7 @@ Feature: Static checks that time out on the unchanged repository do not refuse S
     When check-too-long-for-shape-is-not-a-refusal: the project for attributable-pass is shaped
     Then check-too-long-for-shape-is-not-a-refusal: the Intent is not published in session 1
     And check-too-long-for-shape-is-not-a-refusal: after session 1 check "slow" was started 3 times in total
-    And check-too-long-for-shape-is-not-a-refusal: in session 1 round 1 the refusal text is "Static check slow timed out after 120 s, alone and beside other checks; the shaped files are not established by it. Nothing was published."
+    And check-too-long-for-shape-is-not-a-refusal: in session 1 round 1 the refusal text is "Static check slow timed out after 1800 s, alone and beside other checks; the shaped files are not established by it. Nothing was published."
     And check-too-long-for-shape-is-not-a-refusal: in session 1 round 1 a submission_refused event was recorded for gate "static_checks"
     And check-too-long-for-shape-is-not-a-refusal: session 1 shape_time recorded static_uncharged_ms 270000
 
@@ -26,7 +26,7 @@ Feature: Static checks that time out on the unchanged repository do not refuse S
     When check-too-long-for-shape-is-not-a-refusal: the project for attributable-fail is shaped
     Then check-too-long-for-shape-is-not-a-refusal: the Intent is not published in session 1
     And check-too-long-for-shape-is-not-a-refusal: after session 1 check "slow" was started 3 times in total
-    And check-too-long-for-shape-is-not-a-refusal: in session 1 round 1 the refusal text is "Static check slow timed out after 120 s, alone and beside other checks; the shaped files are not established by it. Nothing was published."
+    And check-too-long-for-shape-is-not-a-refusal: in session 1 round 1 the refusal text is "Static check slow timed out after 1800 s, alone and beside other checks; the shaped files are not established by it. Nothing was published."
     And check-too-long-for-shape-is-not-a-refusal: in session 1 round 1 a submission_refused event was recorded for gate "static_checks"
     And check-too-long-for-shape-is-not-a-refusal: session 1 shape_time recorded static_uncharged_ms 260000
 

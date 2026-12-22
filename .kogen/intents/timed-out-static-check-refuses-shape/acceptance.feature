@@ -10,7 +10,7 @@ Feature: Timed-out static checks repeat once alone and refuse Shape if they stil
     And timed-out-static-check-refuses-shape: check "slow" was started 3 times in total
     And timed-out-static-check-refuses-shape: the second run of "slow" ran alone
     And timed-out-static-check-refuses-shape: the round 1 static outcome is "unknown"
-    And timed-out-static-check-refuses-shape: the progress line "kogen: static check slow unavailable: timed out after 120 s" appeared 1 time
+    And timed-out-static-check-refuses-shape: the progress line "kogen: static check slow unavailable: timed out after 1800 s" appeared 1 time
     And timed-out-static-check-refuses-shape: shape_time recorded static_uncharged_ms 360000
 
   Scenario: A check that times out first and passes alone publishes with outcome checked

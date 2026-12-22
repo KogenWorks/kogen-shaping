@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +17,7 @@ import (
 // same session and in a new one. These tests shape a request through the real entry point with a
 // scripted shaper and fake check commands.
 
-const stmTimeoutReason = "timed out after 120 s"
+const stmTimeoutReason = "timed out after 1800 s"
 
 type stmCheckFn func(n int) sys.Result
 
@@ -130,7 +131,7 @@ func stmAssertPreexisting(t *testing.T, c map[string]any, round int, baseReused 
 // stmAssertSkipped asserts the entry of a check skipped from session timeout memory.
 func stmAssertSkipped(t *testing.T, c map[string]any, round, fromRound int, status string) {
 	t.Helper()
-	wantReason := "timed out after 120 s in round " + string(rune('0'+fromRound)) + "; not run again in this session"
+	wantReason := "timed out after 1800 s in round " + string(rune('0'+fromRound)) + "; not run again in this session"
 	if c["status"] != status || c["wall_ms"].(float64) != 0 || c["reason"] != wantReason || c["reused"] != false {
 		t.Fatalf("round %d entry: got %v, want %s wall_ms=0 reason=%q", round, c, status, wantReason)
 	}
@@ -245,13 +246,13 @@ func TestStaticTimeoutAttributableRefused(t *testing.T) {
 			name:          "base passes within limit",
 			baseWall:      30 * time.Second,
 			baseResult:    sys.Result{},
-			wantUncharged: 270000,
+			wantUncharged: 3630000,
 		},
 		{
 			name:          "base fails within limit",
 			baseWall:      20 * time.Second,
 			baseResult:    sys.Result{Status: 1, Output: "existing failure\n"},
-			wantUncharged: 260000,
+			wantUncharged: 3620000,
 		},
 	}
 	for _, tc := range cases {
@@ -268,7 +269,7 @@ func TestStaticTimeoutAttributableRefused(t *testing.T) {
 				mu.Unlock()
 				stmWork()
 				if n <= 2 {
-					clock.Advance(120 * time.Second)
+					clock.Advance(30 * time.Minute)
 					return sys.Result{Status: 137, TimedOut: true}, nil
 				}
 				clock.Advance(tc.baseWall)
@@ -293,7 +294,7 @@ func TestStaticTimeoutAttributableRefused(t *testing.T) {
 			if got := stmEntry(t, ev, 1, "slow")["status"]; got != "unavailable" {
 				t.Fatalf("status = %v, want unavailable", got)
 			}
-			wantRefusal := "Static check slow timed out after 120 s, alone and beside other checks; the shaped files are not established by it. Nothing was published."
+			wantRefusal := "Static check slow timed out after 1800 s, alone and beside other checks; the shaped files are not established by it. Nothing was published."
 			refused := shpNamed(ev, "submission_refused")
 			if len(refused) == 0 {
 				t.Fatalf("no submission_refused event recorded")
@@ -316,5 +317,53 @@ func TestStaticTimeoutAttributableRefused(t *testing.T) {
 				t.Fatalf("refusal text %q not found in provider feedback", wantRefusal)
 			}
 		})
+	}
+}
+
+// TestStaticCheckLateFailureRefused: a check that fails long after the limit of an acceptance step
+// because of an added file is refused naming that file. The run with the package and the base run
+// are given the same limit, 30 minutes. It replaces the package's stand-in seam, so it runs in a
+// process of its own.
+func TestStaticCheckLateFailureRefused(t *testing.T) {
+	if !isolatedTmp(t) {
+		return
+	}
+	const added = "features/steps/is-even__steps.js"
+	const command = "true kogen-late-failure"
+	f := newShpFx(t, shpSubmit("c1", shpFiles()), shpStep{status: 400, code: "invalid_request_error"})
+	var limits []time.Duration
+	var withPackage []bool
+	real := staticRunCommand
+	t.Cleanup(func() { staticRunCommand = real })
+	staticRunCommand = func(ctx context.Context, s *sys.Session, run, dir string, opts sys.Options) (sys.Result, error) {
+		if strings.TrimPrefix(run, "set -x\n") != command {
+			return real(ctx, s, run, dir, opts)
+		}
+		_, err := os.Stat(filepath.Join(dir, added))
+		limits, withPackage = append(limits, opts.Timeout), append(withPackage, err == nil)
+		if opts.Timeout < 336*time.Second {
+			return sys.Result{Status: 137, TimedOut: true}, nil
+		}
+		if err == nil {
+			return sys.Result{Status: 1, Output: added + ":1:1: bad\n"}, nil
+		}
+		return sys.Result{}, nil
+	}
+	f.write(".kogen/project.yaml", fakeStaticChecksConfig(command))
+	f.git("add", "-A")
+	f.git("commit", "-qm", "late check")
+
+	f.shape("Add calc.is_even(n).")
+
+	if want := []time.Duration{30 * time.Minute, 30 * time.Minute}; !slices.Equal(limits, want) {
+		t.Fatalf("limits: got %v, want %v", limits, want)
+	}
+	if want := []bool{true, false}; !slices.Equal(withPackage, want) {
+		t.Fatalf("runs with the package: got %v, want %v", withPackage, want)
+	}
+	c := stmEntry(t, f.events(), 1, "slow")
+	paths, _ := c["paths"].([]any)
+	if c["status"] != "attributable" || len(paths) != 1 || paths[0] != added+":1:1" {
+		t.Fatalf("check: got %v, want attributable naming only %s", c, added)
 	}
 }
