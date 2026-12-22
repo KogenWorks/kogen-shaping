@@ -116,3 +116,38 @@ func TestCarriedRepairKeepsOneAuthorityPerDecision(t *testing.T) {
 		t.Fatalf("repair hid a real contradiction: %v", problems)
 	}
 }
+
+// A corrected decision publishes: the line the protected-file check refused is not written back.
+func TestShapeDoesNotRestoreRefusedDecisionLine(t *testing.T) {
+	parallel(t)
+	const owned = "features/steps/old.js"
+	submission := func(constraint string, more ...any) map[string]any {
+		args := shpFilesWithDecisions("- Add two prompts. (constraint: " + constraint + ") (source: request)")
+		args["decisions"] = append([]any{map[string]any{"decision": "Add two prompts.", "constraints": []any{constraint}, "uncertainty": "no test"}}, more...)
+		return args
+	}
+	f := newShpFx(t,
+		shpSubmit("s1", submission("Preserve "+owned, map[string]any{"decision": "Keep add as it is.", "uncertainty": "no test"})),
+		shpSubmit("s2", submission("Preserve the old Intent")),
+		shpAck("ack"))
+	f.write(".kogen/intents/old/intent.md", "# Old\n\nSlug: old\nAcceptance:\n- "+owned+"\n")
+	f.write(owned, "// old\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier Intent")
+
+	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
+		t.Fatalf("got exit %d, err %v, want publication\n%s", exit, err, f.Stderr)
+	}
+	published := f.read(".kogen/intents/is-even/intent.md")
+	if strings.Contains(published, owned) {
+		t.Fatalf("got the refused path in the published Intent, want none:\n%s", published)
+	}
+	for _, want := range []string{
+		"- Keep add as it is. (decision: D2, round 1) (assumption: no test) (source: request)",
+		"- Add two prompts. (decision: D3, round 1) (constraint: Preserve the old Intent) (assumption: no test) (source: request)",
+	} {
+		if !strings.Contains(published, want) {
+			t.Fatalf("got %s\nwant it to hold %q", published, want)
+		}
+	}
+}

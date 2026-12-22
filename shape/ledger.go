@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/KogenAI/kogen-coordinator/project"
 )
 
 // ---- the decision ledger: the sourced decisions of a shaping, kept across its rounds ----
@@ -35,7 +37,8 @@ type receipt struct {
 	Text   string `json:"text"`
 }
 
-// recordedDecision is one decision of the ledger; it stands while SupersededBy is empty.
+// recordedDecision is one decision of the ledger; it stands until a revision supersedes it or it is
+// withdrawn because its line names a path the protected-file check refused.
 type recordedDecision struct {
 	ID           string    `json:"id"`
 	Round        int       `json:"round"`
@@ -45,10 +48,19 @@ type recordedDecision struct {
 	Revises      string    `json:"revises"`
 	Why          string    `json:"why"`
 	SupersededBy string    `json:"superseded_by"`
+	Withdrawn    bool      `json:"withdrawn,omitempty"`
 	Evidence     []receipt `json:"evidence"`
 }
 
-func (d recordedDecision) stands() bool { return d.SupersededBy == "" }
+func (d recordedDecision) stands() bool { return d.SupersededBy == "" && !d.Withdrawn }
+
+// namesAny is whether the decision's line names one of the paths outside its evidence, read as the
+// protected-file check reads it.
+func (d recordedDecision) namesAny(paths []string) bool {
+	return slices.ContainsFunc(proseDirectiveLines(d.intentLine()), func(line string) bool {
+		return slices.ContainsFunc(paths, func(p string) bool { return namesPath(line, p) })
+	})
+}
 
 // decisionLedger is the decisions of a shaping in the order they were recorded. A nil ledger
 // (Refine's) holds none.
@@ -131,6 +143,18 @@ func (l *decisionLedger) standingByID(id string) (recordedDecision, bool) {
 	for _, d := range l.standing() {
 		if d.ID == id {
 			return d, true
+		}
+	}
+	return recordedDecision{}, false
+}
+
+// withdrawnByID is the withdrawn decision with the id, also when a revision replaced it since.
+func (l *decisionLedger) withdrawnByID(id string) (recordedDecision, bool) {
+	if l != nil {
+		for _, d := range l.Decisions {
+			if d.ID == id && d.Withdrawn {
+				return d, true
+			}
 		}
 	}
 	return recordedDecision{}, false
@@ -307,6 +331,8 @@ func (l *decisionLedger) contextText(current digestOf) string {
 	for i, d := range l.Decisions {
 		if d.stands() {
 			blocks[i] = d.summary(fmt.Sprintf("%s (round %d)", d.ID, d.Round), current) + "\n   Intent line: " + d.intentLine()
+		} else if d.SupersededBy == "" {
+			blocks[i] = d.summary(fmt.Sprintf("%s (round %d, withdrawn: the protected-file check refused a path its line names)", d.ID, d.Round), current)
 		} else {
 			blocks[i] = d.summary(fmt.Sprintf("%s (round %d, revised by %s)", d.ID, d.Round, d.SupersededBy), current)
 		}
@@ -610,11 +636,13 @@ func (sh *shaping) decisionRecordGate(submitted []sourcedDecision) (string, outc
 		if len(d.evidence) == 0 && strings.TrimSpace(d.uncertainty) == "" {
 			problems = append(problems, at+"no evidence and no uncertainty; cite what this shaping read or ran, or state the uncertainty you decided under")
 		}
-		revisesStands := false
+		revisable := false
 		noWhy := false
+		old, withdrawn := sh.ledger.withdrawnByID(d.revises)
+		withdrawn = withdrawn && old.SupersededBy == ""
 		if d.revises != "" {
-			if _, ok := sh.ledger.standingByID(d.revises); ok && !revised[d.revises] {
-				revisesStands = true
+			if _, ok := sh.ledger.standingByID(d.revises); (ok || withdrawn) && !revised[d.revises] {
+				revisable = true
 				noWhy = strings.TrimSpace(d.why) == ""
 			} else {
 				if strings.TrimSpace(d.why) == "" {
@@ -637,7 +665,7 @@ func (sh *shaping) decisionRecordGate(submitted []sourcedDecision) (string, outc
 			anyFresh = anyFresh || fresh
 			c.receipts = append(c.receipts, r)
 		}
-		if revisesStands {
+		if revisable {
 			if noWhy || !anyFresh {
 				reason := "without why"
 				if !anyFresh {
@@ -646,7 +674,11 @@ func (sh *shaping) decisionRecordGate(submitted []sourcedDecision) (string, outc
 						reason = "without why or evidence this round read or ran"
 					}
 				}
-				notes = append(notes, at+fmt.Sprintf("revises %s %s, so %s stands and this decision is not recorded", d.revises, reason, d.revises))
+				so := d.revises + " stands and "
+				if withdrawn {
+					so = ""
+				}
+				notes = append(notes, at+fmt.Sprintf("revises %s %s, so %sthis decision is not recorded", d.revises, reason, so))
 				quote()
 				continue
 			}
@@ -693,6 +725,35 @@ func (sh *shaping) decisionRecordGate(submitted []sourcedDecision) (string, outc
 	}
 	sh.ev.Record(map[string]any{"event": "decisions_recorded", "round": sh.round, "recorded": recorded, "kept": kept})
 	return "", outcome{}, false, nil
+}
+
+// withdrawDecisions ends the standing of the decisions whose lines name a path the protected-file
+// check refused, and takes the lines Kogen keeps for them out of the retained draft.
+func (sh *shaping) withdrawDecisions(paths []string) error {
+	if sh.ledger == nil {
+		return nil
+	}
+	gone := map[string]bool{}
+	for i := range sh.ledger.Decisions {
+		if d := &sh.ledger.Decisions[i]; d.stands() && d.namesAny(paths) {
+			d.Withdrawn = true
+			gone[decisionLineKey(d.intentLine())] = true
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	if err := sh.ledger.save(sh.stateDir); err != nil {
+		return err
+	}
+	p := project.IntentMDPath(sh.slug)
+	draft, ok := sh.proposed[p]
+	if !ok {
+		return nil
+	}
+	lines := slices.DeleteFunc(strings.Split(draft, "\n"), func(line string) bool { return gone[decisionLineKey(line)] })
+	sh.proposed[p] = strings.Join(lines, "\n")
+	return sh.keepProposals()
 }
 
 // ---- the Intent carries the decisions that stand ----

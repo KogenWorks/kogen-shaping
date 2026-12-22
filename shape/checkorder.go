@@ -263,6 +263,11 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 			return "", outcome{}, false, err
 		}
 	}
+	// A refused decision must not be written back. This follows the publication reset, so that the
+	// restored earlier proposals lose its line too.
+	if err := sh.withdrawDecisions(l.undeclared); err != nil {
+		return "", outcome{}, false, err
+	}
 	text, out, _ := sh.settleHeld(held)
 	if incomplete {
 		if p := sh.priorRefusal; p != nil && p.gate == held[0].gate && slices.Equal(p.problems, sh.lastRefusal) {

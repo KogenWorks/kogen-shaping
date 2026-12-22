@@ -142,6 +142,7 @@ var decisionRoundRe = regexp.MustCompile(`\(decision: (D\d+), round \d+\)`)
 // Round numbers belong to Kogen's ledger. A model may use its submission
 // attempt instead; correct only that number when every other byte agrees.
 // Changed choices, constraints, evidence and uncertainty still reach the gate.
+// A line that claims a withdrawn decision keeps its text and loses the identity.
 func (sh *shaping) normalizeDecisionRounds(intent string) string {
 	loc := decisionsHeading.FindStringIndex(intent)
 	if loc == nil {
@@ -158,7 +159,12 @@ func (sh *shaping) normalizeDecisionRounds(intent string) string {
 			continue
 		}
 		m := matches[0]
-		d, ok := sh.ledger.standingByID(line[m[2]:m[3]])
+		id := line[m[2]:m[3]]
+		if _, ok := sh.ledger.withdrawnByID(id); ok {
+			section = strings.Replace(section, line, strings.TrimSuffix(line[:m[0]], " ")+line[m[1]:], 1)
+			continue
+		}
+		d, ok := sh.ledger.standingByID(id)
 		if !ok {
 			continue
 		}

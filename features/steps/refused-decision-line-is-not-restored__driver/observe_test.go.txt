@@ -1,0 +1,106 @@
+package shape
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// rdlSubmission is one scripted submission of the shaper: the sourced decisions it records, the
+// Decisions lines its own draft holds, whether it sends only the feature file, or the question it
+// asks instead of sending files.
+type rdlSubmission struct {
+	Records     []map[string]any `json:"records"`
+	Writes      []string         `json:"writes"`
+	FeatureOnly bool             `json:"feature_only"`
+	Asks        string           `json:"asks"`
+}
+
+type rdlObs struct {
+	Exit      int      `json:"exit"`
+	Error     string   `json:"error"`
+	Published bool     `json:"published"`
+	Intent    string   `json:"intent"`
+	Feedback  []string `json:"feedback"` // of each submission, in order; "" when it was never sent
+}
+
+func TestRefusedDecisionLineIsNotRestoredObservation(t *testing.T) {
+	var in struct {
+		Owned       string          `json:"owned"`
+		Submissions []rdlSubmission `json:"submissions"`
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("RDL_IN")), &in); err != nil {
+		t.Fatalf("RDL_IN: %v", err)
+	}
+	var steps []shpStep
+	asks := 0
+	for i, s := range in.Submissions {
+		args := map[string]any{}
+		switch {
+		case s.Asks != "":
+			args["questions"] = []any{shpQuestion(s.Asks)}
+		case s.FeatureOnly:
+			args["files"] = shpFiles()["files"].([]any)[1:2]
+		default:
+			args = shpFilesWithDecisions(append([]string{"- Non-integers raise TypeError. (source: request)"}, s.Writes...)...)
+		}
+		var decisions []any
+		for _, d := range s.Records {
+			decisions = append(decisions, d)
+			cited, _ := d["evidence"].([]any)
+			for k, p := range cited {
+				steps = append(steps, shpAnswer(shpCall(fmt.Sprintf("read-%d-%d", i, k), "read_file", map[string]any{"path": p})))
+			}
+		}
+		if len(decisions) > 0 {
+			args["decisions"] = decisions
+		}
+		steps = append(steps, shpSubmit(fmt.Sprintf("s%d", i+1), args))
+		if s.Asks != "" {
+			asks++
+			steps = append(steps, shpUI(1))
+		}
+	}
+	// The package's red acceptance is acknowledged once its checks pass.
+	f := newShpFx(t, append(steps, shpAck("ack"))...)
+	f.write(".kogen/intents/old/intent.md", "# Old\n\nSlug: old\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/old/acceptance.feature\n- "+in.Owned+"\n\nOld.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old: test (scenario)\n\n## Feasibility\n- none\n")
+	f.write(".kogen/intents/old/acceptance.feature", "Feature: Old\n  Scenario: Add\n    Then old: add\n")
+	f.write(in.Owned, "const { Then } = require('@cucumber/cucumber');\nThen('old: add', function () {});\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier Intent")
+
+	exit, err := f.shape("Add calc.is_even(n). Non-integers raise TypeError.")
+	for ; asks > 0 && err == nil && exit == 5; asks-- {
+		exit, err = f.shape("1: a")
+	}
+	obs := rdlObs{Exit: exit, Published: exit == 0 && err == nil && f.exists(".kogen/intents/is-even/intent.md")}
+	if err != nil {
+		obs.Error = err.Error()
+		if e, ok := sys.AsError(err); ok {
+			obs.Error = strings.Join(append([]string{obs.Error}, e.Lines...), "\n")
+		}
+	}
+	if obs.Published {
+		obs.Intent = f.read(".kogen/intents/is-even/intent.md")
+	}
+	obs.Feedback = make([]string, len(in.Submissions))
+	for _, req := range shpShaperRequests(f.Prov.requests()) {
+		outputs := shpOutputs(req)
+		for i := range obs.Feedback {
+			if out, ok := outputs[fmt.Sprintf("s%d", i+1)]; ok {
+				obs.Feedback[i] = out
+			}
+		}
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(os.Getenv("RDL_OUT"), b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

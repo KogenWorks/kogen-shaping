@@ -1,0 +1,93 @@
+{
+  "correct": {
+    "files": {
+      "shape/checkorder.go": {
+        "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -264,2 +264,5 @@\n \t\t}\n+\t}\n+\tif err := sh.withdrawDecisions(l.undeclared); err != nil {\n+\t\treturn \"\", outcome{}, false, err\n \t}\n"
+      },
+      "shape/checkpackage.go": {
+        "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -47,4 +47,5 @@\n type packageLint struct {\n-\tgates []lintGate\n-\tnotes []string\n+\tgates      []lintGate\n+\tnotes      []string\n+\tundeclared []string // the paths the protected_history gate refused as named without a declaration\n }\n@@ -250,3 +251,3 @@\n \ttext, _ := sh.lintText(merged, intentPath)\n-\tif histProblems, err := protectedHistoryProblems(sh.root, sh.slug, text, overlayOf(merged)); err != nil {\n+\tif histProblems, undeclared, err := protectedHistory(sh.root, sh.slug, text, overlayOf(merged)); err != nil {\n \t\treturn nil, err\n@@ -254,2 +255,3 @@\n \t\tout.add(\"protected_history\", histProblems...)\n+\t\tout.undeclared = undeclared\n \t}\n"
+      },
+      "shape/decisions.go": {
+        "patch": "--- a/shape/decisions.go\n+++ b/shape/decisions.go\n@@ -144,2 +144,3 @@\n // Changed choices, constraints, evidence and uncertainty still reach the gate.\n+// A line that claims a withdrawn decision keeps its text without the identity.\n func (sh *shaping) normalizeDecisionRounds(intent string) string {\n@@ -160,3 +161,8 @@\n \t\tm := matches[0]\n-\t\td, ok := sh.ledger.standingByID(line[m[2]:m[3]])\n+\t\tid := line[m[2]:m[3]]\n+\t\tif sh.ledger.withdrawnByID(id) {\n+\t\t\tsection = strings.Replace(section, line, strings.TrimSuffix(line[:m[0]], \" \")+line[m[1]:], 1)\n+\t\t\tcontinue\n+\t\t}\n+\t\td, ok := sh.ledger.standingByID(id)\n \t\tif !ok {\n"
+      },
+      "shape/history.go": {
+        "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -135,3 +135,8 @@\n func protectedHistoryProblems(root, slug, intentText string, overlay map[string][]byte) ([]string, error) {\n-\tvar problems []string\n+\tproblems, _, err := protectedHistory(root, slug, intentText, overlay)\n+\treturn problems, err\n+}\n+\n+// protectedHistory is protectedHistoryProblems with the paths named without a declaration.\n+func protectedHistory(root, slug, intentText string, overlay map[string][]byte) (problems, undeclared []string, err error) {\n \treplaced := map[string]bool{}\n@@ -143,3 +148,3 @@\n \t\tif err != nil {\n-\t\t\treturn nil, err\n+\t\t\treturn nil, nil, err\n \t\t}\n@@ -151,3 +156,3 @@\n \tif err != nil {\n-\t\treturn nil, err\n+\t\treturn nil, nil, err\n \t}\n@@ -155,3 +160,3 @@\n \tif err != nil {\n-\t\treturn nil, err\n+\t\treturn nil, nil, err\n \t}\n@@ -169,2 +174,3 @@\n \t\t\tif namesPath(line, h) && !replaced[h] && !retired[h] {\n+\t\t\t\tundeclared = append(undeclared, h)\n \t\t\t\tproblems = append(problems, fmt.Sprintf(\"%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \\\"This change retires %s.\\\"; if the text only cites it, name the Intent instead of the file; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is\", h, h))\n@@ -174,3 +180,3 @@\n \tslices.Sort(problems)\n-\treturn slices.Compact(problems), nil\n+\treturn slices.Compact(problems), undeclared, nil\n }\n"
+      },
+      "shape/ledger.go": {
+        "patch": "--- a/shape/ledger.go\n+++ b/shape/ledger.go\n@@ -13,2 +13,4 @@\n \t\"strings\"\n+\n+\t\"github.com/KogenAI/kogen-coordinator/project\"\n )\n@@ -37,3 +39,4 @@\n \n-// recordedDecision is one decision of the ledger; it stands while SupersededBy is empty.\n+// recordedDecision is one decision of the ledger; it stands until a revision supersedes it or the\n+// protected-file check refuses a path its line names, which withdraws it.\n type recordedDecision struct {\n@@ -47,2 +50,3 @@\n \tSupersededBy string    `json:\"superseded_by\"`\n+\tWithdrawn    bool      `json:\"withdrawn,omitempty\"`\n \tEvidence     []receipt `json:\"evidence\"`\n@@ -50,3 +54,10 @@\n \n-func (d recordedDecision) stands() bool { return d.SupersededBy == \"\" }\n+func (d recordedDecision) stands() bool { return d.SupersededBy == \"\" && !d.Withdrawn }\n+\n+// namesAny is whether the decision's line names one of the paths outside its evidence, as the\n+// protected-file check reads it.\n+func (d recordedDecision) namesAny(paths []string) bool {\n+\tline := evidenceMarkerRe.ReplaceAllString(d.intentLine(), \"\")\n+\treturn slices.ContainsFunc(paths, func(p string) bool { return namesPath(line, p) })\n+}\n \n@@ -136,2 +147,9 @@\n \treturn recordedDecision{}, false\n+}\n+\n+// withdrawnByID is whether the decision with the id was withdrawn and not revised since.\n+func (l *decisionLedger) withdrawnByID(id string) bool {\n+\treturn l != nil && slices.ContainsFunc(l.Decisions, func(d recordedDecision) bool {\n+\t\treturn d.ID == id && d.Withdrawn && d.SupersededBy == \"\"\n+\t})\n }\n@@ -309,2 +327,4 @@\n \t\t\tblocks[i] = d.summary(fmt.Sprintf(\"%s (round %d)\", d.ID, d.Round), current) + \"\\n   Intent line: \" + d.intentLine()\n+\t\t} else if d.SupersededBy == \"\" {\n+\t\t\tblocks[i] = d.summary(fmt.Sprintf(\"%s (round %d, withdrawn: it names an earlier Intent's file)\", d.ID, d.Round), current)\n \t\t} else {\n@@ -615,3 +635,4 @@\n \t\tif d.revises != \"\" {\n-\t\t\tif _, ok := sh.ledger.standingByID(d.revises); ok && !revised[d.revises] {\n+\t\t\t_, ok := sh.ledger.standingByID(d.revises)\n+\t\t\tif (ok || sh.ledger.withdrawnByID(d.revises)) && !revised[d.revises] {\n \t\t\t\trevisesStands = true\n@@ -648,3 +669,7 @@\n \t\t\t\t}\n-\t\t\t\tnotes = append(notes, at+fmt.Sprintf(\"revises %s %s, so %s stands and this decision is not recorded\", d.revises, reason, d.revises))\n+\t\t\t\tstands := d.revises + \" stands and \"\n+\t\t\t\tif sh.ledger.withdrawnByID(d.revises) {\n+\t\t\t\t\tstands = \"\"\n+\t\t\t\t}\n+\t\t\t\tnotes = append(notes, at+fmt.Sprintf(\"revises %s %s, so %sthis decision is not recorded\", d.revises, reason, stands))\n \t\t\t\tquote()\n@@ -695,2 +720,27 @@\n \treturn \"\", outcome{}, false, nil\n+}\n+\n+// withdrawDecisions withdraws the standing decisions whose lines name a path the protected-file\n+// check refused, and takes the lines Kogen keeps for them out of the retained draft.\n+func (sh *shaping) withdrawDecisions(paths []string) error {\n+\tif sh.ledger == nil {\n+\t\treturn nil\n+\t}\n+\tgone := map[string]bool{}\n+\tfor i := range sh.ledger.Decisions {\n+\t\tif d := &sh.ledger.Decisions[i]; d.stands() && d.namesAny(paths) {\n+\t\t\tgone[decisionLineKey(d.intentLine())] = true\n+\t\t\td.Withdrawn = true\n+\t\t}\n+\t}\n+\tif len(gone) == 0 {\n+\t\treturn nil\n+\t}\n+\tp := project.IntentMDPath(sh.slug)\n+\tlines := strings.Split(sh.proposed[p], \"\\n\")\n+\tsh.proposed[p] = strings.Join(slices.DeleteFunc(lines, func(l string) bool { return gone[decisionLineKey(l)] }), \"\\n\")\n+\tif err := sh.keepProposals(); err != nil {\n+\t\treturn err\n+\t}\n+\treturn sh.ledger.save(sh.stateDir)\n }\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "the refused decision keeps standing and is written back into the next draft",
+      "scenario": "A corrected decision replaces the refused one and other decisions stay",
+      "step": "And refused-decision-line-is-not-restored: Shape publishes the Intent",
+      "files": {
+        "shape/checkorder.go": {
+          "patch": "--- a/shape/checkorder.go\n+++ b/shape/checkorder.go\n@@ -265,3 +265,3 @@\n \t}\n-\tif err := sh.withdrawDecisions(l.undeclared); err != nil {\n+\tif err := sh.withdrawDecisions(nil); err != nil {\n \t\treturn \"\", outcome{}, false, err\n"
+        }
+      }
+    },
+    {
+      "name": "a refusal withdraws every standing decision, also those that name no refused path",
+      "scenario": "A corrected decision replaces the refused one and other decisions stay",
+      "step": "And refused-decision-line-is-not-restored: the published Decisions hold one recorded line of \"Keep add as it is.\" with \"(assumption: no test covers add)\"",
+      "files": {
+        "shape/ledger.go": {
+          "patch": "--- a/shape/ledger.go\n+++ b/shape/ledger.go\n@@ -730,3 +730,3 @@\n \tfor i := range sh.ledger.Decisions {\n-\t\tif d := &sh.ledger.Decisions[i]; d.stands() && d.namesAny(paths) {\n+\t\tif d := &sh.ledger.Decisions[i]; d.stands() && len(paths) > 0 {\n \t\t\tgone[decisionLineKey(d.intentLine())] = true\n"
+        }
+      }
+    },
+    {
+      "name": "a path in the decision text does not withdraw the decision, only one in a constraint does",
+      "scenario": "A decision that names the path in its text can be left out",
+      "step": "And refused-decision-line-is-not-restored: Shape publishes the Intent",
+      "files": {
+        "shape/ledger.go": {
+          "patch": "--- a/shape/ledger.go\n+++ b/shape/ledger.go\n@@ -59,3 +59,3 @@\n func (d recordedDecision) namesAny(paths []string) bool {\n-\tline := evidenceMarkerRe.ReplaceAllString(d.intentLine(), \"\")\n+\tline := strings.Join(d.Constraints, \" \")\n \treturn slices.ContainsFunc(paths, func(p string) bool { return namesPath(line, p) })\n"
+        }
+      }
+    },
+    {
+      "name": "a path cited as evidence withdraws the decision",
+      "scenario": "A decision that only cites the path as evidence keeps standing",
+      "step": "And refused-decision-line-is-not-restored: the published Decisions hold one recorded line of \"Use one step per rule.\" with \"(evidence: features/steps/old.js)\"",
+      "files": {
+        "shape/ledger.go": {
+          "patch": "--- a/shape/ledger.go\n+++ b/shape/ledger.go\n@@ -59,3 +59,3 @@\n func (d recordedDecision) namesAny(paths []string) bool {\n-\tline := evidenceMarkerRe.ReplaceAllString(d.intentLine(), \"\")\n+\tline := d.intentLine()\n \treturn slices.ContainsFunc(paths, func(p string) bool { return namesPath(line, p) })\n"
+        }
+      }
+    },
+    {
+      "name": "the withdrawal is not kept with the ledger, so the decision stands again after a question and its answer",
+      "scenario": "The refused decision stays withdrawn after a question and its answer",
+      "step": "Then refused-decision-line-is-not-restored: Shape publishes the Intent",
+      "files": {
+        "shape/ledger.go": {
+          "patch": "--- a/shape/ledger.go\n+++ b/shape/ledger.go\n@@ -50,3 +50,3 @@\n \tSupersededBy string    `json:\"superseded_by\"`\n-\tWithdrawn    bool      `json:\"withdrawn,omitempty\"`\n+\tWithdrawn    bool      `json:\"-\"`\n \tEvidence     []receipt `json:\"evidence\"`\n"
+        }
+      }
+    },
+    {
+      "name": "a correction that states its revision of the withdrawn decision is refused",
+      "scenario": "A correction that states its revision is still recorded as a revision",
+      "step": "Then refused-decision-line-is-not-restored: Shape publishes the Intent",
+      "files": {
+        "shape/ledger.go": {
+          "patch": "--- a/shape/ledger.go\n+++ b/shape/ledger.go\n@@ -636,3 +636,3 @@\n \t\t\t_, ok := sh.ledger.standingByID(d.revises)\n-\t\t\tif (ok || sh.ledger.withdrawnByID(d.revises)) && !revised[d.revises] {\n+\t\t\tif ok && !revised[d.revises] {\n \t\t\t\trevisesStands = true\n"
+        }
+      }
+    },
+    {
+      "name": "the shaper's own line that still names the path is dropped instead of refused",
+      "scenario": "A draft in which the shaper still names the path is refused each time",
+      "step": "Then refused-decision-line-is-not-restored: submission 2 is refused with \"features/steps/old.js belongs to an earlier Intent and is named without a declaration\"",
+      "files": {
+        "shape/decisions.go": {
+          "patch": "--- a/shape/decisions.go\n+++ b/shape/decisions.go\n@@ -146,2 +146,18 @@\n func (sh *shaping) normalizeDecisionRounds(intent string) string {\n+\tif sh.ledger != nil {\n+\t\tfor _, d := range sh.ledger.Decisions {\n+\t\t\tfor _, c := range d.Constraints {\n+\t\t\t\tif !d.Withdrawn {\n+\t\t\t\t\tcontinue\n+\t\t\t\t}\n+\t\t\t\tvar kept []string\n+\t\t\t\tfor _, l := range strings.Split(intent, \"\\n\") {\n+\t\t\t\t\tif !strings.Contains(l, \"(constraint: \"+c+\")\") {\n+\t\t\t\t\t\tkept = append(kept, l)\n+\t\t\t\t\t}\n+\t\t\t\t}\n+\t\t\t\tintent = strings.Join(kept, \"\\n\")\n+\t\t\t}\n+\t\t}\n+\t}\n \tloc := decisionsHeading.FindStringIndex(intent)\n"
+        }
+      }
+    }
+  ]
+}

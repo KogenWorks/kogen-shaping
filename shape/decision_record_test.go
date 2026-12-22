@@ -654,3 +654,74 @@ func TestShapeCarriedDecisionsProblemsShowLines(t *testing.T) {
 	}
 	shpEq(t, "problems", strings.Join(o.problems, "\n"), strings.Join(want, "\n"))
 }
+
+func TestDecisionNamesRefusedPath(t *testing.T) {
+	parallel(t)
+	const owned = "features/steps/old.js"
+	for _, tc := range []struct {
+		name     string
+		decision recordedDecision
+		want     bool
+	}{
+		{"decision text", recordedDecision{Decision: "Leave " + owned + " alone."}, true},
+		{"constraint", recordedDecision{Decision: "A", Constraints: []string{"Preserve " + owned}}, true},
+		{"evidence only", recordedDecision{Decision: "A", Evidence: []receipt{{Item: owned}}}, false},
+		{"longer path", recordedDecision{Decision: "Leave " + owned + "on alone."}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.decision.namesAny([]string{owned}); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A withdrawn decision can still be revised, and the note of a revision that is not recorded does
+// not claim that it stands.
+func TestShapeRevisesWithdrawnDecision(t *testing.T) {
+	parallel(t)
+	for _, tc := range []struct {
+		name     string
+		why      string
+		notes    []string
+		recorded int
+	}{
+		{"stated", "the path needs no mention", nil, 2},
+		{"without why", "", []string{"- sourced decision 1: revises D1 without why, so this decision is not recorded"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, err := NewEvidence(t.TempDir(), shpSlug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sh := &shaping{ev: ev, stateDir: t.TempDir(), round: 1, probed: map[string]bool{"true": true},
+				probeTexts: map[string]string{"true": probeSucceeded},
+				ledger:     &decisionLedger{Decisions: []recordedDecision{{ID: "D1", Round: 1, Decision: "A", Withdrawn: true}}}}
+			_, _, refused, err := sh.decisionRecordGate([]sourcedDecision{{decision: "B", evidence: []string{"ran `true`"}, revises: "D1", why: tc.why}})
+			if err != nil || refused {
+				t.Fatalf("got refused %v, err %v, want neither", refused, err)
+			}
+			shpEq(t, "notes", strings.Join(sh.notes, "\n"), strings.Join(tc.notes, "\n"))
+			shpEq(t, "decisions", len(sh.ledger.Decisions), tc.recorded)
+		})
+	}
+}
+
+// A line that claims a withdrawn decision keeps its text and loses the identity, also when the same
+// submission recorded the revision of that decision.
+func TestNormalizeDropsWithdrawnIdentity(t *testing.T) {
+	parallel(t)
+	for _, tc := range []struct {
+		name      string
+		decisions []recordedDecision
+	}{
+		{"withdrawn", []recordedDecision{{ID: "D1", Round: 1, Decision: "A", Withdrawn: true}}},
+		{"withdrawn and revised", []recordedDecision{{ID: "D1", Round: 1, Decision: "A", Withdrawn: true, SupersededBy: "D2"}, {ID: "D2", Round: 1, Decision: "B", Revises: "D1", Why: "w"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sh := &shaping{ledger: &decisionLedger{Decisions: tc.decisions}}
+			got := sh.normalizeDecisionRounds("## Decisions\n- C (decision: D1, round 1) (constraint: d) (source: request)\n")
+			shpEq(t, "draft", got, "## Decisions\n- C (constraint: d) (source: request)\n")
+		})
+	}
+}

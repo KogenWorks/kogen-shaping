@@ -133,7 +133,13 @@ var evidenceMarkerRe = regexp.MustCompile(`\(evidence:[^)]*\)`)
 // Intent's file the directive prose names without either declaration. overlay supplies the
 // proposal of a package that is not yet on disk.
 func protectedHistoryProblems(root, slug, intentText string, overlay map[string][]byte) ([]string, error) {
-	var problems []string
+	problems, _, err := protectedHistory(root, slug, intentText, overlay)
+	return problems, err
+}
+
+// protectedHistory is protectedHistoryProblems, with the paths it refused as named without a
+// declaration.
+func protectedHistory(root, slug, intentText string, overlay map[string][]byte) (problems, undeclared []string, err error) {
 	replaced := map[string]bool{}
 	diff, err := (&project.Intent{Root: root, Slug: slug, Overlay: overlay}).ProtectedDiff()
 	if err != nil {
@@ -141,7 +147,7 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]
 	} else if diff != nil {
 		rows, err := replacementRows(diff)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, r := range rows {
 			replaced[r.Path] = true
@@ -149,11 +155,11 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]
 	}
 	hist, err := protectedHistoricalFiles(root, slug)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	kept, err := replacedOwnersCoverage(root, slug, replaced)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	retired := map[string]bool{}
 	for _, p := range standaloneRetirementPaths(intentText) {
@@ -167,12 +173,13 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]
 	for _, line := range proseDirectiveLines(intentText) {
 		for _, h := range hist {
 			if namesPath(line, h) && !replaced[h] && !retired[h] {
+				undeclared = append(undeclared, h)
 				problems = append(problems, fmt.Sprintf("%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \"This change retires %s.\"; if the text only cites it, name the Intent instead of the file; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is", h, h))
 			}
 		}
 	}
 	slices.Sort(problems)
-	return slices.Compact(problems), nil
+	return slices.Compact(problems), undeclared, nil
 }
 
 // replacedOwnersCoverage maps every file of an earlier Intent that has a replaced file, its own

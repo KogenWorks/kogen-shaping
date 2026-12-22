@@ -45,8 +45,9 @@ type lintGate struct {
 
 // packageLint is everything check_package found.
 type packageLint struct {
-	gates []lintGate
-	notes []string
+	gates      []lintGate
+	notes      []string
+	undeclared []string // the paths protected_history refused as named without a declaration
 }
 
 func (l *packageLint) add(gate string, lines ...string) {
@@ -248,10 +249,11 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 	out.add(scopeGate, sh.lintScope(merged, intent, scenarios)...)
 
 	text, _ := sh.lintText(merged, intentPath)
-	if histProblems, err := protectedHistoryProblems(sh.root, sh.slug, text, overlayOf(merged)); err != nil {
+	if histProblems, undeclared, err := protectedHistory(sh.root, sh.slug, text, overlayOf(merged)); err != nil {
 		return nil, err
 	} else {
 		out.add("protected_history", histProblems...)
+		out.undeclared = undeclared
 	}
 	if drProblems, err := designReferenceProblems(sh.root, text); err != nil {
 		return nil, err
