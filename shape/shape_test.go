@@ -156,6 +156,23 @@ func TestShapeSourceReceiptRecordsRequestAndRounds(t *testing.T) {
 	shpEq(t, "origin head", origin["head"], any(f.head()))
 }
 
+func TestShapeWritesIntoAnEmptyIntentFolder(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t, shpSubmit("c1", shpFiles()), shpAck("c2"))
+	folder := filepath.Join(f.Root, ".kogen/intents/is-even")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
+		t.Fatalf("got exit %d, err %v, want exit 0, no error", exit, err)
+	}
+	for _, name := range []string{"intent.md", "acceptance.feature"} {
+		if _, err := os.Stat(filepath.Join(folder, name)); err != nil {
+			t.Errorf("got %v, want %s in the folder", err, name)
+		}
+	}
+}
+
 func TestShapeRefusesWhatItCannotShape(t *testing.T) {
 	parallel(t)
 	t.Run("not initialized", func(t *testing.T) {

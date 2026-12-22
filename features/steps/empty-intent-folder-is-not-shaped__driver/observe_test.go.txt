@@ -1,0 +1,85 @@
+package shape
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// eifObs is what one run of the built standalone Shape command left behind.
+type eifObs struct {
+	Exit     int               `json:"exit"`
+	Error    string            `json:"error"`    // the error the command reports
+	Stderr   string            `json:"stderr"`   // for failure messages only
+	Requests int               `json:"requests"` // requests the scripted model received from the shaper
+	Files    map[string]string `json:"files"`    // the files of the Intent folder after the run
+	Package  map[string]string `json:"package"`  // the files of that folder the model submitted
+}
+
+// TestEmptyIntentFolderObservation runs the command EIF_BINARY on a scripted project. EIF_FILE
+// names a file the Intent folder holds before the run; without it the folder is empty. EIF_MODEL
+// is "package" for a model that submits a valid package; otherwise the model refuses each request.
+func TestEmptyIntentFolderObservation(t *testing.T) {
+	var steps []shpStep
+	if os.Getenv("EIF_MODEL") == "package" {
+		steps = []shpStep{shpSubmit("c1", shpFiles()), shpAck("c2")}
+	}
+	f := newShpFx(t, steps...)
+	folder := filepath.Join(f.Root, ".kogen", "intents", shpSlug)
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if name := os.Getenv("EIF_FILE"); name != "" {
+		f.write(".kogen/intents/"+shpSlug+"/"+name, "kept as it was\n")
+	}
+
+	cmd := exec.Command(os.Getenv("EIF_BINARY"), "--project", f.Root, "--slug", shpSlug, "--request", "-")
+	cmd.Dir, cmd.Env = f.Root, f.Env
+	cmd.Stdin = strings.NewReader("Add calc.is_even(n). Non-integers raise TypeError.")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exited *exec.ExitError
+	if err != nil && !errors.As(err, &exited) {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Error *string `json:"error"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("stdout %q: %v; stderr %s", stdout.String(), err, stderr.String())
+	}
+	obs := eifObs{Exit: cmd.ProcessState.ExitCode(), Stderr: stderr.String(), Requests: len(f.Prov.requests()), Files: map[string]string{}, Package: map[string]string{}}
+	if doc.Error != nil {
+		obs.Error = *doc.Error
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(folder, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs.Files[e.Name()] = string(b)
+	}
+	for _, file := range shpFiles()["files"].([]any) {
+		m := file.(map[string]any)
+		if name, ok := strings.CutPrefix(m["path"].(string), ".kogen/intents/"+shpSlug+"/"); ok {
+			obs.Package[name] = m["content"].(string)
+		}
+	}
+	b, err := json.Marshal(obs)
+	if err == nil {
+		err = os.WriteFile(os.Getenv("EIF_OUT"), b, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

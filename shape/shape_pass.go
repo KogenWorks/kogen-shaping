@@ -33,6 +33,16 @@ func shapingRecordDir(root, slug string) bool {
 	return err == nil && fi.IsDir()
 }
 
+// intentFolderExists reports whether the Intent folder has any entry. An empty folder counts
+// as absent: nothing was shaped into it.
+func intentFolderExists(root, slug string) (bool, error) {
+	entries, err := os.ReadDir(filepath.Join(root, project.IntentDir(slug)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return len(entries) > 0, err
+}
+
 // receiptRequestDigest is the digest of the request text the source receipt captured; empty
 // when the Intent has no receipt or its request cannot be read.
 func receiptRequestDigest(root, slug string) string {

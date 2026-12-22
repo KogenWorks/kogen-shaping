@@ -172,12 +172,12 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	hadRecord := shapingRecordDir(root, slug)
 	answering := false
 	dropRecord := false
-	if _, statErr := os.Stat(filepath.Join(root, project.IntentDir(slug))); errors.Is(statErr, fs.ErrNotExist) {
+	if exists, err := intentFolderExists(root, slug); err != nil {
+		return 0, err
+	} else if !exists {
 		if err := os.Remove(draftRefusalPath(root, slug)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return 0, err
 		}
-	} else if statErr != nil {
-		return 0, statErr
 	}
 
 	ev, err := NewEvidenceWithClock(stateDir, slug, in.Now)
@@ -241,7 +241,11 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		if err := os.Remove(filepath.Join(stateDir, questionsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return 0, err
 		}
-		if _, err := os.Stat(filepath.Join(root, project.IntentDir(slug))); err == nil {
+		exists, err := intentFolderExists(root, slug)
+		if err != nil {
+			return 0, err
+		}
+		if exists {
 			refusal, err := readDraftRefusal(root, slug)
 			if err != nil {
 				return 0, err

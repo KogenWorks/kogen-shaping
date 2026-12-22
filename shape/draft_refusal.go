@@ -120,7 +120,7 @@ func recoveryOwnedPaths(root, slug string, cfg *project.Config) (map[string]bool
 }
 
 // The local latch is independent of the draft contents and is reset when Shape starts
-// with no Intent directory.
+// with no Intent directory or an empty one.
 func draftRefusalPath(root, slug string) string {
 	return filepath.Join(root, ".kogen", "local", "shaping", slug, "not-ready.json")
 }

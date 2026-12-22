@@ -1,0 +1,51 @@
+{
+ "correct": {
+  "files": {
+   "shape/shape.go": {
+    "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -172,12 +172,14 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err\n \thadRecord := shapingRecordDir(root, slug)\n \tanswering := false\n \tdropRecord := false\n-\tif _, statErr := os.Stat(filepath.Join(root, project.IntentDir(slug))); errors.Is(statErr, fs.ErrNotExist) {\n+\thasIntent, err := intentFolderHeld(root, slug)\n+\tif err != nil {\n+\t\treturn 0, err\n+\t}\n+\tif !hasIntent {\n \t\tif err := os.Remove(draftRefusalPath(root, slug)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n \t\t\treturn 0, err\n \t\t}\n-\t} else if statErr != nil {\n-\t\treturn 0, statErr\n \t}\n \n \tev, err := NewEvidenceWithClock(stateDir, slug, in.Now)\n@@ -241,7 +243,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err\n \t\tif err := os.Remove(filepath.Join(stateDir, questionsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n \t\t\treturn 0, err\n \t\t}\n-\t\tif _, err := os.Stat(filepath.Join(root, project.IntentDir(slug))); err == nil {\n+\t\tif hasIntent {\n \t\t\trefusal, err := readDraftRefusal(root, slug)\n \t\t\tif err != nil {\n \t\t\t\treturn 0, err\n@@ -341,6 +343,21 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err\n \treturn sh.shape(ctx, st)\n }\n \n+// intentFolderHeld reports whether the Intent folder of slug holds anything. A folder without\n+// entries counts as absent.\n+func intentFolderHeld(root, slug string) (bool, error) {\n+\tdir := filepath.Join(root, project.IntentDir(slug))\n+\tinfo, err := os.Stat(dir)\n+\tif errors.Is(err, fs.ErrNotExist) {\n+\t\treturn false, nil\n+\t}\n+\tif err != nil || !info.IsDir() {\n+\t\treturn err == nil, err\n+\t}\n+\tentries, err := os.ReadDir(dir)\n+\treturn len(entries) > 0, err\n+}\n+\n // setupRetryPause is how long Shape waits after a failed initial setup before it runs the setup once more.\n const setupRetryPause = 10 * time.Second\n \n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "The check still only asks whether the folder exists",
+   "scenario": "With an empty Intent folder Shape asks the model",
+   "step": "Then empty-intent-folder-is-not-shaped: the model received a request",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -243,7 +243,7 @@\n \t\tif err := os.Remove(filepath.Join(stateDir, questionsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n \t\t\treturn 0, err\n \t\t}\n-\t\tif hasIntent {\n+\t\tif _, err := os.Stat(filepath.Join(root, project.IntentDir(slug))); err == nil {\n \t\t\trefusal, err := readDraftRefusal(root, slug)\n \t\t\tif err != nil {\n \t\t\t\treturn 0, err\n"
+    }
+   }
+  },
+  {
+   "name": "The folder that was empty is removed again after the run",
+   "scenario": "Shape finishes and writes the Intent into the folder that was empty",
+   "step": "Then empty-intent-folder-is-not-shaped: the exit code is 0",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -340,6 +340,9 @@\n \t\t\treturn 0, err\n \t\t}\n \t}\n+\tif !hasIntent {\n+\t\tdefer os.RemoveAll(filepath.Join(root, project.IntentDir(slug)))\n+\t}\n \treturn sh.shape(ctx, st)\n }\n \n"
+    }
+   }
+  },
+  {
+   "name": "Only a folder with intent.md counts as shaped",
+   "scenario": "A folder that holds another file but no intent.md is still refused",
+   "step": "Then empty-intent-folder-is-not-shaped: the error starts with \"intent/exists: is-even is already shaped\"",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -355,7 +355,11 @@\n \t\treturn err == nil, err\n \t}\n \tentries, err := os.ReadDir(dir)\n-\treturn len(entries) > 0, err\n+\tif len(entries) > 0 {\n+\t\t_, statErr := os.Stat(filepath.Join(root, project.IntentMDPath(slug)))\n+\t\treturn statErr == nil, err\n+\t}\n+\treturn false, err\n }\n \n // setupRetryPause is how long Shape waits after a failed initial setup before it runs the setup once more.\n"
+    }
+   }
+  },
+  {
+   "name": "Every folder counts as absent",
+   "scenario": "A folder that holds intent.md is still refused before any model request",
+   "step": "Then empty-intent-folder-is-not-shaped: the error starts with \"intent/exists: is-even is already shaped\"",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -355,7 +355,7 @@\n \t\treturn err == nil, err\n \t}\n \tentries, err := os.ReadDir(dir)\n-\treturn len(entries) > 0, err\n+\treturn len(entries) < 0, err\n }\n \n // setupRetryPause is how long Shape waits after a failed initial setup before it runs the setup once more.\n"
+    }
+   }
+  }
+ ]
+}
