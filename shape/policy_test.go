@@ -56,6 +56,9 @@ func TestShaperPolicyRequest(t *testing.T) {
 	if req["instructions"] != ShaperInstructions() {
 		t.Fatal("request did not use local instructions")
 	}
+	if !strings.Contains(req["instructions"].(string), "\n"+goldenFilesBullet+"\n") {
+		t.Error("first shaper request misses the golden files bullet")
+	}
 	got, _ := json.Marshal(req["tools"])
 	names := append((&shaping{}).mainTools(), ProposeFilesTool, CheckPackageTool, SubmitTool)
 	want, _ := json.Marshal(ShaperToolDefinitions(names...))
@@ -136,6 +139,18 @@ func TestRenderedDecisionAndControlsGuidance(t *testing.T) {
 	}
 	if !strings.Contains(externalNote, "A command this external session ran is no evidence of a submitted decision; cite the files read and put what the command showed in the decision's uncertainty.") {
 		t.Error("external note missing evidence rule")
+	}
+}
+
+const goldenFilesBullet = "- Golden files. When the requested behavior changes bytes that an existing golden, snapshot or recorded output pins, regenerating those files is part of the change, also when the request's scope list says that every other file is out of scope. Name the files and the command that regenerates them in the Intent's scope and in a Decision, and have Build change nothing else in them. Only a request line that names such a file keeps it unchanged. Do not design around a golden: a value the request adds to a persisted or printed form is added to that form itself, not only on a path that no golden reads. Do not ask the caller about it."
+
+func TestShaperPolicyGoldenFilesGuidance(t *testing.T) {
+	text := ShaperInstructions()
+	if got := strings.Count(text, goldenFilesBullet); got != 1 {
+		t.Fatalf("golden files bullet: got %d copies, want 1", got)
+	}
+	if !strings.Contains(text, "\n"+goldenFilesBullet+"\n- Retired paths and checks.") {
+		t.Error("golden files bullet is not one line directly before the retired paths bullet")
 	}
 }
 
