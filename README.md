@@ -78,6 +78,15 @@ manifest path and digest, verified again. One flag without the other, or a diges
 64 lowercase hex characters, is a usage error (exit 2) naming both flags; a bad bundle is a
 typed `shape/evidence_*` refusal (exit 1). Without the two flags nothing changes.
 
+## Checking a request on its own
+
+`shape.CheckRequestText` takes a project folder and a request text, for a caller such as a
+command line, as advice before submitting. It runs the model-free request check first and
+returns its findings without asking a model. Otherwise the project's shape role reads the files
+read-only and reports pairs of request lines that contradict each other, with their line
+numbers and the reason. A model failure or an invalid answer is an error, not an empty result.
+Evidence stays in `.kogen/local/request-checks/`. `kogen intent shape` does not call it.
+
 ## Studio rules
 
 When the project has `.kogen/studio-rules.yaml`, Shape loads the scoped Studio rule snapshot with kogen-coordinator's

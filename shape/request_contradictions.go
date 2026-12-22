@@ -8,10 +8,11 @@ import (
 	"github.com/KogenAI/kogen-loop/sys"
 )
 
-// requestContradictions keeps only pairs of complete, verbatim request lines.
-func requestContradictions(args map[string]any, request string) []string {
+// requestContradictionPairs is the one filter of Shape and CheckRequestText: it keeps only pairs
+// of complete, verbatim request lines.
+func requestContradictionPairs(args map[string]any, request string) []RequestContradiction {
 	entries, _ := args["request_contradictions"].([]any)
-	var problems []string
+	var pairs []RequestContradiction
 	lines := strings.Split(request, "\n")
 	for _, entry := range entries {
 		m, _ := entry.(map[string]any)
@@ -21,9 +22,22 @@ func requestContradictions(args map[string]any, request string) []string {
 		}
 		first, firstOK := quotes[0].(string)
 		second, secondOK := quotes[1].(string)
-		if firstOK && secondOK && first != "" && second != "" && slices.Contains(lines, first) && slices.Contains(lines, second) {
-			problems = append(problems, fmt.Sprintf("Request contradiction: %q and %q | why: %s", first, second, textOf(m["why"])))
+		if !firstOK || !secondOK || first == "" || second == "" {
+			continue
 		}
+		i, j := slices.Index(lines, first), slices.Index(lines, second)
+		if i >= 0 && j >= 0 {
+			pairs = append(pairs, RequestContradiction{First: first, Second: second, FirstLine: i + 1, SecondLine: j + 1, Why: textOf(m["why"])})
+		}
+	}
+	return pairs
+}
+
+// requestContradictions are the refusal lines of Shape, one per kept pair.
+func requestContradictions(args map[string]any, request string) []string {
+	var problems []string
+	for _, c := range requestContradictionPairs(args, request) {
+		problems = append(problems, fmt.Sprintf("Request contradiction: %q and %q | why: %s", c.First, c.Second, c.Why))
 	}
 	return problems
 }

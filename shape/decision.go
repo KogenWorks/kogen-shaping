@@ -62,16 +62,22 @@ func decisionSchema() map[string]any {
 		"additionalProperties": false,
 	}
 	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{"items": map[string]any{"type": "array", "items": item}, "request_contradictions": map[string]any{
-			"type": []any{"array", "null"}, "items": map[string]any{
-				"type": "object", "properties": map[string]any{
-					"request_quotes": map[string]any{"type": "array", "items": s, "minItems": 2, "maxItems": 2}, "why": s,
-				}, "required": []any{"request_quotes", "why"}, "additionalProperties": false,
-			},
-		}},
+		"type":                 "object",
+		"properties":           map[string]any{"items": map[string]any{"type": "array", "items": item}, "request_contradictions": requestContradictionsSchema()},
 		"required":             []any{"items", "request_contradictions"},
 		"additionalProperties": false,
+	}
+}
+
+// requestContradictionsSchema is the form of request_contradictions in an answer.
+func requestContradictionsSchema() map[string]any {
+	s := map[string]any{"type": "string"}
+	return map[string]any{
+		"type": []any{"array", "null"}, "items": map[string]any{
+			"type": "object", "properties": map[string]any{
+				"request_quotes": map[string]any{"type": "array", "items": s, "minItems": 2, "maxItems": 2}, "why": s,
+			}, "required": []any{"request_quotes", "why"}, "additionalProperties": false,
+		},
 	}
 }
 
