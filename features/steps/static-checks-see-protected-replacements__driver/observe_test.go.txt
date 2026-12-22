@@ -31,21 +31,23 @@ func scsprErrText(err error) string {
 	return msg
 }
 
-func scsprAlphaScript(target, startsLog, baseLog string) string {
+// scsprAlphaScript records in baseLog whether a run saw target absent, with its original content
+// (only a base run does while the package replaces it) or with other content.
+func scsprAlphaScript(target, before, startsLog, baseLog string) string {
 	return fmt.Sprintf(`#!/bin/sh
 echo start >> '%[2]s'
 if [ ! -f '%[1]s' ]; then
   echo absent >> '%[3]s'
   exit 0
 fi
-echo present >> '%[3]s'
+if [ "$(cat '%[1]s')" = '%[4]s' ]; then echo original >> '%[3]s'; else echo present >> '%[3]s'; fi
 count=$(grep -c 'Alpha' '%[1]s' || true)
 if [ "$count" -ge 2 ]; then
   echo "%[1]s:2:2 String \"Alpha\" appears ${count} times"
   exit 1
 fi
 exit 0
-`, target, startsLog, baseLog)
+`, target, startsLog, baseLog, strings.TrimSuffix(before, "\n"))
 }
 
 func scsprAddEarlierIntent(write func(string, string), target, before string) {
@@ -105,7 +107,7 @@ func TestStaticChecksSeeProtectedReplacementsObservation(t *testing.T) {
 		baseLog := filepath.Join(f.Aux, "base.log")
 		scsprAddEarlierIntent(f.write, target, beforeText)
 		if scriptBody == "" {
-			scriptBody = scsprAlphaScript(target, startsLog, baseLog)
+			scriptBody = scsprAlphaScript(target, beforeText, startsLog, baseLog)
 		} else {
 			scriptBody = fmt.Sprintf("#!/bin/sh\necho start >> '%s'\n%s\n", startsLog, scriptBody)
 		}
@@ -164,7 +166,7 @@ func TestStaticChecksSeeProtectedReplacementsObservation(t *testing.T) {
 		"round1_check_name":     r1CheckName,
 		"round1_check_status":   r1CheckStatus,
 		"round1_base_log":       r1BaseLog,
-		"round1_base_passed":    strings.Contains(r1BaseLog, "absent\n"),
+		"round1_base_passed":    strings.Contains(r1BaseLog, "original\n") && !strings.Contains(r1BaseLog, "absent\n"),
 		"round1_checkout_bytes": r1Checkout,
 		"round2_exit":           exit2,
 		"round2_error":          scsprErrText(err2),
@@ -181,7 +183,7 @@ func TestStaticChecksSeeProtectedReplacementsObservation(t *testing.T) {
 	remStarts := filepath.Join(fRem.Aux, "starts.log")
 	remBase := filepath.Join(fRem.Aux, "base.log")
 	scsprAddEarlierIntent(fRem.write, target, beforeText)
-	fRem.write("check.sh", scsprAlphaScript(target, remStarts, remBase))
+	fRem.write("check.sh", scsprAlphaScript(target, beforeText, remStarts, remBase))
 	if err := os.Chmod(filepath.Join(fRem.Root, "check.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +246,7 @@ func TestStaticChecksSeeProtectedReplacementsObservation(t *testing.T) {
 	appStarts := filepath.Join(fApp.Aux, "starts.log")
 	appBase := filepath.Join(fApp.Aux, "base.log")
 	scsprAddEarlierIntent(fApp.write, target, beforeText)
-	fApp.write("check.sh", scsprAlphaScript(target, appStarts, appBase))
+	fApp.write("check.sh", scsprAlphaScript(target, beforeText, appStarts, appBase))
 	if err := os.Chmod(filepath.Join(fApp.Root, "check.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +280,7 @@ func TestStaticChecksSeeProtectedReplacementsObservation(t *testing.T) {
 	badStarts := filepath.Join(fBad.Aux, "starts.log")
 	badBase := filepath.Join(fBad.Aux, "base.log")
 	scsprAddEarlierIntent(fBad.write, target, beforeText)
-	fBad.write("check.sh", scsprAlphaScript(target, badStarts, badBase))
+	fBad.write("check.sh", scsprAlphaScript(target, beforeText, badStarts, badBase))
 	if err := os.Chmod(filepath.Join(fBad.Root, "check.sh"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,269 @@
+package shape
+
+// Acceptance driver of static-base-run-keeps-replaced-files. The steps file compiles it into the
+// shape package's tests through a Go overlay. Each case shapes (or approves) a scripted package in
+// a temporary project whose one check script records what it sees, and the observations are written
+// as JSON to SBRK_OUT.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	sbrkSlug     = "new"
+	sbrkReplaced = "features/steps/old__driver/observe.cjs"
+	sbrkAdded    = "features/steps/new__driver/collect.exs"
+	sbrkOriginal = "module.exports = 'original';\n"
+	sbrkValid    = "module.exports = 'replacement';\n"
+	sbrkThree    = "Alpha\nAlpha\nAlpha\n"
+	sbrkOne      = "Alpha\n"
+	sbrkMissing  = "Cannot find module './old__driver/observe.cjs'"
+)
+
+// sbrkSeen is what one run of the check script saw.
+type sbrkSeen struct {
+	Check    string `json:"check"`
+	Replaced string `json:"replaced"` // original, replacement, other or absent
+	Mode     string `json:"mode"`     // executable, plain or absent
+	Added    string `json:"added"`    // present or absent
+}
+
+type sbrkObs struct {
+	Exit      int        `json:"exit"`
+	Error     string     `json:"error"`
+	Published bool       `json:"published"`
+	Refusal   string     `json:"refusal"`
+	Status    string     `json:"status"`
+	Runs      []sbrkSeen `json:"runs"`
+	Progress  string     `json:"progress"`
+	Checkout  bool       `json:"checkout_unchanged"`
+}
+
+func sbrkErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	if e, ok := sys.AsError(err); ok {
+		text += "\n" + e.Detail + "\n" + strings.Join(e.Lines, "\n")
+	}
+	return text
+}
+
+// sbrkScript is the check: it records what it sees, then fails with exit 2 naming the file it
+// objects to when the replaced helper is missing or either driver file holds Alpha three times.
+func sbrkScript(t *testing.T, aux, replacement string) string {
+	t.Helper()
+	for name, content := range map[string]string{"original": sbrkOriginal, "replacement": replacement} {
+		if err := os.WriteFile(filepath.Join(aux, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return fmt.Sprintf(`#!/bin/sh
+old='%[1]s'
+new='%[2]s'
+aux='%[3]s'
+if [ ! -f "$old" ]; then seen=absent; mode=absent
+else
+  if cmp -s "$old" "$aux/original"; then seen=original
+  elif cmp -s "$old" "$aux/replacement"; then seen=replacement
+  else seen=other; fi
+  if [ -x "$old" ]; then mode=executable; else mode=plain; fi
+fi
+if [ -f "$new" ]; then added=present; else added=absent; fi
+echo "${1:-check} $seen $mode $added" >> "$aux/seen.log"
+if [ ! -f "$old" ]; then echo "$old: %[4]s"; exit 2; fi
+for file in "$new" "$old"; do
+  if [ -f "$file" ] && [ "$(grep -c Alpha "$file")" -ge 3 ]; then echo "$file: Alpha appears 3 times"; exit 2; fi
+done
+exit 0
+`, sbrkReplaced, sbrkAdded, aux, sbrkMissing)
+}
+
+func sbrkRuns(aux string) []sbrkSeen {
+	runs := []sbrkSeen{}
+	b, _ := os.ReadFile(filepath.Join(aux, "seen.log"))
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if f := strings.Fields(line); len(f) == 4 {
+			runs = append(runs, sbrkSeen{f[0], f[1], f[2], f[3]})
+		}
+	}
+	return runs
+}
+
+// sbrkEarlier writes the earlier Intent that owns the executable tracked helper, and the check.
+func sbrkEarlier(t *testing.T, root string, write func(string, string), aux, replacement string) {
+	t.Helper()
+	write(".kogen/intents/old/intent.md", "# Old helper\n\nSlug: old\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/old/acceptance.feature\n- "+sbrkReplaced+"\n\nOld helper.\n\n## Decisions\n- Keep the helper. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old helper: test (scenario)\n\n## Feasibility\n- none\n")
+	write(".kogen/intents/old/acceptance.feature", "Feature: Old\n  Scenario: Check\n    Then old: check\n")
+	write(sbrkReplaced, sbrkOriginal)
+	write("check.sh", sbrkScript(t, aux, replacement))
+	if err := os.Chmod(filepath.Join(root, sbrkReplaced), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sbrkOwn(text string) string { return strings.ReplaceAll(text, "is-even", sbrkSlug) }
+
+// sbrkPackage is the scripted package: it adds collect.exs and, with a nonempty replacement,
+// replaces the earlier Intent's helper.
+func sbrkPackage(replacement, added string) map[string]any {
+	intent := strings.Replace(sbrkOwn(shpScopedIntentMD), "- features/steps/new__steps.js\n", "- features/steps/new__steps.js\n- "+sbrkAdded+"\n", 1)
+	files := []any{
+		map[string]any{"path": project.FeaturePath(sbrkSlug), "content": sbrkOwn(shpFeature)},
+		map[string]any{"path": "features/steps/new__steps.js", "content": sbrkOwn(shpSteps)},
+		map[string]any{"path": sbrkAdded, "content": added},
+	}
+	if replacement != "" {
+		intent = strings.Replace(intent, "returns True for even integers.\n", "returns True for even integers.\n\nUpdate "+sbrkReplaced+".\n", 1)
+		files = append(files, map[string]any{"path": sbrkReplaced, "content": replacement})
+	}
+	return map[string]any{"files": append([]any{map[string]any{"path": project.IntentMDPath(sbrkSlug), "content": intent}}, files...)}
+}
+
+type sbrkCase struct {
+	replacement, added string
+	again              bool // a second configured check runs the same script after the first
+	// stored is a base result on disk before the run, keyed by the tree without these paths.
+	stored        bool
+	storedWithout string
+}
+
+// sbrkStoredTree is the key of a stored base result: the committed files except one path.
+func sbrkStoredTree(f *shpFx, except string) string {
+	h := sha256.New()
+	for _, entry := range strings.Split(f.git("ls-tree", "-r", "-z", "HEAD"), "\x00") {
+		meta, path, ok := strings.Cut(entry, "\t")
+		if ok && path != except {
+			fmt.Fprintf(h, "%s %s\x00", meta, path)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func sbrkShape(t *testing.T, c sbrkCase) sbrkObs {
+	t.Helper()
+	ack := map[string]any{"files": []any{map[string]any{"path": project.FeaturePath(sbrkSlug), "content": sbrkOwn(shpFeature)}}}
+	f := newShpFx(t, shpSubmit("s1", sbrkPackage(c.replacement, c.added)), shpSubmit("s2", ack))
+	report := filepath.Join(f.Aux, "report")
+	b, err := os.ReadFile(report)
+	if err == nil {
+		err = os.WriteFile(report, []byte(sbrkOwn(string(b))), 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := "    - name: check\n      run: sh check.sh\n"
+	if c.again {
+		checks += "    - name: again\n      run: sh check.sh again\n"
+	}
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks:\n"+checks+"  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+	sbrkEarlier(t, f.Root, f.write, f.Aux, c.replacement)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier Intent and check")
+	if c.stored {
+		record, err := json.Marshal(map[string]any{"version": 1, "entries": []any{map[string]any{
+			"name": "check", "run": "sh check.sh", "tree": sbrkStoredTree(f, c.storedWithout), "status": 2, "output": sbrkMissing + "\n"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write(".kogen/local/static-base/"+sbrkSlug+".json", string(record)+"\n")
+	}
+	exit, err := f.shapeAs(sbrkSlug, "Add calc.is_even(n). Non-integers raise TypeError.")
+	obs := sbrkObs{Exit: exit, Error: sbrkErr(err), Published: exit == 0 && err == nil && f.exists(project.IntentMDPath(sbrkSlug)),
+		Runs: sbrkRuns(f.Aux), Progress: f.Stderr.String(), Checkout: f.read(sbrkReplaced) == sbrkOriginal}
+	for _, req := range shpShaperRequests(f.Prov.requests()) {
+		if out, ok := shpOutputs(req)["s1"]; ok {
+			obs.Refusal = out
+			break
+		}
+	}
+	events, _ := os.ReadFile(filepath.Join(f.Root, ".kogen/local/shaping", sbrkSlug, "events.ndjson"))
+	for _, line := range strings.Split(string(events), "\n") {
+		var ev struct {
+			Event  string `json:"event"`
+			Checks []struct {
+				Status string `json:"status"`
+			} `json:"checks"`
+		}
+		if json.Unmarshal([]byte(line), &ev) == nil && ev.Event == "static_checks" && len(ev.Checks) > 0 {
+			obs.Status = ev.Checks[0].Status
+			break
+		}
+	}
+	return obs
+}
+
+// sbrkTimedOut is sbrkShape with every failing run of the check reported as a timeout.
+func sbrkTimedOut(t *testing.T, c sbrkCase) sbrkObs {
+	t.Helper()
+	real := staticRunCommand
+	defer func() { staticRunCommand = real }()
+	staticRunCommand = func(ctx context.Context, s *sys.Session, command, dir string, opts sys.Options) (sys.Result, error) {
+		res, err := real(ctx, s, command, dir, opts)
+		if err == nil && res.Status == 2 {
+			res.Status, res.TimedOut = 137, true
+		}
+		return res, err
+	}
+	return sbrkShape(t, c)
+}
+
+// sbrkApprove approves a package on disk that has no recorded static result.
+func sbrkApprove(t *testing.T) sbrkObs {
+	t.Helper()
+	f := staticFx(t, "    - name: check\n      run: sh check.sh\n")
+	sbrkEarlier(t, f.Root, f.write, f.Aux, sbrkValid)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier Intent and check")
+	f.write(project.IntentMDPath(approveSlug), strings.Replace(approveIntentMD, "- features/steps/fixture_steps.js\n", "- features/steps/fixture_steps.js\n- "+sbrkAdded+"\n", 1))
+	f.write(sbrkAdded, sbrkThree)
+	rows, err := json.Marshal([]map[string]string{{
+		"path":   sbrkReplaced,
+		"before": base64.StdEncoding.EncodeToString([]byte(sbrkOriginal)),
+		"after":  base64.StdEncoding.EncodeToString([]byte(sbrkValid)),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(".kogen/intents/"+approveSlug+"/protected-changes.json", string(rows)+"\n")
+	exit, out, err := f.approve(ApproveInput{Hash: f.sha(), By: "Fixture"})
+	_, missing := os.Stat(project.ApprovalPath(f.Root, approveSlug))
+	return sbrkObs{Exit: exit, Error: sbrkErr(err), Published: missing == nil, Refusal: sbrkErr(err),
+		Runs: sbrkRuns(f.Aux), Progress: out, Checkout: f.read(sbrkReplaced) == sbrkOriginal}
+}
+
+func TestStaticBaseRunKeepsReplacedFilesObservation(t *testing.T) {
+	path := os.Getenv("SBRK_OUT")
+	if path == "" {
+		t.Fatal("SBRK_OUT must be set")
+	}
+	out := map[string]sbrkObs{
+		"added":       sbrkShape(t, sbrkCase{replacement: sbrkValid, added: sbrkThree}),
+		"again":       sbrkShape(t, sbrkCase{replacement: sbrkValid, added: sbrkThree, again: true}),
+		"replacement": sbrkShape(t, sbrkCase{replacement: sbrkThree, added: sbrkOne}),
+		"stored":      sbrkShape(t, sbrkCase{replacement: sbrkValid, added: sbrkThree, stored: true, storedWithout: sbrkReplaced}),
+		"plain":       sbrkShape(t, sbrkCase{added: sbrkThree, stored: true}),
+		"timeout":     sbrkTimedOut(t, sbrkCase{replacement: sbrkValid, added: sbrkThree}),
+		"approve":     sbrkApprove(t),
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err == nil {
+		err = os.WriteFile(path, b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

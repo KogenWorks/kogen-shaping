@@ -1,0 +1,81 @@
+{
+  "correct": {
+    "files": {
+      "shape/static.go": {
+        "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -346,16 +346,16 @@\n \treturn slices.Compact(files), nil\n }\n \n-// baseTreeID identifies what a base run sees: the files of the candidate tree without the shaped\n-// files, by mode, object and path. It is a pure function of that content.\n-func (g *staticGateRunner) baseTreeID(tree string, shapedPaths []string) (string, error) {\n+// baseTreeID identifies what a base run sees: the files of the candidate tree without the files the\n+// package adds, by mode, object and path. It is a pure function of that content.\n+func (g *staticGateRunner) baseTreeID(tree string, addedPaths []string) (string, error) {\n \tentries, err := g.repo.TreeEntries(tree)\n \tif err != nil {\n \t\treturn \"\", err\n \t}\n \th := sha256.New()\n \tfor _, e := range entries {\n-\t\tif slices.Contains(shapedPaths, e.Path) {\n+\t\tif slices.Contains(addedPaths, e.Path) {\n \t\t\tcontinue\n \t\t}\n \t\tfmt.Fprintf(h, \"%s %s %s %s\\x00\", e.Mode, e.Type, e.Object, e.Path)\n@@ -455,11 +455,17 @@\n \treturn out, nil\n }\n \n-// without runs fn with the shaped files removed from dir (empty folders stay), then writes them\n-// back with their bytes and mode and verifies their SHA-256.\n-func without(dir string, shaped []shapedCopy, fn func() error) error {\n+// without runs fn with the shaped files removed from dir (empty folders stay) and the replaced ones\n+// as they were before the package, then writes the shaped files back with their bytes and mode and\n+// verifies their SHA-256.\n+func without(dir string, shaped []shapedCopy, replaced []replacedFile, fn func() error) error {\n \tfor _, f := range shaped {\n \t\tif err := os.Remove(filepath.Join(dir, f.path)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n+\t\t\treturn err\n+\t\t}\n+\t}\n+\tfor _, o := range replaced {\n+\t\tif err := o.putBack(); err != nil {\n \t\t\treturn err\n \t\t}\n \t}\n@@ -469,6 +475,10 @@\n \tfor _, f := range shaped {\n \t\tfile := filepath.Join(dir, f.path)\n \t\tif err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {\n+\t\t\terrs = append(errs, err)\n+\t\t\tcontinue\n+\t\t}\n+\t\tif err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {\n \t\t\terrs = append(errs, err)\n \t\t\tcontinue\n \t\t}\n@@ -844,8 +854,12 @@\n \tif err != nil {\n \t\treturn nil, err\n \t}\n+\tvar replacedPaths []string\n+\tfor _, o := range replaced {\n+\t\treplacedPaths = append(replacedPaths, o.path)\n+\t}\n \tif len(replaced) > 0 {\n-\t\tpaths = append(slices.Clone(paths), replaced...)\n+\t\tpaths = append(slices.Clone(paths), replacedPaths...)\n \t\tsort.Strings(paths)\n \t\tpaths = slices.Compact(paths)\n \t}\n@@ -854,8 +868,12 @@\n \t\treturn nil, err\n \t}\n \tshapedPaths := make([]string, len(shaped))\n+\tvar addedPaths []string // the shaped files a base run does not see\n \tfor i, f := range shaped {\n \t\tshapedPaths[i] = f.path\n+\t\tif !slices.Contains(replacedPaths, f.path) {\n+\t\t\taddedPaths = append(addedPaths, f.path)\n+\t\t}\n \t\trun.Files = append(run.Files, staticFile{f.path, f.sum})\n \t}\n \tvar others []string\n@@ -889,14 +907,14 @@\n \t\t}\n \t\tif baseTree == \"\" {\n \t\t\tvar err error\n-\t\t\tif baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {\n+\t\t\tif baseTree, err = g.baseTreeID(tree, addedPaths); err != nil {\n \t\t\t\treturn err\n \t\t\t}\n \t\t}\n \t\tbaseline, baseReused := g.base.lookup(c.Name, c.Run, baseTree)\n \t\tif !baseReused {\n \t\t\tbaseStart := time.Now()\n-\t\t\tif err := without(dir, shaped, func() (err error) {\n+\t\t\tif err := without(dir, shaped, replaced, func() (err error) {\n \t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n \t\t\t\treturn err\n \t\t\t}); err != nil {\n@@ -994,7 +1012,7 @@\n \t\t\tif res.TimedOut {\n \t\t\t\tif baseTree == \"\" {\n \t\t\t\t\tvar err error\n-\t\t\t\t\tif baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {\n+\t\t\t\t\tif baseTree, err = g.baseTreeID(tree, addedPaths); err != nil {\n \t\t\t\t\t\treturn nil, err\n \t\t\t\t\t}\n \t\t\t\t}\n@@ -1002,7 +1020,7 @@\n \t\t\t\tif !baseReused {\n \t\t\t\t\tbaseStart := time.Now()\n \t\t\t\t\tbaseShapingStart := g.shapingNow()\n-\t\t\t\t\tif err := without(dir, shaped, func() (err error) {\n+\t\t\t\t\tif err := without(dir, shaped, replaced, func() (err error) {\n \t\t\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n \t\t\t\t\t\treturn err\n \t\t\t\t\t}); err != nil {\n@@ -1070,40 +1088,52 @@\n \treturn paths, contents\n }\n \n+// replacedFile is a replaced path as the prepared copy held it before the replacement.\n+type replacedFile struct {\n+\tpath    string\n+\ttarget  string\n+\tcontent []byte\n+\tmode    fs.FileMode\n+\tlink    string\n+\tkind    int // 0 absent, 1 regular, 2 symlink\n+}\n+\n+// putBack makes the path what the copy held before the replacement.\n+func (o replacedFile) putBack() error {\n+\tif err := os.Remove(o.target); err != nil && !errors.Is(err, fs.ErrNotExist) {\n+\t\treturn err\n+\t}\n+\tif o.kind == 0 {\n+\t\treturn nil\n+\t}\n+\tif err := os.MkdirAll(filepath.Dir(o.target), 0o755); err != nil {\n+\t\treturn err\n+\t}\n+\tif o.kind == 2 {\n+\t\treturn os.Symlink(o.link, o.target)\n+\t}\n+\tif err := os.WriteFile(o.target, o.content, o.mode); err != nil {\n+\t\treturn err\n+\t}\n+\treturn os.Chmod(o.target, o.mode)\n+}\n+\n // applyReplacements writes every replacement row into the prepared copy and returns the replaced\n-// paths and a restore that puts each path back as the copy held it. restore is always callable.\n-func (g *staticGateRunner) applyReplacements(dir string) ([]string, func(), error) {\n-\ttype original struct {\n-\t\ttarget  string\n-\t\tcontent []byte\n-\t\tmode    fs.FileMode\n-\t\tlink    string\n-\t\tkind    int // 0 absent, 1 regular, 2 symlink\n-\t}\n-\tvar saved []original\n+// files and a restore that puts each path back as the copy held it. restore is always callable.\n+func (g *staticGateRunner) applyReplacements(dir string) ([]replacedFile, func(), error) {\n+\tvar saved []replacedFile\n \trestore := func() {\n \t\tfor i := len(saved) - 1; i >= 0; i-- {\n-\t\t\to := saved[i]\n-\t\t\t_ = os.Remove(o.target)\n-\t\t\tswitch o.kind {\n-\t\t\tcase 1:\n-\t\t\t\t_ = os.MkdirAll(filepath.Dir(o.target), 0o755)\n-\t\t\t\tif os.WriteFile(o.target, o.content, o.mode) == nil {\n-\t\t\t\t\t_ = os.Chmod(o.target, o.mode)\n-\t\t\t\t}\n-\t\t\tcase 2:\n-\t\t\t\t_ = os.Symlink(o.link, o.target)\n-\t\t\t}\n+\t\t\t_ = saved[i].putBack()\n \t\t}\n \t}\n \tpaths, contents := g.decodedReplacements()\n-\tvar applied []string\n \tfor i, p := range paths {\n \t\ttarget, err := copyTarget(dir, p)\n \t\tif err != nil {\n \t\t\treturn nil, restore, err\n \t\t}\n-\t\to := original{target: target}\n+\t\to := replacedFile{path: p, target: target}\n \t\tif fi, err := os.Lstat(target); err == nil {\n \t\t\tswitch {\n \t\t\tcase fi.Mode().IsRegular():\n@@ -1139,9 +1169,8 @@\n \t\tif err := os.Chmod(target, mode); err != nil {\n \t\t\treturn nil, restore, err\n \t\t}\n-\t\tapplied = append(applied, p)\n-\t}\n-\treturn applied, restore, nil\n+\t}\n+\treturn saved, restore, nil\n }\n \n func listOr(items []string, none string) string {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "base-run-misses-replaced-file",
+      "scenario": "A failure of an added file is refused although the package replaces an earlier file",
+      "step": "Then static-base-run-keeps-replaced-files: the static checks refuse the submission naming only \"features/steps/new__driver/collect.exs\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -461,11 +461,6 @@\n func without(dir string, shaped []shapedCopy, replaced []replacedFile, fn func() error) error {\n \tfor _, f := range shaped {\n \t\tif err := os.Remove(filepath.Join(dir, f.path)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n-\t\t\treturn err\n-\t\t}\n-\t}\n-\tfor _, o := range replaced {\n-\t\tif err := o.putBack(); err != nil {\n \t\t\treturn err\n \t\t}\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "base-run-loses-original-mode",
+      "scenario": "A failure of an added file is refused although the package replaces an earlier file",
+      "step": "And static-base-run-keeps-replaced-files: the base run saw the replaced file with its original bytes and as \"executable\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -466,6 +466,11 @@\n \t}\n \tfor _, o := range replaced {\n \t\tif err := o.putBack(); err != nil {\n+\t\t\treturn err\n+\t\t}\n+\t}\n+\tfor _, o := range replaced {\n+\t\tif err := os.Chmod(o.target, 0o644); err != nil {\n \t\t\treturn err\n \t\t}\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "replacement-not-back-after-base-run",
+      "scenario": "The next check sees the files of the package again after a base run",
+      "step": "Then static-base-run-keeps-replaced-files: after the first base run the second check saw the replaced file as \"replacement\" and the added file as \"present\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -473,6 +473,9 @@\n \tvar errs []error\n \terrs = append(errs, runErr)\n \tfor _, f := range shaped {\n+\t\tif slices.ContainsFunc(replaced, func(o replacedFile) bool { return o.path == f.path }) {\n+\t\t\tcontinue\n+\t\t}\n \t\tfile := filepath.Join(dir, f.path)\n \t\tif err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {\n \t\t\terrs = append(errs, err)\n"
+        }
+      }
+    },
+    {
+      "name": "base-run-keeps-the-replacement",
+      "scenario": "A failure that only the replacement causes is refused naming the replaced file",
+      "step": "Then static-base-run-keeps-replaced-files: the static checks refuse the submission naming only \"features/steps/old__driver/observe.cjs\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -464,9 +464,11 @@\n \t\t\treturn err\n \t\t}\n \t}\n-\tfor _, o := range replaced {\n-\t\tif err := o.putBack(); err != nil {\n-\t\t\treturn err\n+\tfor _, f := range shaped {\n+\t\tif slices.ContainsFunc(replaced, func(o replacedFile) bool { return o.path == f.path }) {\n+\t\t\tif err := os.WriteFile(filepath.Join(dir, f.path), f.content, f.mode); err != nil {\n+\t\t\t\treturn err\n+\t\t\t}\n \t\t}\n \t}\n \trunErr := fn()\n"
+        }
+      }
+    },
+    {
+      "name": "old-base-result-reused",
+      "scenario": "A base result stored under the old rule is not reused for a package with a replaced file",
+      "step": "Then static-base-run-keeps-replaced-files: the static checks refuse the submission naming only \"features/steps/new__driver/collect.exs\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -907,7 +907,7 @@\n \t\t}\n \t\tif baseTree == \"\" {\n \t\t\tvar err error\n-\t\t\tif baseTree, err = g.baseTreeID(tree, addedPaths); err != nil {\n+\t\t\tif baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {\n \t\t\t\treturn err\n \t\t\t}\n \t\t}\n@@ -1012,7 +1012,7 @@\n \t\t\tif res.TimedOut {\n \t\t\t\tif baseTree == \"\" {\n \t\t\t\t\tvar err error\n-\t\t\t\t\tif baseTree, err = g.baseTreeID(tree, addedPaths); err != nil {\n+\t\t\t\t\tif baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {\n \t\t\t\t\t\treturn nil, err\n \t\t\t\t\t}\n \t\t\t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "timed-out-base-run-misses-replaced-file",
+      "scenario": "The base run after a timed-out check sees the original file",
+      "step": "Then static-base-run-keeps-replaced-files: the submission is refused with \"Static check check timed out after 120 s, alone and beside other checks\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -1020,7 +1020,7 @@\n \t\t\t\tif !baseReused {\n \t\t\t\t\tbaseStart := time.Now()\n \t\t\t\t\tbaseShapingStart := g.shapingNow()\n-\t\t\t\t\tif err := without(dir, shaped, replaced, func() (err error) {\n+\t\t\t\t\tif err := without(dir, shaped, nil, func() (err error) {\n \t\t\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n \t\t\t\t\t\treturn err\n \t\t\t\t\t}); err != nil {\n"
+        }
+      }
+    },
+    {
+      "name": "approval-base-run-misses-replaced-file",
+      "scenario": "Approval without a recorded static result refuses the same package",
+      "step": "Then static-base-run-keeps-replaced-files: the static checks refuse the submission naming only \"features/steps/new__driver/collect.exs\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -884,6 +884,10 @@\n \t}\n \topts := sys.Options{Timeout: verify.StepTimeout, KillGroupOnExit: true}\n \tbaseTree := \"\"\n+\toriginal := replaced\n+\tif !g.keepCopy {\n+\t\toriginal = nil\n+\t}\n \tvar toRepeat []int\n \n \tevaluateResult := func(i int, c *staticCheck, res sys.Result, reportUnavailable bool) error {\n@@ -914,7 +918,7 @@\n \t\tbaseline, baseReused := g.base.lookup(c.Name, c.Run, baseTree)\n \t\tif !baseReused {\n \t\t\tbaseStart := time.Now()\n-\t\t\tif err := without(dir, shaped, replaced, func() (err error) {\n+\t\t\tif err := without(dir, shaped, original, func() (err error) {\n \t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n \t\t\t\treturn err\n \t\t\t}); err != nil {\n@@ -1020,7 +1024,7 @@\n \t\t\t\tif !baseReused {\n \t\t\t\t\tbaseStart := time.Now()\n \t\t\t\t\tbaseShapingStart := g.shapingNow()\n-\t\t\t\t\tif err := without(dir, shaped, replaced, func() (err error) {\n+\t\t\t\t\tif err := without(dir, shaped, original, func() (err error) {\n \t\t\t\t\t\tbaseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)\n \t\t\t\t\t\treturn err\n \t\t\t\t\t}); err != nil {\n"
+        }
+      }
+    }
+  ]
+}

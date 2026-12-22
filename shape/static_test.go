@@ -2,6 +2,7 @@ package shape
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -268,6 +269,63 @@ func TestStaticChecksNoneApply(t *testing.T) {
 	run, err := g.run(context.Background(), "h", "t", "p")
 	if err != nil || run.Outcome != staticNone || run.Dir != "" || progress[0] != "kogen: no configured static check applies to the shaped files" {
 		t.Fatalf("run %+v, err %v, progress %q", run, err, progress)
+	}
+}
+
+// The base run of a package that replaces an earlier Intent's file and adds one sees the repository as it
+// was before the package, so a failure of the added file is the package's, and the copy holds the
+// package's files again afterwards.
+func TestStaticBaseRunKeepsReplacedFiles(t *testing.T) {
+	parallel(t)
+	const replaced, added = "helper.sh", "features/steps/fixture_steps.js"
+	// Each run of the first check records the helper's content, whether it is executable and
+	// whether the added file is there; the second check records the same after the base run.
+	const see = `echo "$(cat helper.sh) $(test -x helper.sh && echo executable) $(test -f ` + added + ` && echo added)" >>`
+	log := filepath.Join(t.TempDir(), "seen")
+	f := staticFx(t, "    - name: helper\n      run: '"+see+" "+log+"; test -f "+replaced+" || exit 2; if grep -q BAD "+added+"; then echo "+added+"; exit 2; fi'\n"+
+		"    - name: after\n      run: '"+see+" "+log+"'\n")
+	f.write(replaced, "original\n")
+	// An earlier Intent owns the helper, so the package may replace it.
+	f.write(project.IntentMDPath("old"), "# Old\n\nSlug: old\nAcceptance:\n- "+project.FeaturePath("old")+"\n- "+replaced+"\n")
+	f.write(project.FeaturePath("old"), "Feature: Old\n  Scenario: Old\n    Then old\n")
+	if err := os.Chmod(filepath.Join(f.Root, replaced), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier Intent and helper")
+	f.write(added, "// BAD\n")
+	f.write(project.IntentDir(approveSlug)+"/protected-changes.json", `[{"path":"`+replaced+`","before":"`+
+		base64.StdEncoding.EncodeToString([]byte("original\n"))+`","after":"`+base64.StdEncoding.EncodeToString([]byte("replacement\n"))+`"}]`)
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := f.session()
+	head := f.Repo.Head()
+	tree, err := f.Repo.Tree(head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(string) {})
+	run, err := g.run(context.Background(), head, tree, "package")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := run.Checks[0]; c.Status != staticAttributable || !slices.Equal(c.Paths, []string{added}) {
+		t.Errorf("got %s %v, want %s [%s]", c.Status, c.Paths, staticAttributable, added)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "replacement executable added\n" + // the check on the package
+		"original executable \n" + // its base run
+		"replacement executable added\n" // the next check
+	if string(b) != want {
+		t.Errorf("the checks saw\n%s\nwant\n%s", b, want)
+	}
+	if got := f.read(replaced); got != "original\n" {
+		t.Errorf("the checkout holds %q, want %q", got, "original\n")
 	}
 }
 

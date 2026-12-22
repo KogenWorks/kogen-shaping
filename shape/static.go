@@ -346,16 +346,17 @@ func (g *staticGateRunner) shapedFiles() ([]string, error) {
 	return slices.Compact(files), nil
 }
 
-// baseTreeID identifies what a base run sees: the files of the candidate tree without the shaped
-// files, by mode, object and path. It is a pure function of that content.
-func (g *staticGateRunner) baseTreeID(tree string, shapedPaths []string) (string, error) {
+// baseTreeID identifies what a base run sees: the files of the candidate tree without the files the
+// package adds (a replaced file stays, as the tree holds it), by mode, object and path. It is a
+// pure function of that content.
+func (g *staticGateRunner) baseTreeID(tree string, addedPaths []string) (string, error) {
 	entries, err := g.repo.TreeEntries(tree)
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
 	for _, e := range entries {
-		if slices.Contains(shapedPaths, e.Path) {
+		if slices.Contains(addedPaths, e.Path) {
 			continue
 		}
 		fmt.Fprintf(h, "%s %s %s %s\x00", e.Mode, e.Type, e.Object, e.Path)
@@ -363,7 +364,8 @@ func (g *staticGateRunner) baseTreeID(tree string, shapedPaths []string) (string
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// staticBase is the raw outcome of one check's base run (without the shaped files).
+// staticBase is the raw outcome of one check's base run (on the repository as it was before the
+// package).
 type staticBase struct {
 	Name     string `json:"name"`
 	Run      string `json:"run"`
@@ -455,13 +457,17 @@ func readShaped(dir string, paths []string) ([]shapedCopy, error) {
 	return out, nil
 }
 
-// without runs fn with the shaped files removed from dir (empty folders stay), then writes them
-// back with their bytes and mode and verifies their SHA-256.
-func without(dir string, shaped []shapedCopy, fn func() error) error {
+// without runs fn with dir as it was before the package: the shaped files are removed (empty
+// folders stay) and putBack returns the replaced ones to their original content and mode. It then
+// writes the shaped files back with their bytes and mode and verifies their SHA-256.
+func without(dir string, shaped []shapedCopy, putBack, fn func() error) error {
 	for _, f := range shaped {
 		if err := os.Remove(filepath.Join(dir, f.path)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+	}
+	if err := putBack(); err != nil {
+		return err
 	}
 	runErr := fn()
 	var errs []error
@@ -469,6 +475,11 @@ func without(dir string, shaped []shapedCopy, fn func() error) error {
 	for _, f := range shaped {
 		file := filepath.Join(dir, f.path)
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		// An original may be a symlink, which a write would follow.
+		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 			continue
 		}
@@ -840,7 +851,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	run.Dir = dir
 	run.CopyMS = time.Since(copyStart).Milliseconds()
 	replaced, restore, err := g.applyReplacements(dir)
-	defer restore()
+	defer func() { _ = restore() }()
 	if err != nil {
 		return nil, err
 	}
@@ -854,8 +865,12 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		return nil, err
 	}
 	shapedPaths := make([]string, len(shaped))
+	var addedPaths []string
 	for i, f := range shaped {
 		shapedPaths[i] = f.path
+		if !slices.Contains(replaced, f.path) {
+			addedPaths = append(addedPaths, f.path)
+		}
 		run.Files = append(run.Files, staticFile{f.path, f.sum})
 	}
 	var others []string
@@ -889,14 +904,14 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		}
 		if baseTree == "" {
 			var err error
-			if baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {
+			if baseTree, err = g.baseTreeID(tree, addedPaths); err != nil {
 				return err
 			}
 		}
 		baseline, baseReused := g.base.lookup(c.Name, c.Run, baseTree)
 		if !baseReused {
 			baseStart := time.Now()
-			if err := without(dir, shaped, func() (err error) {
+			if err := without(dir, shaped, restore, func() (err error) {
 				baseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)
 				return err
 			}); err != nil {
@@ -994,7 +1009,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			if res.TimedOut {
 				if baseTree == "" {
 					var err error
-					if baseTree, err = g.baseTreeID(tree, shapedPaths); err != nil {
+					if baseTree, err = g.baseTreeID(tree, addedPaths); err != nil {
 						return nil, err
 					}
 				}
@@ -1002,7 +1017,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 				if !baseReused {
 					baseStart := time.Now()
 					baseShapingStart := g.shapingNow()
-					if err := without(dir, shaped, func() (err error) {
+					if err := without(dir, shaped, restore, func() (err error) {
 						baseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)
 						return err
 					}); err != nil {
@@ -1071,8 +1086,9 @@ func (g *staticGateRunner) decodedReplacements() (paths []string, contents [][]b
 }
 
 // applyReplacements writes every replacement row into the prepared copy and returns the replaced
-// paths and a restore that puts each path back as the copy held it. restore is always callable.
-func (g *staticGateRunner) applyReplacements(dir string) ([]string, func(), error) {
+// paths and a restore that puts each path back as the copy held it, for a base run and at the end
+// of the run. restore is always callable.
+func (g *staticGateRunner) applyReplacements(dir string) ([]string, func() error, error) {
 	type original struct {
 		target  string
 		content []byte
@@ -1081,20 +1097,32 @@ func (g *staticGateRunner) applyReplacements(dir string) ([]string, func(), erro
 		kind    int // 0 absent, 1 regular, 2 symlink
 	}
 	var saved []original
-	restore := func() {
+	restore := func() error {
+		var errs []error
 		for i := len(saved) - 1; i >= 0; i-- {
 			o := saved[i]
-			_ = os.Remove(o.target)
-			switch o.kind {
-			case 1:
-				_ = os.MkdirAll(filepath.Dir(o.target), 0o755)
-				if os.WriteFile(o.target, o.content, o.mode) == nil {
-					_ = os.Chmod(o.target, o.mode)
-				}
-			case 2:
-				_ = os.Symlink(o.link, o.target)
+			if err := os.Remove(o.target); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+				continue
 			}
+			if o.kind == 0 {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(o.target), 0o755); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if o.kind == 2 {
+				errs = append(errs, os.Symlink(o.link, o.target))
+				continue
+			}
+			if err := os.WriteFile(o.target, o.content, o.mode); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			errs = append(errs, os.Chmod(o.target, o.mode))
 		}
+		return errors.Join(errs...)
 	}
 	paths, contents := g.decodedReplacements()
 	var applied []string
