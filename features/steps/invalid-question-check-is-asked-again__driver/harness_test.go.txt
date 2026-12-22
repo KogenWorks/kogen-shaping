@@ -1,0 +1,224 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+type iqcaObs struct {
+	Exit             int              `json:"exit"`
+	Error            string           `json:"error"`
+	ErrorClass       string           `json:"error_class"`
+	ErrorReason      string           `json:"error_reason"`
+	Stdout           string           `json:"stdout"`
+	QuestionsPending bool             `json:"questions_pending"`
+	QCCalls          int              `json:"qc_calls"`
+	QCSecondPrompt   string           `json:"qc_second_prompt"`
+	Events           []map[string]any `json:"events"`
+}
+
+func iqcaWrite(t *testing.T, obs iqcaObs) {
+	t.Helper()
+	out := os.Getenv("IQCA_OUT")
+	if out == "" {
+		t.Fatal("IQCA_OUT not set")
+	}
+	b, err := json.Marshal(obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func iqcaErrorFields(err error) (msg, class, reason string) {
+	if err == nil {
+		return "", "", ""
+	}
+	msg = err.Error()
+	if e, ok := sys.AsError(err); ok {
+		class, reason = e.Class, e.Reason
+	}
+	return msg, class, reason
+}
+
+func iqcaExternalSecondPrompt(x *shapeExec) string {
+	var qcStarts []executor.Task
+	for _, st := range x.starts {
+		if strings.Contains(st.Dir, "/executor-question-") {
+			qcStarts = append(qcStarts, st)
+		}
+	}
+	var parts []string
+	if len(qcStarts) >= 2 {
+		parts = append(parts, qcStarts[1].Brief.Stable)
+	} else if len(qcStarts) == 1 {
+		parts = append(parts, qcStarts[0].Brief.Stable)
+	}
+	if len(x.inputs) >= 3 {
+		parts = append(parts, x.inputs[2].Feedback)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func iqcaNativeSecondPrompt(reqs []map[string]any) string {
+	checks := qcChecks(reqs)
+	if len(checks) < 2 {
+		return ""
+	}
+	b, _ := json.Marshal(checks[1]["input"])
+	return string(b)
+}
+
+func iqcaAsk() map[string]any {
+	return map[string]any{"questions": []any{shpQuestion("Which wording?", "keep", "shorter")}}
+}
+
+func iqcaValidUI() func(int, string) (executor.RoundResult, error) {
+	return result(map[string]any{"items": []any{map[string]any{"number": float64(1), "class": "ui_ux", "why": "w"}}})
+}
+
+func TestIQCAExternalRecover(t *testing.T) {
+	f := newShpFx(t)
+	f.useExternalShape()
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		result(iqcaAsk()),
+		result(map[string]any{"items": []any{}}),
+		iqcaValidUI(),
+	}}
+	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+	msg, class, reason := iqcaErrorFields(err)
+	iqcaWrite(t, iqcaObs{
+		Exit:             exit,
+		Error:            msg,
+		ErrorClass:       class,
+		ErrorReason:      reason,
+		Stdout:           f.Stdout.String(),
+		QuestionsPending: f.exists(".kogen/local/shaping/is-even/questions.json"),
+		QCCalls:          max(0, x.calls-1),
+		QCSecondPrompt:   iqcaExternalSecondPrompt(x),
+		Events:           f.events(),
+	})
+}
+
+func TestIQCANativeRecover(t *testing.T) {
+	empty := shpAnswer(shpCall("c1", "submit_question_check", map[string]any{"items": []any{}}))
+	f := newShpFx(t, shpSubmit("q1", iqcaAsk()), empty, shpUI(1))
+	exit, err := f.shape("Add calc.is_even(n).")
+	msg, class, reason := iqcaErrorFields(err)
+	reqs := f.Prov.requests()
+	iqcaWrite(t, iqcaObs{
+		Exit:             exit,
+		Error:            msg,
+		ErrorClass:       class,
+		ErrorReason:      reason,
+		Stdout:           f.Stdout.String(),
+		QuestionsPending: f.exists(".kogen/local/shaping/is-even/questions.json"),
+		QCCalls:          len(qcChecks(reqs)),
+		QCSecondPrompt:   iqcaNativeSecondPrompt(reqs),
+		Events:           f.events(),
+	})
+}
+
+func TestIQCAExternalBothInvalid(t *testing.T) {
+	f := newShpFx(t)
+	f.useExternalShape()
+	f.Env = append(f.Env, "TOKEN=qc-secret-token-987654")
+	bad1 := result(map[string]any{
+		"items": []any{},
+		"note":  "qc-secret-token-987654 api_key=qc-inline-secret-12345 " + strings.Repeat("a", 2500),
+	})
+	bad2 := result(map[string]any{
+		"items": []any{map[string]any{"number": float64(1), "class": "bogus", "why": "w"}},
+	})
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		result(iqcaAsk()),
+		bad1,
+		bad2,
+		iqcaValidUI(),
+	}}
+	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+	msg, class, reason := iqcaErrorFields(err)
+	iqcaWrite(t, iqcaObs{
+		Exit:             exit,
+		Error:            msg,
+		ErrorClass:       class,
+		ErrorReason:      reason,
+		Stdout:           f.Stdout.String(),
+		QuestionsPending: f.exists(".kogen/local/shaping/is-even/questions.json"),
+		QCCalls:          max(0, x.calls-1),
+		QCSecondPrompt:   iqcaExternalSecondPrompt(x),
+		Events:           f.events(),
+	})
+}
+
+func TestIQCANativeBothInvalid(t *testing.T) {
+	bad1 := shpAnswer(shpCall("c1", "submit_question_check", map[string]any{
+		"items": []any{},
+		"note":  "qc-secret-token-987654 api_key=qc-inline-secret-12345 " + strings.Repeat("a", 2500),
+	}))
+	bad2 := shpAnswer(shpCall("c2", "submit_question_check", qcPayload(qcItem(1, "bogus"))))
+	f := newShpFx(t, shpSubmit("q1", iqcaAsk()), bad1, bad2, shpUI(1))
+	f.Env = append(f.Env, "TOKEN=qc-secret-token-987654")
+	exit, err := f.shape("Add calc.is_even(n).")
+	msg, class, reason := iqcaErrorFields(err)
+	reqs := f.Prov.requests()
+	iqcaWrite(t, iqcaObs{
+		Exit:             exit,
+		Error:            msg,
+		ErrorClass:       class,
+		ErrorReason:      reason,
+		Stdout:           f.Stdout.String(),
+		QuestionsPending: f.exists(".kogen/local/shaping/is-even/questions.json"),
+		QCCalls:          len(qcChecks(reqs)),
+		QCSecondPrompt:   iqcaNativeSecondPrompt(reqs),
+		Events:           f.events(),
+	})
+}
+
+func TestIQCAExternalValidFirst(t *testing.T) {
+	f := newShpFx(t)
+	f.useExternalShape()
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		result(iqcaAsk()),
+		iqcaValidUI(),
+		iqcaValidUI(),
+	}}
+	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+	msg, class, reason := iqcaErrorFields(err)
+	iqcaWrite(t, iqcaObs{
+		Exit:             exit,
+		Error:            msg,
+		ErrorClass:       class,
+		ErrorReason:      reason,
+		Stdout:           f.Stdout.String(),
+		QuestionsPending: f.exists(".kogen/local/shaping/is-even/questions.json"),
+		QCCalls:          max(0, x.calls-1),
+		QCSecondPrompt:   iqcaExternalSecondPrompt(x),
+		Events:           f.events(),
+	})
+}
+
+func TestIQCANativeValidFirst(t *testing.T) {
+	f := newShpFx(t, shpSubmit("q1", iqcaAsk()), shpUI(1), shpUI(1))
+	exit, err := f.shape("Add calc.is_even(n).")
+	msg, class, reason := iqcaErrorFields(err)
+	reqs := f.Prov.requests()
+	iqcaWrite(t, iqcaObs{
+		Exit:             exit,
+		Error:            msg,
+		ErrorClass:       class,
+		ErrorReason:      reason,
+		Stdout:           f.Stdout.String(),
+		QuestionsPending: f.exists(".kogen/local/shaping/is-even/questions.json"),
+		QCCalls:          len(qcChecks(reqs)),
+		QCSecondPrompt:   iqcaNativeSecondPrompt(reqs),
+		Events:           f.events(),
+	})
+}

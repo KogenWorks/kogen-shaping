@@ -1,0 +1,81 @@
+{
+  "correct": {
+    "files": {
+      "shape/question.go": {
+        "patch": "--- a/shape/question.go\n+++ b/shape/question.go\n@@ -11,9 +11,13 @@\n \t\"slices\"\n \t\"strings\"\n \t\"time\"\n-\n+\t\"unicode/utf8\"\n+\n+\t\"github.com/KogenAI/kogen-executor/executor\"\n \t\"github.com/KogenAI/kogen-loop/provider\"\n \t\"github.com/KogenAI/kogen-loop/sys\"\n+\t\"github.com/KogenAI/kogen-loop/tools\"\n+\t\"github.com/KogenAI/kogen-verification/verify\"\n )\n \n // SubmitQuestionCheckTool is the one tool of the question check call.\n@@ -64,8 +68,49 @@\n \t}\n }\n \n+const questionInvalidAnswerBytes = 2000\n+\n func questionInvalid(why string) error {\n \treturn sys.Fail(\"shape\", \"question_check_invalid\", \"the question check answer is not a valid \"+SubmitQuestionCheckTool+\" payload (\"+why+\"); nothing was asked\", 1)\n+}\n+\n+func questionInvalidTwo(why string) error {\n+\treturn sys.Fail(\"shape\", \"question_check_invalid\", \"two question check answers were invalid (\"+why+\"); nothing was asked\", 1)\n+}\n+\n+func questionInvalidWhy(err error) string {\n+\tconst prefix = \"the question check answer is not a valid \" + SubmitQuestionCheckTool + \" payload (\"\n+\tconst suffix = \"); nothing was asked\"\n+\tmsg := err.Error()\n+\tif e, ok := sys.AsError(err); ok {\n+\t\tmsg = e.Detail\n+\t}\n+\tif strings.HasPrefix(msg, prefix) && strings.HasSuffix(msg, suffix) {\n+\t\treturn msg[len(prefix) : len(msg)-len(suffix)]\n+\t}\n+\treturn msg\n+}\n+\n+func truncateBytesUTF8(s string, maxBytes int) string {\n+\tif len(s) <= maxBytes {\n+\t\treturn s\n+\t}\n+\tcut := maxBytes\n+\tfor cut > 0 && !utf8.RuneStart(s[cut]) {\n+\t\tcut--\n+\t}\n+\treturn s[:cut]\n+}\n+\n+func (sh *shaping) recordInvalidQuestionAnswer(attempt int, reason, raw string) {\n+\tredactor := verify.NewRedactor(sh.s.Env, sh.s.Getenv(\"HOME\"))\n+\tanswer := truncateBytesUTF8(redactor.Redact(raw), questionInvalidAnswerBytes)\n+\tsh.ev.Record(map[string]any{\n+\t\t\"event\":   \"question_check_invalid\",\n+\t\t\"attempt\": attempt,\n+\t\t\"reason\":  reason,\n+\t\t\"answer\":  answer,\n+\t})\n }\n \n type questionItem struct {\n@@ -182,11 +227,15 @@\n \t\tinput += \"\\n\\n# Cited evidence\\n\\n\" + cited\n \t}\n \tvar items []questionItem\n-\tgoal := answerGoal{tool: SubmitQuestionCheckTool, invalid: questionInvalid, parse: func(args map[string]any) error {\n-\t\tvar err error\n-\t\titems, err = parseQuestionCheck(args, len(questions))\n-\t\treturn err\n-\t}}\n+\tattempts := 0\n+\tonInvalid := func(why, raw string) (string, error) {\n+\t\tattempts++\n+\t\tsh.recordInvalidQuestionAnswer(attempts, why, raw)\n+\t\tif attempts >= 2 {\n+\t\t\treturn \"\", questionInvalidTwo(why)\n+\t\t}\n+\t\treturn questionInvalid(why).Error(), nil\n+\t}\n \n \tsh.questionChecks++\n \tif sh.ext != nil {\n@@ -196,8 +245,21 @@\n \t\t\treturn nil, nil, err\n \t\t}\n \t\tdefer x.close()\n-\t\terr = goal.external(ctx, x)\n-\n+\t\terr = x.runGoal(ctx, \"\", nil, func(res executor.RoundResult) (string, error) {\n+\t\t\traw := string(res.Structured)\n+\t\t\tif res.Ending != executor.EndFinish {\n+\t\t\t\treturn onInvalid(\"the session ended without a result\", raw)\n+\t\t\t}\n+\t\t\targs, err := submissionArgs(res.Structured)\n+\t\t\tif err != nil {\n+\t\t\t\treturn onInvalid(\"not a JSON object\", raw)\n+\t\t\t}\n+\t\t\titems, err = parseQuestionCheck(args, len(questions))\n+\t\t\tif err != nil {\n+\t\t\t\treturn onInvalid(questionInvalidWhy(err), raw)\n+\t\t\t}\n+\t\t\treturn \"\", nil\n+\t\t})\n \t\tsh.questionRounds += x.rounds\n \t\tif err != nil {\n \t\t\treturn nil, nil, err\n@@ -214,20 +276,37 @@\n \t\t\tInput: []any{map[string]any{\"role\": \"user\", \"content\": input}}, Tools: []any{questionToolDef()},\n \t\t\tScope: sh.ev.Dir, Context: map[string]any{\"phase\": \"shape\", \"role\": \"shape\", \"slug\": sh.slug},\n \t\t}, cacheID)\n-\t\terr = goal.native(ctx, req, func(req provider.Request) (*provider.Response, error) {\n+\t\terr = runGoal(ctx, req.Input, func(ctx context.Context, in []any) (*provider.Response, []any, error) {\n+\t\t\treq.Input = in\n \t\t\tcall := sh.ev.BeginCall(\"shape\", \"\", revision.Map(), \"question check\", sh.role).Sized(sh.client, req)\n \t\t\tt0 := time.Now()\n \t\t\tresp, err := sh.client.Respond(ctx, sh.s, req, call)\n \t\t\tcall.End(resp, err)\n \t\t\tif err != nil {\n \t\t\t\tif e, ok := sys.AsError(err); ok && e.Class == \"provider\" {\n-\t\t\t\t\treturn nil, sh.providerFailed(e)\n+\t\t\t\t\treturn nil, in, sh.providerFailed(e)\n \t\t\t\t}\n-\t\t\t\treturn nil, err\n+\t\t\t\treturn nil, in, err\n \t\t\t}\n \t\t\tsh.progress(fmt.Sprintf(\"kogen: question check response %s wall_ms=%d\", resp.Usage.Line(), time.Since(t0).Milliseconds()))\n \t\t\tsh.questionUsage = sh.questionUsage.Add(resp.Usage)\n-\t\t\treturn resp, nil\n+\t\t\treturn resp, in, nil\n+\t\t}, func(ctx context.Context, resp *provider.Response) (string, error) {\n+\t\t\trawBytes, _ := json.Marshal(resp.Items)\n+\t\t\traw := string(rawBytes)\n+\t\t\tcalls := tools.Calls(resp.Items)\n+\t\t\tif len(calls) != 1 || calls[0].Name != SubmitQuestionCheckTool {\n+\t\t\t\treturn onInvalid(\"expected one \"+SubmitQuestionCheckTool+\" call\", raw)\n+\t\t\t}\n+\t\t\targs := calls[0].Args()\n+\t\t\tif argBytes, merr := json.Marshal(args); merr == nil {\n+\t\t\t\traw = string(argBytes)\n+\t\t\t}\n+\t\t\titems, err = parseQuestionCheck(args, len(questions))\n+\t\t\tif err != nil {\n+\t\t\t\treturn onInvalid(questionInvalidWhy(err), raw)\n+\t\t\t}\n+\t\t\treturn \"\", nil\n \t\t})\n \t\tif err != nil {\n \t\t\treturn nil, nil, err\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "no-retry-external",
+      "scenario": "External route recovers when first question-check answer has no items and second is valid",
+      "step": "Then invalid-question-check-is-asked-again: the question reaches the user",
+      "files": {
+        "shape/question.go": {
+          "patch": "--- a/shape/question.go\n+++ b/shape/question.go\n@@ -256,7 +256,8 @@\n \t\t\t}\n \t\t\titems, err = parseQuestionCheck(args, len(questions))\n \t\t\tif err != nil {\n-\t\t\t\treturn onInvalid(questionInvalidWhy(err), raw)\n+\t\t\t\tsh.recordInvalidQuestionAnswer(1, questionInvalidWhy(err), raw)\n+\t\t\t\treturn \"\", err\n \t\t\t}\n \t\t\treturn \"\", nil\n \t\t})\n"
+        }
+      }
+    },
+    {
+      "name": "no-retry-native",
+      "scenario": "Native route recovers when first question-check answer has no items and second is valid",
+      "step": "Then invalid-question-check-is-asked-again: the question reaches the user",
+      "files": {
+        "shape/question.go": {
+          "patch": "--- a/shape/question.go\n+++ b/shape/question.go\n@@ -304,7 +304,8 @@\n \t\t\t}\n \t\t\titems, err = parseQuestionCheck(args, len(questions))\n \t\t\tif err != nil {\n-\t\t\t\treturn onInvalid(questionInvalidWhy(err), raw)\n+\t\t\t\tsh.recordInvalidQuestionAnswer(1, questionInvalidWhy(err), raw)\n+\t\t\t\treturn \"\", err\n \t\t\t}\n \t\t\treturn \"\", nil\n \t\t})\n"
+        }
+      }
+    },
+    {
+      "name": "no-reason-in-second-ask",
+      "scenario": "External route recovers when first question-check answer has no items and second is valid",
+      "step": "And invalid-question-check-is-asked-again: the second question-check call quotes the questionInvalid reason for 1 question",
+      "files": {
+        "shape/question.go": {
+          "patch": "--- a/shape/question.go\n+++ b/shape/question.go\n@@ -234,7 +234,7 @@\n \t\tif attempts >= 2 {\n \t\t\treturn \"\", questionInvalidTwo(why)\n \t\t}\n-\t\treturn questionInvalid(why).Error(), nil\n+\t\treturn \"please try again\", nil\n \t}\n \n \tsh.questionChecks++\n"
+        }
+      }
+    },
+    {
+      "name": "old-error-message-on-two-invalid",
+      "scenario": "External route fails when both question-check answers are invalid and redacts and truncates recorded answers",
+      "step": "And invalid-question-check-is-asked-again: the error message says two answers were invalid",
+      "files": {
+        "shape/question.go": {
+          "patch": "--- a/shape/question.go\n+++ b/shape/question.go\n@@ -232,7 +232,7 @@\n \t\tattempts++\n \t\tsh.recordInvalidQuestionAnswer(attempts, why, raw)\n \t\tif attempts >= 2 {\n-\t\t\treturn \"\", questionInvalidTwo(why)\n+\t\t\treturn \"\", questionInvalid(why)\n \t\t}\n \t\treturn questionInvalid(why).Error(), nil\n \t}\n"
+        }
+      }
+    },
+    {
+      "name": "no-invalid-event-recorded",
+      "scenario": "External route recovers when first question-check answer has no items and second is valid",
+      "step": "And invalid-question-check-is-asked-again: events.ndjson has 1 invalid question-check event",
+      "files": {
+        "shape/question.go": {
+          "patch": "--- a/shape/question.go\n+++ b/shape/question.go\n@@ -230,7 +230,7 @@\n \tattempts := 0\n \tonInvalid := func(why, raw string) (string, error) {\n \t\tattempts++\n-\t\tsh.recordInvalidQuestionAnswer(attempts, why, raw)\n+\t\t// omitted recording\n \t\tif attempts >= 2 {\n \t\t\treturn \"\", questionInvalidTwo(why)\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "no-truncation-or-redaction",
+      "scenario": "External route fails when both question-check answers are invalid and redacts and truncates recorded answers",
+      "step": "And invalid-question-check-is-asked-again: invalid question-check event 1 has the answer cut to at most 2000 bytes and credentials redacted",
+      "files": {
+        "shape/question.go": {
+          "patch": "--- a/shape/question.go\n+++ b/shape/question.go\n@@ -103,8 +103,8 @@\n }\n \n func (sh *shaping) recordInvalidQuestionAnswer(attempt int, reason, raw string) {\n-\tredactor := verify.NewRedactor(sh.s.Env, sh.s.Getenv(\"HOME\"))\n-\tanswer := truncateBytesUTF8(redactor.Redact(raw), questionInvalidAnswerBytes)\n+\tanswer := raw\n+\t_ = verify.NewRedactor\n \tsh.ev.Record(map[string]any{\n \t\t\"event\":   \"question_check_invalid\",\n \t\t\"attempt\": attempt,\n"
+        }
+      }
+    },
+    {
+      "name": "extra-call-on-valid-first",
+      "scenario": "External route makes one call and records no invalid event when the first answer is valid",
+      "step": "And invalid-question-check-is-asked-again: exactly 1 question-check call was made",
+      "files": {
+        "shape/question.go": {
+          "patch": "--- a/shape/question.go\n+++ b/shape/question.go\n@@ -258,6 +258,7 @@\n \t\t\tif err != nil {\n \t\t\t\treturn onInvalid(questionInvalidWhy(err), raw)\n \t\t\t}\n+\t\t\tif attempts == 0 { attempts++; return \"check again\", nil }\n \t\t\treturn \"\", nil\n \t\t})\n \t\tsh.questionRounds += x.rounds\n"
+        }
+      }
+    }
+  ]
+}

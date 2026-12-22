@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/KogenAI/kogen-executor/executor"
 )
@@ -440,11 +441,17 @@ func TestShapeQuestionCheckInvalidAnswers(t *testing.T) {
 			f := newShpFx(t, shpSubmit("q1", ask), c.step, c.step)
 			exit, err := f.shape("Add calc.is_even(n).")
 			shpWantError(t, err, "shape", "question_check_invalid", "", 1)
-			shpEq(t, "message", err.Error(), "shape/question_check_invalid: the question check answer is not a valid submit_question_check payload ("+c.why+"); nothing was asked")
+			shpEq(t, "message", err.Error(), "shape/question_check_invalid: two question check answers were invalid ("+c.why+"); nothing was asked")
 			shpEq(t, "exit", exit, 1)
 			if f.exists(".kogen/local/shaping/is-even/questions.json") || f.exists(".kogen/local/shaping/is-even/state.json") || f.Stdout.Len() != 0 {
 				t.Fatal("nothing is asked or saved")
 			}
+			invalids := shpNamed(f.events(), "question_check_invalid")
+			shpEq(t, "invalid events", len(invalids), 2)
+			shpEq(t, "attempt 1", invalids[0]["attempt"], any(float64(1)))
+			shpEq(t, "attempt 2", invalids[1]["attempt"], any(float64(2)))
+			shpEq(t, "reason 1", invalids[0]["reason"], any(c.why))
+			shpEq(t, "reason 2", invalids[1]["reason"], any(c.why))
 		})
 	}
 }
@@ -507,13 +514,154 @@ func TestExternalShapeQuestionCheck(t *testing.T) {
 			x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(ask), tc.round, tc.round}}
 			exit, err := f.shapeWith(x, "Add calc.is_even(n).")
 			shpWantError(t, err, "shape", "question_check_invalid", "", 1)
-			shpEq(t, "message", err.Error(), "shape/question_check_invalid: the question check answer is not a valid submit_question_check payload ("+tc.why+"); nothing was asked")
+			shpEq(t, "message", err.Error(), "shape/question_check_invalid: two question check answers were invalid ("+tc.why+"); nothing was asked")
 			shpEq(t, "exit", exit, 1)
 			if f.exists(".kogen/local/shaping/is-even/questions.json") {
 				t.Fatal("nothing is asked")
 			}
+			invalids := shpNamed(f.events(), "question_check_invalid")
+			shpEq(t, "invalid events", len(invalids), 2)
+			shpEq(t, "attempt 1", invalids[0]["attempt"], any(float64(1)))
+			shpEq(t, "attempt 2", invalids[1]["attempt"], any(float64(2)))
+			shpEq(t, "reason 1", invalids[0]["reason"], any(tc.why))
+			shpEq(t, "reason 2", invalids[1]["reason"], any(tc.why))
 		})
 	}
+}
+
+func TestShapeQuestionCheckRetryAndRecord(t *testing.T) {
+	parallel(t)
+	ask := map[string]any{"questions": []any{shpQuestion("Which wording?", "keep", "shorter")}}
+	wantQuote := "the question check answer is not a valid submit_question_check payload (expected one item for each question 1 to 1); nothing was asked"
+	validExt := result(map[string]any{"items": []any{map[string]any{"number": float64(1), "class": "ui_ux", "why": "w"}}})
+	longNote := "qc-secret-token-987654 api_key=qc-inline-secret-12345 " + strings.Repeat("界", 800)
+
+	t.Run("native recovers on second answer and quotes reason", func(t *testing.T) {
+		parallel(t)
+		empty := shpAnswer(shpCall("c1", "submit_question_check", map[string]any{"items": []any{}}))
+		f := newShpFx(t, shpSubmit("q1", ask), empty, shpUI(1))
+		exit, err := f.shape("Add calc.is_even(n).")
+		if err != nil || exit != 5 {
+			t.Fatalf("exit %d, err %v", exit, err)
+		}
+		checks := qcChecks(f.Prov.requests())
+		shpEq(t, "question check calls", len(checks), 2)
+		second := qcText(checks[1])
+		shpContains(t, "second prompt question", second, "1. Which wording?")
+		shpContains(t, "second prompt quote", second, wantQuote)
+		invalids := shpNamed(f.events(), "question_check_invalid")
+		shpEq(t, "invalid events", len(invalids), 1)
+		shpEq(t, "attempt", invalids[0]["attempt"], any(float64(1)))
+		shpEq(t, "reason", invalids[0]["reason"], any("expected one item for each question 1 to 1"))
+	})
+
+	t.Run("external recovers on second answer and quotes reason", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t)
+		f.useExternalShape()
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+			result(ask),
+			result(map[string]any{"items": []any{}}),
+			validExt,
+		}}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+		if err != nil || exit != 5 {
+			t.Fatalf("exit %d, err %v", exit, err)
+		}
+		shpEq(t, "question check calls", x.calls-1, 2)
+		shpEq(t, "sessions", len(x.starts), 3)
+		second := x.starts[2].Brief.Stable
+		shpContains(t, "second prompt question", second, "1. Which wording?")
+		shpContains(t, "second prompt quote", second, wantQuote)
+		invalids := shpNamed(f.events(), "question_check_invalid")
+		shpEq(t, "invalid events", len(invalids), 1)
+		shpEq(t, "attempt", invalids[0]["attempt"], any(float64(1)))
+		shpEq(t, "reason", invalids[0]["reason"], any("expected one item for each question 1 to 1"))
+	})
+
+	t.Run("external recovers after session ends without a result", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t)
+		f.useExternalShape()
+		noCall := func(int, string) (executor.RoundResult, error) {
+			return executor.RoundResult{Ending: executor.EndNoCall, Claim: "stopped early"}, nil
+		}
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(ask), noCall, validExt}}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+		if err != nil || exit != 5 {
+			t.Fatalf("exit %d, err %v", exit, err)
+		}
+		shpEq(t, "question check calls", x.calls-1, 2)
+		invalids := shpNamed(f.events(), "question_check_invalid")
+		shpEq(t, "invalid events", len(invalids), 1)
+		shpEq(t, "reason", invalids[0]["reason"], any("the session ended without a result"))
+		shpEq(t, "answer", invalids[0]["answer"], any("stopped early"))
+	})
+
+	t.Run("native fails after two different invalid answers, redacts and truncates", func(t *testing.T) {
+		parallel(t)
+		bad1 := shpAnswer(shpCall("c1", "submit_question_check", map[string]any{"items": []any{}, "note": longNote}))
+		bad2 := shpAnswer(shpCall("c2", "submit_question_check", qcPayload(qcItem(1, "bogus"))))
+		f := newShpFx(t, shpSubmit("q1", ask), bad1, bad2, shpUI(1))
+		f.Env = append(f.Env, "TOKEN=qc-secret-token-987654")
+		exit, err := f.shape("Add calc.is_even(n).")
+		shpWantError(t, err, "shape", "question_check_invalid", "", 1)
+		shpEq(t, "exit", exit, 1)
+		shpEq(t, "message", err.Error(), "shape/question_check_invalid: two question check answers were invalid (attempt 1: expected one item for each question 1 to 1; attempt 2: an item is malformed); nothing was asked")
+		shpEq(t, "question check calls", len(qcChecks(f.Prov.requests())), 2)
+		invalids := shpNamed(f.events(), "question_check_invalid")
+		shpEq(t, "invalid events", len(invalids), 2)
+		ans := invalids[0]["answer"].(string)
+		if len(ans) > 2000 || !utf8.ValidString(ans) {
+			t.Fatalf("answer length %d valid=%v, want <=2000 valid UTF-8", len(ans), utf8.ValidString(ans))
+		}
+		if strings.Contains(ans, "qc-secret-token-987654") || strings.Contains(ans, "qc-inline-secret-12345") {
+			t.Fatalf("answer leaked secret: %q", ans)
+		}
+	})
+
+	t.Run("external fails after two different invalid answers, redacts and truncates", func(t *testing.T) {
+		parallel(t)
+		f := newShpFx(t)
+		f.useExternalShape()
+		f.Env = append(f.Env, "TOKEN=qc-secret-token-987654")
+		bad1 := result(map[string]any{"items": []any{}, "note": longNote})
+		bad2 := result(map[string]any{"items": []any{map[string]any{"number": float64(1), "class": "bogus", "why": "w"}}})
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(ask), bad1, bad2, validExt}}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+		shpWantError(t, err, "shape", "question_check_invalid", "", 1)
+		shpEq(t, "exit", exit, 1)
+		shpEq(t, "message", err.Error(), "shape/question_check_invalid: two question check answers were invalid (attempt 1: expected one item for each question 1 to 1; attempt 2: an item is malformed); nothing was asked")
+		shpEq(t, "question check calls", x.calls-1, 2)
+		invalids := shpNamed(f.events(), "question_check_invalid")
+		shpEq(t, "invalid events", len(invalids), 2)
+		ans := invalids[0]["answer"].(string)
+		if len(ans) > 2000 || !utf8.ValidString(ans) {
+			t.Fatalf("answer length %d valid=%v, want <=2000 valid UTF-8", len(ans), utf8.ValidString(ans))
+		}
+		if strings.Contains(ans, "qc-secret-token-987654") || strings.Contains(ans, "qc-inline-secret-12345") {
+			t.Fatalf("answer leaked secret: %q", ans)
+		}
+	})
+
+	t.Run("valid first answer makes one call and records no invalid event", func(t *testing.T) {
+		parallel(t)
+		fn := newShpFx(t, shpSubmit("q1", ask), shpUI(1), shpUI(1))
+		if exit, err := fn.shape("Add calc.is_even(n)."); err != nil || exit != 5 {
+			t.Fatalf("native exit %d, err %v", exit, err)
+		}
+		shpEq(t, "native calls", len(qcChecks(fn.Prov.requests())), 1)
+		shpEq(t, "native invalid events", len(shpNamed(fn.events(), "question_check_invalid")), 0)
+
+		fe := newShpFx(t)
+		fe.useExternalShape()
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(ask), validExt, validExt}}
+		if exit, err := fe.shapeWith(x, "Add calc.is_even(n)."); err != nil || exit != 5 {
+			t.Fatalf("external exit %d, err %v", exit, err)
+		}
+		shpEq(t, "external calls", x.calls-1, 1)
+		shpEq(t, "external invalid events", len(shpNamed(fe.events(), "question_check_invalid")), 0)
+	})
 }
 
 // ---- (evidence: ...) in the Decisions ----

@@ -11,9 +11,13 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
 	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-loop/tools"
+	"github.com/KogenAI/kogen-verification/verify"
 )
 
 // SubmitQuestionCheckTool is the one tool of the question check call.
@@ -64,8 +68,52 @@ func questionToolDef() map[string]any {
 	}
 }
 
+const (
+	questionCheckMaxAttempts   = 2
+	questionInvalidAnswerBytes = 2000
+	questionInvalidPrefix      = "the question check answer is not a valid " + SubmitQuestionCheckTool + " payload ("
+	questionInvalidSuffix      = "); nothing was asked"
+)
+
 func questionInvalid(why string) error {
-	return sys.Fail("shape", "question_check_invalid", "the question check answer is not a valid "+SubmitQuestionCheckTool+" payload ("+why+"); nothing was asked", 1)
+	return sys.Fail("shape", "question_check_invalid", questionInvalidPrefix+why+questionInvalidSuffix, 1)
+}
+
+func questionInvalidMessage(err error) string {
+	if e, ok := sys.AsError(err); ok {
+		return e.Detail
+	}
+	return err.Error()
+}
+
+func questionInvalidReason(err error) string {
+	msg := questionInvalidMessage(err)
+	if s, ok := strings.CutPrefix(msg, questionInvalidPrefix); ok {
+		if why, ok := strings.CutSuffix(s, questionInvalidSuffix); ok {
+			return why
+		}
+	}
+	return msg
+}
+
+func questionTwoInvalid(firstWhy, secondWhy string) error {
+	if firstWhy == secondWhy {
+		return sys.Fail("shape", "question_check_invalid",
+			"two question check answers were invalid ("+secondWhy+"); nothing was asked", 1)
+	}
+	return sys.Fail("shape", "question_check_invalid",
+		"two question check answers were invalid (attempt 1: "+firstWhy+"; attempt 2: "+secondWhy+"); nothing was asked", 1)
+}
+
+func cutUTF8Bytes(s string, limit int) string {
+	if len(s) <= limit {
+		return strings.ToValidUTF8(s, "")
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.ToValidUTF8(s[:cut], "")
 }
 
 type questionItem struct {
@@ -166,74 +214,140 @@ func questionInstruction(class string) string {
 	return "decide it from what the repository and the request establish"
 }
 
-// questionClassify makes the question check call: one fresh read-only request or session.
+// questionClassify makes the question check call: one fresh read-only request or session,
+// retrying once with what was wrong when the first answer is invalid.
 func (sh *shaping) questionClassify(ctx context.Context, questions []map[string]any) ([]questionItem, [][]string, error) {
 	earlier := sh.earlier
 	if earlier == "" {
 		earlier = "none"
 	}
-	input := "Slug: " + sh.slug + "\n\n# Request\n\n" + sh.request + "\n\n# Earlier questions and answers\n\n" + earlier +
+	baseInput := "Slug: " + sh.slug + "\n\n# Request\n\n" + sh.request + "\n\n# Earlier questions and answers\n\n" + earlier +
 		sh.ledger.checkInputText(sh.checkoutDigest) + "\n\n# Questions\n\n" + questionsText(questions)
 	cited, shown, err := sh.citedEvidence(questions)
 	if err != nil {
 		return nil, nil, err
 	}
 	if cited != "" {
-		input += "\n\n# Cited evidence\n\n" + cited
+		baseInput += "\n\n# Cited evidence\n\n" + cited
 	}
-	var items []questionItem
-	goal := answerGoal{tool: SubmitQuestionCheckTool, invalid: questionInvalid, parse: func(args map[string]any) error {
-		var err error
-		items, err = parseQuestionCheck(args, len(questions))
-		return err
-	}}
 
-	sh.questionChecks++
-	if sh.ext != nil {
-		x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
-			fmt.Sprintf("%s/executor-question-%d", sh.ev.Dir, sh.questionChecks), sh.slug, sh.role, questionInstructions+"\n\n"+input, "", mustJSON(questionSchema()), sh.ev, sh.evidence, nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		defer x.close()
-		err = goal.external(ctx, x)
+	var firstReason, retryLine string
+	redactor := verify.NewRedactor(sh.s.Env, sh.s.Getenv("HOME"))
 
-		sh.questionRounds += x.rounds
+	for attempt := 1; attempt <= questionCheckMaxAttempts; attempt++ {
+		input := baseInput
+		if retryLine != "" {
+			input += "\n\n" + retryLine
+		}
+		var (
+			items      []questionItem
+			rawAnswer  string
+			invalidErr error
+		)
+		if sh.ext != nil {
+			items, rawAnswer, invalidErr, err = sh.questionClassifyExternal(ctx, input, len(questions))
+		} else {
+			items, rawAnswer, invalidErr, err = sh.questionClassifyNative(ctx, input, len(questions))
+		}
 		if err != nil {
 			return nil, nil, err
 		}
-	} else {
-		sh.progress("kogen: checking the questions")
-		revision, err := CurrentRevision(sh.repo)
-		if err != nil {
-			return nil, nil, err
+		if invalidErr == nil {
+			return items, shown, nil
 		}
-		cacheID := startConversation(sh.ev, "question-check")
-		req := conversationRequest(provider.Request{
-			Role: ProviderRole(sh.role), Instructions: questionInstructions,
-			Input: []any{map[string]any{"role": "user", "content": input}}, Tools: []any{questionToolDef()},
-			Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
-		}, cacheID)
-		err = goal.native(ctx, req, func(req provider.Request) (*provider.Response, error) {
-			call := sh.ev.BeginCall("shape", "", revision.Map(), "question check", sh.role).Sized(sh.client, req)
-			t0 := time.Now()
-			resp, err := sh.client.Respond(ctx, sh.s, req, call)
-			call.End(resp, err)
-			if err != nil {
-				if e, ok := sys.AsError(err); ok && e.Class == "provider" {
-					return nil, sh.providerFailed(e)
-				}
-				return nil, err
-			}
-			sh.progress(fmt.Sprintf("kogen: question check response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
-			sh.questionUsage = sh.questionUsage.Add(resp.Usage)
-			return resp, nil
+		reason := questionInvalidReason(invalidErr)
+		sh.ev.Record(map[string]any{
+			"event":   "question_check_invalid",
+			"attempt": attempt,
+			"reason":  reason,
+			"answer":  cutUTF8Bytes(redactor.Redact(rawAnswer), questionInvalidAnswerBytes),
 		})
-		if err != nil {
-			return nil, nil, err
+		if attempt == 1 {
+			firstReason = reason
+			retryLine = "Previous answer was invalid: " + questionInvalidMessage(invalidErr)
+			continue
 		}
+		return nil, nil, questionTwoInvalid(firstReason, reason)
 	}
-	return items, shown, nil
+	return nil, nil, questionTwoInvalid(firstReason, firstReason)
+}
+
+func (sh *shaping) questionClassifyExternal(ctx context.Context, input string, count int) (items []questionItem, rawAnswer string, invalidErr, err error) {
+	sh.questionChecks++
+	x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
+		fmt.Sprintf("%s/executor-question-%d", sh.ev.Dir, sh.questionChecks), sh.slug, sh.role, questionInstructions+"\n\n"+input, "", mustJSON(questionSchema()), sh.ev, sh.evidence, nil)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	defer x.close()
+	res, err := x.round(ctx, "")
+	sh.questionRounds += x.rounds
+	if err != nil {
+		return nil, "", nil, err
+	}
+	rawAnswer = string(res.Structured)
+	if res.Ending != executor.EndFinish {
+		if rawAnswer == "" {
+			if res.Claim != "" {
+				rawAnswer = res.Claim
+			} else {
+				rawAnswer = string(res.Ending)
+			}
+		}
+		return nil, rawAnswer, questionInvalid("the session ended without a result"), nil
+	}
+	args, err := submissionArgs(res.Structured)
+	if err != nil {
+		return nil, rawAnswer, questionInvalid("not a JSON object"), nil
+	}
+	items, err = parseQuestionCheck(args, count)
+	if err != nil {
+		return nil, rawAnswer, err, nil
+	}
+	return items, rawAnswer, nil, nil
+}
+
+func (sh *shaping) questionClassifyNative(ctx context.Context, input string, count int) (items []questionItem, rawAnswer string, invalidErr, err error) {
+	sh.questionChecks++
+	sh.progress("kogen: checking the questions")
+	revision, err := CurrentRevision(sh.repo)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	cacheID := startConversation(sh.ev, "question-check")
+	req := conversationRequest(provider.Request{
+		Role: ProviderRole(sh.role), Instructions: questionInstructions,
+		Input: []any{map[string]any{"role": "user", "content": input}}, Tools: []any{questionToolDef()},
+		Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
+	}, cacheID)
+	call := sh.ev.BeginCall("shape", "", revision.Map(), "question check", sh.role).Sized(sh.client, req)
+	t0 := time.Now()
+	resp, err := sh.client.Respond(ctx, sh.s, req, call)
+	call.End(resp, err)
+	if err != nil {
+		if e, ok := sys.AsError(err); ok && e.Class == "provider" {
+			return nil, "", nil, sh.providerFailed(e)
+		}
+		return nil, "", nil, err
+	}
+	sh.progress(fmt.Sprintf("kogen: question check response %s wall_ms=%d", resp.Usage.Line(), time.Since(t0).Milliseconds()))
+	sh.questionUsage = sh.questionUsage.Add(resp.Usage)
+
+	calls := tools.Calls(resp.Items)
+	if len(calls) != 1 || calls[0].Name != SubmitQuestionCheckTool {
+		b, _ := json.Marshal(resp.Items)
+		return nil, string(b), questionInvalid("expected one " + SubmitQuestionCheckTool + " call"), nil
+	}
+	rawAnswer = calls[0].Arguments
+	if rawAnswer == "" {
+		b, _ := json.Marshal(resp.Items)
+		rawAnswer = string(b)
+	}
+	items, err = parseQuestionCheck(calls[0].Args(), count)
+	if err != nil {
+		return nil, rawAnswer, err, nil
+	}
+	return items, rawAnswer, nil, nil
 }
 
 // citedEvidence is the "# Cited evidence" blocks of the questions' (evidence: ...) items, ""
