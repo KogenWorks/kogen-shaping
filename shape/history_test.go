@@ -112,6 +112,21 @@ func TestProtectedHistoryProblems(t *testing.T) {
 		"# Setup\n\nSlug: setup-merge\nModel: not applicable — test\nAcceptance:\n- features/steps/setup-merge__steps.js\n\nSetup.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Setup: test (scenario)\n\n## Feasibility\n- none\n")
 	writeHistoryFile(t, root, "features/steps/setup-merge__steps.js", "// setup\n")
 
+	writeHistoryFile(t, root, ".kogen/intents/find-things/intent.md",
+		"# Find things\n\nSlug: find-things\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/find-things/acceptance.feature\n- features/steps/find-things__steps.js\n\nFind homeSearchBtn and onlyInIntentMD.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Find: test (scenario)\n\n## Feasibility\n- none\n")
+	writeHistoryFile(t, root, ".kogen/intents/find-things/acceptance.feature",
+		"Feature: Find things\n  Scenario: Open search\n    Then find-things: \"homeSearchBtn\" is shown\n")
+	writeHistoryFile(t, root, ".kogen/intents/find-things/controls.json",
+		`{"correct":{"files":{"home.txt":"onlyInControls\n"}}}`)
+	writeHistoryFile(t, root, "features/steps/find-things__steps.js",
+		"// references stepSearchBtn\n// longer longerSearchBtnLarge\n// unicode caféSearchBtn\n")
+
+	removalIntent := func(id, extra string) string {
+		return extra + "```kogen-design-reference\n" +
+			`[{"file":"a.png","sha256":"0","governs":"g","capture":"a.png","shows":[],"removes":[{"part":"Search","words":"w","identifiers":["` + id + `"]}]}]` +
+			"\n```\n"
+	}
+
 	replacement := func(path, after string) map[string][]byte {
 		before, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil {
@@ -217,6 +232,64 @@ func TestProtectedHistoryProblems(t *testing.T) {
 		{
 			name:     "ordinary prose unaffected",
 			intent:   "Add calc.is_even(n) returning true for even integers.",
+			wantNone: true,
+		},
+		{
+			name:   "removed identifier in undeclared earlier acceptance feature is refused",
+			intent: removalIntent("homeSearchBtn", ""),
+			wantSubs: []string{
+				`.kogen/intents/find-things/acceptance.feature names the removed screen part "homeSearchBtn" at line 3 in scenario "Open search"`,
+				"submit its complete new content as a file at that path in protected-changes.json",
+				`add the standalone sentence "This change retires .kogen/intents/find-things/acceptance.feature."`,
+				"list it as an accepted difference instead of a removal",
+			},
+		},
+		{
+			name:   "removed identifier in undeclared earlier step file is refused",
+			intent: removalIntent("stepSearchBtn", ""),
+			wantSubs: []string{
+				`features/steps/find-things__steps.js names the removed screen part "stepSearchBtn" at line 1,`,
+				"submit its complete new content as a file at that path in protected-changes.json",
+				`add the standalone sentence "This change retires features/steps/find-things__steps.js."`,
+				"list it as an accepted difference instead of a removal",
+			},
+		},
+		{
+			name:     "removed identifier in replaced earlier acceptance feature passes even when kept",
+			intent:   removalIntent("homeSearchBtn", ""),
+			overlay:  replacement(".kogen/intents/find-things/acceptance.feature", "Feature: Find things\n  Scenario: Open search\n    Then find-things: \"homeSearchBtn\" is absent\n"),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier in retired earlier acceptance feature passes",
+			intent:   removalIntent("homeSearchBtn", "This change retires .kogen/intents/find-things/acceptance.feature.\n"),
+			wantNone: true,
+		},
+		{
+			name:     "longer identifier does not match removed identifier",
+			intent:   removalIntent("longerSearchBtn", ""),
+			wantNone: true,
+		},
+		{
+			name:     "unicode letter before identifier does not match removed identifier",
+			intent:   removalIntent("SearchBtn", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in earlier controls.json is ignored",
+			intent:   removalIntent("onlyInControls", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in earlier intent.md is ignored",
+			intent:   removalIntent("onlyInIntentMD", ""),
+			wantNone: true,
+		},
+		{
+			name: "empty removes array triggers no earlier file refusal",
+			intent: "```kogen-design-reference\n" +
+				`[{"file":"a.png","sha256":"0","governs":"g","capture":"a.png","shows":[],"removes":[]}]` +
+				"\n```\n",
 			wantNone: true,
 		},
 	}

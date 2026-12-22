@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 )
@@ -178,8 +180,124 @@ func protectedHistory(root, slug, intentText string, overlay map[string][]byte) 
 			}
 		}
 	}
+	if ids := removedIdentifiers(intentText); len(ids) > 0 {
+		files, err := removedIdentifierFiles(root, slug)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, h := range files {
+			if replaced[h] || retired[h] {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(h)))
+			if err != nil {
+				if os.IsNotExist(err) {
+					continue
+				}
+				return nil, nil, err
+			}
+			id, lineNo, scenario := firstIdentifierMatch(string(b), ids, strings.HasSuffix(h, ".feature"))
+			if lineNo == 0 {
+				continue
+			}
+			where := fmt.Sprintf("line %d", lineNo)
+			if scenario != "" {
+				where += fmt.Sprintf(" in scenario %q", scenario)
+			}
+			problems = append(problems, fmt.Sprintf("%s names the removed screen part %q at %s, and the picture removes it: to change the file, submit its complete new content as a file at that path in protected-changes.json (it may still contain the identifier, for example to assert the part is gone); to delete it whole, add the standalone sentence \"This change retires %s.\"; if the part stays, list it as an accepted difference instead of a removal", h, id, where, h))
+		}
+	}
 	slices.Sort(problems)
 	return slices.Compact(problems), undeclared, nil
+}
+
+// removedIdentifierFiles returns every earlier Intent's acceptance.feature and the files listed
+// under its Acceptance section, sorted and deduplicated.
+func removedIdentifierFiles(root, slug string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(root, ".kogen", "intents"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []string
+	add := func(p string) {
+		p = filepath.ToSlash(strings.TrimSpace(p))
+		if p != "" && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == slug {
+			continue
+		}
+		add(project.IntentDir(e.Name()) + "/acceptance.feature")
+		if other, err := project.LoadIntent(root, e.Name()); err == nil {
+			for _, ap := range other.Acceptance {
+				add(ap)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func isIdentRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// containsWhole reports whether line holds id with no letter, digit or underscore directly before or after it.
+func containsWhole(line, id string) bool {
+	if id == "" {
+		return false
+	}
+	for off := 0; off < len(line); {
+		i := strings.Index(line[off:], id)
+		if i < 0 {
+			return false
+		}
+		start := off + i
+		end := start + len(id)
+		beforeOK := start == 0
+		if !beforeOK {
+			r, _ := utf8.DecodeLastRuneInString(line[:start])
+			beforeOK = !isIdentRune(r)
+		}
+		afterOK := end == len(line)
+		if !afterOK {
+			r, _ := utf8.DecodeRuneInString(line[end:])
+			afterOK = !isIdentRune(r)
+		}
+		if beforeOK && afterOK {
+			return true
+		}
+		off = start + 1
+	}
+	return false
+}
+
+// firstIdentifierMatch returns the first line of text holding one of ids as a whole identifier,
+// its 1-indexed number and, in a feature file, the enclosing scenario name. lineNo is 0 without a match.
+func firstIdentifierMatch(text string, ids []string, feature bool) (id string, lineNo int, scenario string) {
+	current := ""
+	for i, line := range strings.Split(text, "\n") {
+		if feature {
+			t := strings.TrimSpace(line)
+			for _, kw := range []string{"Scenario Outline:", "Scenario Template:", "Scenario:", "Example:"} {
+				if strings.HasPrefix(t, kw) {
+					current = strings.TrimSpace(strings.TrimPrefix(t, kw))
+					break
+				}
+			}
+		}
+		for _, c := range ids {
+			if containsWhole(line, c) {
+				return c, i + 1, current
+			}
+		}
+	}
+	return "", 0, ""
 }
 
 // replacedOwnersCoverage maps every file of an earlier Intent that has a replaced file, its own

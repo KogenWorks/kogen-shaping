@@ -52,8 +52,8 @@ Feature: An Intent lists the parts of its picture
     Examples:
       | fault                            | fields |
       | no removes                       | {"shows": [{"part": "Rounded icon left of the heading", "now": "missing", "words": "The heading has a rounded icon on its left."}]} |
-      | words that are not in the Intent | {"shows": [{"part": "Rounded icon left of the heading", "now": "missing", "words": "The heading has a rounded icon on its left."}], "removes": [{"part": "Search button", "words": "The Search button goes away."}]} |
-      | a blank part                     | {"shows": [{"part": "Rounded icon left of the heading", "now": "missing", "words": "The heading has a rounded icon on its left."}], "removes": [{"part": " ", "words": "The heading has a rounded icon on its left."}]} |
+      | words that are not in the Intent | {"shows": [{"part": "Rounded icon left of the heading", "now": "missing", "words": "The heading has a rounded icon on its left."}], "removes": [{"part": "Search button", "words": "The Search button goes away.", "identifiers": ["homeSearchBtn"]}]} |
+      | a blank part                     | {"shows": [{"part": "Rounded icon left of the heading", "now": "missing", "words": "The heading has a rounded icon on its left."}], "removes": [{"part": " ", "words": "The heading has a rounded icon on its left.", "identifiers": ["homeSearchBtn"]}]} |
 
   Scenario: A wrong list is named together with another fault of the Intent
     Given design-picture-parts-are-listed: the submitted Intent has the wrong slug "wrong"
@@ -79,7 +79,7 @@ Feature: An Intent lists the parts of its picture
     Given design-picture-parts-are-listed: the Intent has the sentence "The Search button goes away."
     When design-picture-parts-are-listed: the shaper submits the picture with these fields
       """
-      {"shows": [{"part": "Rounded icon left of the heading", "now": "missing", "words": "The heading has a rounded icon on its left."}], "removes": [{"part": "Search button", "words": "The Search button goes away."}]}
+      {"shows": [{"part": "Rounded icon left of the heading", "now": "missing", "words": "The heading has a rounded icon on its left."}], "removes": [{"part": "Search button", "words": "The Search button goes away.", "identifiers": ["homeSearchBtn"]}]}
       """
     Then design-picture-parts-are-listed: the approval card has the line "  - a.png" followed at once by
       """
@@ -107,5 +107,5 @@ Feature: An Intent lists the parts of its picture
     When design-picture-parts-are-listed: designReferenceProblems judges a package without a block
     Then design-picture-parts-are-listed: the first line ends with this text
       """
-      . Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same
+      . Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same. Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package
       """

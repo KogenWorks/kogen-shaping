@@ -71,7 +71,7 @@ func TestDesignReferenceProblems(t *testing.T) {
 		{"item not an object", accepted(`["Shows a button."]`), malformed, notUnreadable},
 		{"differences not an array", accepted(`{}`), malformed, notUnreadable},
 		{"differences null", accepted(`null`), malformed, notUnreadable},
-		{"rule line", "x\n", []string{`. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same` + "\n- a.png"}, nil},
+		{"rule line", "x\n", []string{`. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same` + ". Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package\n- a.png"}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -202,7 +202,7 @@ func TestDesignReferenceCardAndHash(t *testing.T) {
 	t.Run("card names accepted differences and removals below their file", func(t *testing.T) {
 		text := strings.Replace(block, `"capture":"a.png"}`, `"capture":"a.png","accepted_differences":[`+
 			`{"difference":"Shows a button.","request":"r"},{"difference":"Shows a pill.","request":"r"}],`+
-			`"removes":[{"part":"Search button","words":"w"},{"part":"Old badge","words":"w"}]}`, 1)
+			`"removes":[{"part":"Search button","words":"w","identifiers":["a"]},{"part":"Old badge","words":"w","identifiers":["b"]}]}`, 1)
 		got := cardFor("# Demo\n\n" + text)
 		want := "Design references\n  - a.png\n      accepted difference: Shows a button.\n      accepted difference: Shows a pill.\n      removed from the screen: Search button\n      removed from the screen: Old badge\n  - b.png\n"
 		if !strings.Contains(got, want) {
@@ -299,10 +299,15 @@ func TestCheckPackageReportsDesignReferencesWithoutBlockingPreflight(t *testing.
 
 func TestCheckPackageJudgesPicturePartsAndDecidesText(t *testing.T) {
 	f := newShpFx(t)
+	f.write("home.txt", "homeSearchBtn\n")
+	f.write(".kogen/intents/old/note.txt", "onlyInIntent\n")
+	f.git("add", "home.txt", ".kogen/intents/old/note.txt")
+	f.git("commit", "-qm", "tracked identifiers fixture")
 	f.write(citedDir+"/a.png", "A")
 	sum := sha256.Sum256([]byte("A"))
 	hash := hex.EncodeToString(sum[:])
 	sentence := "The heading has a rounded icon on its left."
+	removalSentence := "The Search button goes away."
 	validShows := `"shows":[{"part":"Rounded icon left of the heading","now":"missing","words":"` + sentence + `"}]`
 	validRemoves := `"removes":[]`
 	intent := func(outside, extra string) string {
@@ -313,7 +318,7 @@ func TestCheckPackageJudgesPicturePartsAndDecidesText(t *testing.T) {
 			`[{"file":"a.png","sha256":"`+hash+`","governs":"g","capture":"a.png"`+extra+"}]"+
 			"\n```\n\n## Decisions\n", 1)
 	}
-	baseOutside := sentence + "\n\n" + designPictureDecides
+	baseOutside := sentence + "\n\n" + removalSentence + "\n\n" + designPictureDecides
 	tests := []struct {
 		name    string
 		text    string
@@ -367,13 +372,53 @@ func TestCheckPackageJudgesPicturePartsAndDecidesText(t *testing.T) {
 		},
 		{
 			name: "removes words outside intent",
-			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"The Search button goes away."}]`),
+			text: intent(sentence+"\n\n"+designPictureDecides, validShows+`,"removes":[{"part":"Search button","words":"The Search button goes away.","identifiers":["homeSearchBtn"]}]`),
 			want: []string{"- a.png: removes"},
 		},
 		{
 			name: "removes blank part",
-			text: intent(baseOutside, validShows+`,"removes":[{"part":" ","words":"`+sentence+`"}]`),
+			text: intent(baseOutside, validShows+`,"removes":[{"part":" ","words":"`+sentence+`","identifiers":["homeSearchBtn"]}]`),
 			want: []string{"- a.png: removes"},
+		},
+		{
+			name:    "removes valid tracked identifier",
+			text:    intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"`+removalSentence+`","identifiers":["homeSearchBtn"]}]`),
+			notWant: []string{"[design_references]"},
+		},
+		{
+			name: "removes missing identifiers",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"`+removalSentence+`"}]`),
+			want: []string{"- a.png: removes"},
+		},
+		{
+			name: "removes empty identifiers array",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"`+removalSentence+`","identifiers":[]}]`),
+			want: []string{"- a.png: removes"},
+		},
+		{
+			name: "removes blank identifier",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"`+removalSentence+`","identifiers":["  "]}]`),
+			want: []string{"- a.png: removes"},
+		},
+		{
+			name: "removes fourth field",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"`+removalSentence+`","identifiers":["homeSearchBtn"],"extra":"x"}]`),
+			want: []string{"- a.png: removes"},
+		},
+		{
+			name: "removes identifier absent from tracked files",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"`+removalSentence+`","identifiers":["noSuchThing"]}]`),
+			want: []string{"- a.png: removes", "noSuchThing"},
+		},
+		{
+			name: "removes identifier only under .kogen/intents",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"`+removalSentence+`","identifiers":["onlyInIntent"]}]`),
+			want: []string{"- a.png: removes", "onlyInIntent"},
+		},
+		{
+			name: "removes identifier containing newline is not split by git grep",
+			text: intent(baseOutside, validShows+`,"removes":[{"part":"Search button","words":"`+removalSentence+`","identifiers":["homeSearchBtn\nnoSuchThing"]}]`),
+			want: []string{"- a.png: removes", "homeSearchBtn\\nnoSuchThing"},
 		},
 		{
 			name: "missing picture decides text",
@@ -382,7 +427,7 @@ func TestCheckPackageJudgesPicturePartsAndDecidesText(t *testing.T) {
 		},
 		{
 			name: "picture decides text only inside block",
-			text: intent(sentence, validShows+`,"removes":[{"part":"Old","words":"`+designPictureDecides+`"}]`),
+			text: intent(sentence, validShows+`,"removes":[{"part":"Old","words":"`+designPictureDecides+`","identifiers":["x"]}]`),
 			want: []string{designPictureDecides},
 		},
 		{

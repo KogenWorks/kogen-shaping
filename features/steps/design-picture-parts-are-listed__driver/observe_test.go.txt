@@ -66,6 +66,9 @@ func TestDesignPicturePartsAreListedObservation(t *testing.T) {
 
 		// The package's red acceptance is acknowledged once its checks pass.
 		f := newShpFx(t, shpSubmit("package", files), shpAck("ack"))
+		f.write("home.txt", "homeSearchBtn\n")
+		f.git("add", "home.txt")
+		f.git("commit", "-qm", "home screen")
 		f.write(citedDir+"/"+in.Picture, picture)
 		if in.Invented != "" {
 			f.Prov.contract = []shpStep{shpAnswer(shpCall("review", SubmitContractReviewTool, map[string]any{

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,7 +23,10 @@ const citedDir = ".kogen/local/knowledge/cited"
 // kogen-design-reference block.
 const designPictureDecides = "An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions."
 
-const designReferenceRule = "design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in " + citedDir + "/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as \"unchanged\" or \"as today\" about something visible is right only when now is same"
+const designReferenceRule = "design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in " + citedDir + "/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as \"unchanged\" or \"as today\" about something visible is right only when now is same" + removesIdentifiersRuleSuffix
+
+// removesIdentifiersRuleSuffix ends the rule line.
+const removesIdentifiersRuleSuffix = ". Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package"
 
 var citedImageExt = []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".tif", ".tiff"}
 
@@ -51,6 +55,7 @@ type designShow struct {
 // that the picture does not, and the words of the Intent that remove it.
 type designRemoval struct {
 	part, words string
+	identifiers []string
 }
 
 // designShows reads an entry's shows list and reports whether it is malformed. It returns the
@@ -93,12 +98,23 @@ func designRemovals(raw json.RawMessage) (items []designRemoval, malformed bool)
 		m, _ := v.(map[string]any)
 		part, ok1 := m["part"].(string)
 		words, ok2 := m["words"].(string)
-		if len(m) != 2 || !ok1 || !ok2 ||
+		rawIDs, ok3 := m["identifiers"].([]any)
+		var ids []string
+		idsOK := ok3 && len(rawIDs) > 0
+		for _, x := range rawIDs {
+			id, isStr := x.(string)
+			if !isStr || strings.TrimSpace(id) == "" {
+				idsOK = false
+				break
+			}
+			ids = append(ids, id)
+		}
+		if len(m) != 3 || !ok1 || !ok2 || !idsOK ||
 			strings.TrimSpace(part) == "" || strings.TrimSpace(words) == "" {
 			malformed = true
 			continue
 		}
-		items = append(items, designRemoval{part, words})
+		items = append(items, designRemoval{part, words, ids})
 	}
 	return items, malformed
 }
@@ -331,11 +347,20 @@ func judgeDesignReferences(root, intentText string, sources map[string]string) (
 		}
 		removals, removalsMalformed := designRemovals(r.Removes)
 		if removalsMalformed {
-			lines = append(lines, "- "+r.File+": removes must be an array of objects with exactly two non-blank strings, part and words")
+			lines = append(lines, "- "+r.File+": removes must be an array of objects with exactly two non-blank strings, part and words, and identifiers, a non-empty array of non-blank strings")
 		}
 		for _, rm := range removals {
 			if !strings.Contains(outsideOneLine, oneLine(rm.words)) {
 				lines = append(lines, fmt.Sprintf("- %s: removes words %q are not in intent.md outside the kogen-design-reference block", r.File, rm.words))
+			}
+			for _, id := range rm.identifiers {
+				found, err := trackedOutsideIntents(root, id)
+				if err != nil {
+					return nil, err
+				}
+				if !found {
+					lines = append(lines, fmt.Sprintf("- %s: removes identifier %q occurs in no tracked file outside .kogen/intents/; name the part as it appears in the code or its exact visible text", r.File, id))
+				}
 			}
 		}
 	}
@@ -379,4 +404,44 @@ func designReferenceCardLines(intentText string) []string {
 		return nil
 	}
 	return lines
+}
+
+// trackedOutsideIntents reports whether id occurs in a file tracked at HEAD outside .kogen/intents/.
+func trackedOutsideIntents(root, id string) (bool, error) {
+	if id == "" || strings.ContainsAny(id, "\n\r\x00") {
+		return false, nil
+	}
+	cmd := exec.Command("git", "-C", root, "grep", "-F", "-q", "-e", id, "HEAD", "--", ".", ":(exclude).kogen/intents")
+	err := cmd.Run()
+	if err == nil {
+		return true, nil
+	}
+	if ee, ok := err.(*exec.ExitError); ok && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("git grep for removed identifier %q: %w", id, err)
+}
+
+// removedIdentifiers returns every identifier of every removal in the design-reference block of intentText.
+func removedIdentifiers(intentText string) []string {
+	blocks, unclosed := designReferenceBlocks(intentText)
+	if unclosed || len(blocks) != 1 {
+		return nil
+	}
+	var refs []designReference
+	if err := json.Unmarshal([]byte(blocks[0]), &refs); err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range refs {
+		removals, _ := designRemovals(r.Removes)
+		for _, rm := range removals {
+			for _, id := range rm.identifiers {
+				if !slices.Contains(out, id) {
+					out = append(out, id)
+				}
+			}
+		}
+	}
+	return out
 }
