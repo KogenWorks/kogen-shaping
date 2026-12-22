@@ -1,0 +1,61 @@
+{
+  "correct": {
+    "files": {
+      "shape/designref.go": {
+        "patch": "diff --git a/shape/designref.go b/shape/designref.go\n--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -17,6 +17,9 @@ const designReferenceInfo = \"kogen-design-reference\"\n \n const citedDir = \".kogen/local/knowledge/cited\"\n \n+// designReferenceRule is the rule line shown at the top of every design-reference refusal.\n+const designReferenceRule = \"design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in \" + citedDir + \"/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (a file name, no path: the PNG that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run, which Review compares with the picture)\"\n+\n var citedImageExt = []string{\".png\", \".jpg\", \".jpeg\", \".gif\", \".webp\", \".bmp\", \".svg\", \".avif\", \".tif\", \".tiff\"}\n \n@@ -106,7 +109,7 @@ func designReferenceProblems(root, intentText string) ([]string, error) {\n \t\tnames = append(names, n)\n \t}\n \tslices.Sort(names)\n-\trule := \"design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in \" + citedDir + \"/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (a file name, no path)\"\n+\trule := designReferenceRule\n \tblocks, unclosed := designReferenceBlocks(intentText)\n \tif unclosed {\n \t\tlines := []string{rule, \"- kogen-design-reference block is not closed\"}\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "omits KOGEN_CAPTURE_DIR and capture PNG contract from rule line",
+      "scenario": "Missing block returns a first rule line naming KOGEN_CAPTURE_DIR, acceptance and Review",
+      "step": "Then design-reference-rule-names-capture-folder: for a package citing \"listening.png\" with no kogen-design-reference block, the first line returned by designReferenceProblems contains \"KOGEN_CAPTURE_DIR\", \"acceptance\" and \"Review\" and states the capture PNG contract",
+      "files": {
+        "shape/designref.go": {
+          "patch": "diff --git a/shape/designref.go b/shape/designref.go\n--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -18,7 +18,7 @@ const designReferenceInfo = \"kogen-design-reference\"\n const citedDir = \".kogen/local/knowledge/cited\"\n \n // designReferenceRule is the rule line shown at the top of every design-reference refusal.\n-const designReferenceRule = \"design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in \" + citedDir + \"/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (a file name, no path: the PNG that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run, which Review compares with the picture)\"\n+const designReferenceRule = \"design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in \" + citedDir + \"/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (a file name, no path)\"\n \n var citedImageExt = []string{\".png\", \".jpg\", \".jpeg\", \".gif\", \".webp\", \".bmp\", \".svg\", \".avif\", \".tif\", \".tiff\"}\n"
+        }
+      }
+    },
+    {
+      "name": "omits designReferenceProblems from Shape check-package refusal feedback",
+      "scenario": "Missing block returns a first rule line naming KOGEN_CAPTURE_DIR, acceptance and Review",
+      "step": "And design-reference-rule-names-capture-folder: Shape returns that same rule line in its refusal feedback to the shaper",
+      "files": {
+        "shape/checkpackage.go": {
+          "patch": "diff --git a/shape/checkpackage.go b/shape/checkpackage.go\n--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -229,11 +229,6 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*li\n \t\ttext, hasIntent := sh.lintText(merged, intentPath)\n \t\tif hasIntent {\n-\t\t\tif drProblems, err := designReferenceProblems(sh.root, text); err != nil {\n-\t\t\t\treturn nil, err\n-\t\t\t} else {\n-\t\t\t\tout.add(\"design_references\", drProblems...)\n-\t\t\t}\n \t\t}\n \t\tout.add(\"decision_check\", sh.lintAssumptions(text)...)\n \t\tsh.lintControls(out, merged, nil)\n@@ -253,11 +248,6 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*li\n \t} else {\n \t\tout.add(\"protected_history\", histProblems...)\n \t}\n-\tif drProblems, err := designReferenceProblems(sh.root, text); err != nil {\n-\t\treturn nil, err\n-\t} else {\n-\t\tout.add(\"design_references\", drProblems...)\n-\t}\n \tout.add(\"decision_check\", sh.lintAssumptions(text)...)\n \tif sh.ledger != nil {\n \t\tg, err := gate()\n"
+        }
+      }
+    },
+    {
+      "name": "refuses a valid design-reference block",
+      "scenario": "Valid block returns no lines",
+      "step": "Then design-reference-rule-names-capture-folder: for a package citing \"listening.png\" with a valid kogen-design-reference block, designReferenceProblems returns no lines",
+      "files": {
+        "shape/designref.go": {
+          "patch": "diff --git a/shape/designref.go b/shape/designref.go\n--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -168,7 +168,7 @@ func designReferenceProblems(root, intentText string) ([]string, error) {\n \t\t}\n \t}\n \tif len(lines) == 0 {\n-\t\treturn nil, nil\n+\t\treturn []string{rule, \"- unexpected refusal\"}, nil\n \t}\n \treturn append([]string{rule}, lines...), nil\n }\n"
+        }
+      }
+    },
+    {
+      "name": "alters an existing refusal line after the first rule line",
+      "scenario": "Existing refusal lines are unchanged apart from the first rule line",
+      "step": "Then design-reference-rule-names-capture-folder: for missing entry, wrong sha256, blank governs, capture with a path, two blocks and unclosed block, every refusal line after the first rule line matches the existing line verbatim",
+      "files": {
+        "shape/designref.go": {
+          "patch": "diff --git a/shape/designref.go b/shape/designref.go\n--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -159,7 +159,7 @@ func designReferenceProblems(root, intentText string) ([]string, error) {\n \t\t\tlines = append(lines, \"- \"+r.File+\": governs is blank\")\n \t\t}\n \t\tif strings.TrimSpace(r.Capture) == \"\" || r.Capture != filepath.Base(r.Capture) || strings.ContainsAny(r.Capture, `/\\`) || r.Capture == \".\" || r.Capture == \"..\" {\n-\t\t\tlines = append(lines, \"- \"+r.File+\": capture must be a file name without a path\")\n+\t\t\tlines = append(lines, \"- \"+r.File+\": capture is invalid\")\n \t\t}\n \t}\n \tfor _, n := range names {\n"
+        }
+      }
+    },
+    {
+      "name": "uses a different first rule line for unclosed block",
+      "scenario": "Existing refusal lines are unchanged apart from the first rule line",
+      "step": "And design-reference-rule-names-capture-folder: every refusal case shares that same first rule line",
+      "files": {
+        "shape/designref.go": {
+          "patch": "diff --git a/shape/designref.go b/shape/designref.go\n--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -112,7 +112,7 @@ func designReferenceProblems(root, intentText string) ([]string, error) {\n \trule := designReferenceRule\n \tblocks, unclosed := designReferenceBlocks(intentText)\n \tif unclosed {\n-\t\tlines := []string{rule, \"- kogen-design-reference block is not closed\"}\n+\t\tlines := []string{\"design references: unclosed block\", \"- kogen-design-reference block is not closed\"}\n \t\tfor _, n := range names {\n \t\t\tlines = append(lines, \"- \"+n+\": no entry (the block is not closed)\")\n \t\t}\n"
+        }
+      }
+    }
+  ]
+}

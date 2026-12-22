@@ -43,7 +43,7 @@ func TestDesignReferenceProblems(t *testing.T) {
 	}{
 		{"valid", good, nil, nil},
 		{"arbitrary governs", block(entry("a.png", sum("A"), "xyzzy 123 arbitrary wording", "a.png"), entry("b.png", sum("B"), "whatever!", "b.png")), nil, nil},
-		{"missing block", "x\n", []string{"a.png", "b.png"}, nil},
+		{"missing block", "x\n", []string{"KOGEN_CAPTURE_DIR", "acceptance", "Review", "PNG", "a.png", "b.png"}, nil},
 		{"unclosed block", "x\n```kogen-design-reference\n[" + entry("a.png", sum("A"), "g", "a.png") + "]\n", []string{"not closed", "a.png", "b.png"}, nil},
 		{"fenced example ignored", "```markdown\n" + good + "```\n", []string{"a.png", "b.png"}, nil},
 		{"trailing json", strings.Replace(good, "]\n```", "]{}\n```", 1), []string{"only one JSON array"}, nil},
@@ -209,8 +209,8 @@ func TestCheckPackageReportsDesignReferencesWithoutBlockingPreflight(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(l.text(), "[design_references]") || !strings.Contains(l.text(), "a.png") {
-		t.Fatalf("got %q, want [design_references] naming a.png", l.text())
+	if !strings.Contains(l.text(), "[design_references]") || !strings.Contains(l.text(), "a.png") || !strings.Contains(l.text(), "KOGEN_CAPTURE_DIR") {
+		t.Fatalf("got %q, want [design_references] naming a.png and KOGEN_CAPTURE_DIR", l.text())
 	}
 	// Package with another intent error still reports design_references in the same pass.
 	sh.proposed[pfIntentPath] = strings.Replace(shpScopedIntentMD, "Slug: "+shpSlug, "Slug: wrong", 1)
@@ -218,7 +218,7 @@ func TestCheckPackageReportsDesignReferencesWithoutBlockingPreflight(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(l2.text(), "[intent]") || !strings.Contains(l2.text(), "[design_references]") || !strings.Contains(l2.text(), "a.png") {
-		t.Fatalf("got %q, want both [intent] and [design_references] naming a.png", l2.text())
+	if !strings.Contains(l2.text(), "[intent]") || !strings.Contains(l2.text(), "[design_references]") || !strings.Contains(l2.text(), "a.png") || !strings.Contains(l2.text(), "KOGEN_CAPTURE_DIR") {
+		t.Fatalf("got %q, want both [intent] and [design_references] naming a.png and KOGEN_CAPTURE_DIR", l2.text())
 	}
 }

@@ -106,7 +106,7 @@ func designReferenceProblems(root, intentText string) ([]string, error) {
 		names = append(names, n)
 	}
 	slices.Sort(names)
-	rule := "design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in " + citedDir + "/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (a file name, no path)"
+	rule := "design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in " + citedDir + "/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture)"
 	blocks, unclosed := designReferenceBlocks(intentText)
 	if unclosed {
 		lines := []string{rule, "- kogen-design-reference block is not closed"}
