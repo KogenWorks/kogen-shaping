@@ -365,11 +365,16 @@ func recordOutcome(exit int, err error, failedStage string) record.Outcome {
 		if stage == "" {
 			stage = e.Reason
 		}
+		first := e.Error()
+		// The headline of a refused shaping does not say why: add the first problem.
+		if e.Class == "shape" && e.Reason == "invalid_output" && len(e.Lines) > 0 {
+			first += ": " + e.Lines[0]
+		}
 		return record.Outcome{
 			Outcome:     out,
-			ErrorClass:  e.Class,
+			ErrorClass:  e.Class + "/" + e.Reason,
 			FailedStage: stage,
-			FirstError:  e.Error(),
+			FirstError:  first,
 		}
 	}
 	return record.Outcome{

@@ -1,0 +1,109 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+type rrnObs struct {
+	Exit  int              `json:"exit"`
+	Error string           `json:"error"` // the error as a command line prints it
+	Ends  []map[string]any `json:"ends"`  // every run_end event of the run's records
+}
+
+const rrnRequest = "Add calc.is_even(n). Non-integers raise TypeError."
+
+// rrnSame is the same submission made n times.
+func rrnSame(n int, args map[string]any) []shpStep {
+	var steps []shpStep
+	for i := range n {
+		steps = append(steps, shpSubmit(fmt.Sprintf("s%d", i+1), args))
+	}
+	return steps
+}
+
+func TestRunRecordNamesShapeRefusalObservation(t *testing.T) {
+	var f *shpFx
+	var exit int
+	var err error
+	path := os.Getenv("RRN_PATH") // the file or files the submission names
+	switch kind := os.Getenv("RRN_CASE"); kind {
+	case "undeclared":
+		files := shpFiles()
+		text := strings.Replace(shpScopedIntentMD, "calc.is_even(n) returns True for even integers.\n", "calc.is_even(n) returns True for even integers.\n\n"+path+" stays as it is.\n", 1)
+		files["files"].([]any)[0] = map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": text}
+		f = newShpFx(t, rrnSame(3, files)...)
+		f.write(".kogen/intents/old/intent.md", "# Old\n\nSlug: old\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/old/acceptance.feature\n- "+path+"\n\nOld.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old: test (scenario)\n\n## Feasibility\n- none\n")
+		f.write(".kogen/intents/old/acceptance.feature", "Feature: Old\n  Scenario: Add\n    Then old: add\n")
+		f.write(path, "const { Then } = require('@cucumber/cucumber');\nThen('old: add', function () {});\n")
+		f.git("add", "-A")
+		f.git("commit", "-qm", "earlier Intent")
+		exit, err = f.shape(rrnRequest)
+	case "absolute":
+		f = newShpFx(t)
+		f.useExternalShape()
+		var files []any
+		for _, name := range strings.Fields(path) {
+			files = append(files, map[string]any{"path": filepath.Join(f.Root, name), "content": "x"})
+		}
+		submit := result(map[string]any{"files": files})
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){submit, submit, submit}}
+		exit, err = f.shapeWith(x, rrnRequest)
+	case "empty":
+		f = newShpFx(t, rrnSame(5, map[string]any{"questions": []any{}})...)
+		exit, err = f.shape(rrnRequest)
+	case "agent", "interrupted":
+		f = newShpFx(t)
+		f.useExternalShape()
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){func(int, string) (executor.RoundResult, error) {
+			if kind == "interrupted" {
+				return executor.RoundResult{}, &sys.Interrupted{Signal: "SIGINT"}
+			}
+			class, reason, _ := strings.Cut(os.Getenv("RRN_ERROR"), "/")
+			return executor.RoundResult{}, sys.Fail(class, reason, "the agent stopped", 1)
+		}}}
+		exit, err = f.shapeWith(x, rrnRequest)
+	case "approve":
+		f = newShpFx(t)
+		exit, err = f.approveAs("")
+	case "recheck":
+		f = newShpFx(t)
+		for _, file := range shpFiles()["files"].([]any) {
+			m := file.(map[string]any)
+			f.write(m["path"].(string), m["content"].(string))
+		}
+		hash, herr := RecheckDraftHash(f.Root, shpSlug)
+		if herr != nil {
+			t.Fatal(herr)
+		}
+		f.write(".kogen/project.yaml", "version: 99\n")
+		_, err = Recheck(context.Background(), RecheckInput{Project: f.Root, Pinned: f.Root, Slug: shpSlug, DraftHash: hash, Properties: []RecheckProperty{{}}})
+	default:
+		t.Fatalf("unknown RRN_CASE %q", kind)
+	}
+	if err == nil {
+		t.Fatalf("the run ended without an error, exit %d", exit)
+	}
+	obs := rrnObs{Exit: exit, Error: err.Error()}
+	if e, ok := sys.AsError(err); ok {
+		obs.Error = e.Render()
+	}
+	for _, rec := range readAllRunRecords(t, f.Root) {
+		obs.Ends = append(obs.Ends, recordEventsOf(rec, "run_end")...)
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(os.Getenv("RRN_OUT"), b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

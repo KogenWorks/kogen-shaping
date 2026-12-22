@@ -3,6 +3,7 @@ package shape
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,6 +124,11 @@ func TestRecordMirrorsEvidenceWithoutChangingEventsNDJSON(t *testing.T) {
 
 func TestRecordOutcomeClassification(t *testing.T) {
 	intr := &sys.Interrupted{Signal: "SIGINT"}
+	withLines := func(class, reason string, lines ...string) error {
+		e := sys.Fail(class, reason, "bad", 1)
+		e.Lines = lines
+		return e
+	}
 	cases := []struct {
 		name        string
 		exit        int
@@ -130,12 +136,17 @@ func TestRecordOutcomeClassification(t *testing.T) {
 		failedStage string
 		wantOutcome string
 		wantStage   string
+		wantClass   string
+		wantFirst   string
 	}{
 		{name: "ready", exit: 0, wantOutcome: "ready"},
 		{name: "questions", exit: 5, wantOutcome: "questions"},
-		{name: "refused", exit: 0, err: sys.Fail("shape", "invalid_output", "bad", 1), failedStage: "static", wantOutcome: "refused", wantStage: "static"},
-		{name: "failed env", exit: 0, err: sys.Fail("environment", "acceptance_unconfigured", "missing", 3), wantOutcome: "failed", wantStage: "acceptance_unconfigured"},
-		{name: "interrupted", exit: 0, err: intr, failedStage: "readiness", wantOutcome: "interrupted", wantStage: "readiness"},
+		{name: "refused", exit: 0, err: sys.Fail("shape", "invalid_output", "bad", 1), failedStage: "static", wantOutcome: "refused", wantStage: "static", wantClass: "shape/invalid_output", wantFirst: "shape/invalid_output: bad"},
+		{name: "refused with problems", err: withLines("shape", "invalid_output", "first problem", "second problem"), failedStage: "static", wantOutcome: "refused", wantStage: "static", wantClass: "shape/invalid_output", wantFirst: "shape/invalid_output: bad: first problem"},
+		{name: "other error with lines", err: withLines("shape", "not_ready", "detail line"), wantOutcome: "refused", wantStage: "not_ready", wantClass: "shape/not_ready", wantFirst: "shape/not_ready: bad"},
+		{name: "failed env", exit: 0, err: sys.Fail("environment", "acceptance_unconfigured", "missing", 3), wantOutcome: "failed", wantStage: "acceptance_unconfigured", wantClass: "environment/acceptance_unconfigured", wantFirst: "environment/acceptance_unconfigured: missing"},
+		{name: "not a Kogen error", err: errors.New("disk full"), wantOutcome: "failed", wantClass: "error", wantFirst: "disk full"},
+		{name: "interrupted", exit: 0, err: intr, failedStage: "readiness", wantOutcome: "interrupted", wantStage: "readiness", wantClass: "interrupted", wantFirst: intr.Error()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,6 +156,12 @@ func TestRecordOutcomeClassification(t *testing.T) {
 			}
 			if got.FailedStage != tc.wantStage {
 				t.Fatalf("failed_stage: got %q, want %q", got.FailedStage, tc.wantStage)
+			}
+			if got.ErrorClass != tc.wantClass {
+				t.Fatalf("error_class: got %q, want %q", got.ErrorClass, tc.wantClass)
+			}
+			if got.FirstError != tc.wantFirst {
+				t.Fatalf("first_error: got %q, want %q", got.FirstError, tc.wantFirst)
 			}
 		})
 	}

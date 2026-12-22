@@ -1,0 +1,81 @@
+{
+  "correct": {
+    "files": {
+      "shape/record.go": {
+        "patch": "--- a/shape/record.go\n+++ b/shape/record.go\n@@ -365,11 +365,15 @@\n \t\tif stage == \"\" {\n \t\t\tstage = e.Reason\n \t\t}\n+\t\tclass, first := e.Class+\"/\"+e.Reason, e.Error()\n+\t\tif class == \"shape/invalid_output\" && len(e.Lines) > 0 {\n+\t\t\tfirst += \": \" + e.Lines[0] // the first refused problem\n+\t\t}\n \t\treturn record.Outcome{\n \t\t\tOutcome:     out,\n-\t\t\tErrorClass:  e.Class,\n+\t\t\tErrorClass:  class,\n \t\t\tFailedStage: stage,\n-\t\t\tFirstError:  e.Error(),\n+\t\t\tFirstError:  first,\n \t\t}\n \t}\n \treturn record.Outcome{\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "error_class of a refused shaping is only the class",
+      "scenario": "A shaping refused three times records the refused problem",
+      "step": "And run-record-names-shape-refusal: run_end has \"error_class\" \"shape/invalid_output\"",
+      "files": {
+        "shape/record.go": {
+          "patch": "--- a/shape/record.go\n+++ b/shape/record.go\n@@ -371,7 +371,7 @@\n \t\t}\n \t\treturn record.Outcome{\n \t\t\tOutcome:     out,\n-\t\t\tErrorClass:  class,\n+\t\t\tErrorClass:  e.Class,\n \t\t\tFailedStage: stage,\n \t\t\tFirstError:  first,\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "first_error is only the headline",
+      "scenario": "A shaping refused three times records the refused problem",
+      "step": "And run-record-names-shape-refusal: first_error starts with \"shape/invalid_output: the shaper's output was not a valid Intent after 3 attempts: features/steps/old.js belongs to an earlier Intent\"",
+      "files": {
+        "shape/record.go": {
+          "patch": "--- a/shape/record.go\n+++ b/shape/record.go\n@@ -367,7 +367,7 @@\n \t\t}\n \t\tclass, first := e.Class+\"/\"+e.Reason, e.Error()\n \t\tif class == \"shape/invalid_output\" && len(e.Lines) > 0 {\n-\t\t\tfirst += \": \" + e.Lines[0] // the first refused problem\n+\t\t\tfirst = e.Error()\n \t\t}\n \t\treturn record.Outcome{\n \t\t\tOutcome:     out,\n"
+        }
+      }
+    },
+    {
+      "name": "the problem is added to the printed headline",
+      "scenario": "A shaping refused three times records the refused problem",
+      "step": "And run-record-names-shape-refusal: line 1 of the printed error is \"shape/invalid_output: the shaper's output was not a valid Intent after 3 attempts\"",
+      "files": {
+        "shape/shape.go": {
+          "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1277,6 +1277,9 @@\n \t\t}\n \t\te := sys.Fail(\"shape\", \"invalid_output\", fmt.Sprintf(\"the shaper's output was not a valid Intent after %d attempts\", submissionRetryLimit), 1)\n \t\te.Lines = append(append(slices.Clone(res.problems), sh.earliestLines()...), sh.refusalCountsLines()...)\n+\t\tif len(e.Lines) > 0 {\n+\t\t\te.Detail += \": \" + e.Lines[0]\n+\t\t}\n \t\treturn 0, e\n \tcase outNoTool:\n \t\te := sys.Fail(\"shape\", \"invalid_output\", res.detail, 1)\n"
+        }
+      }
+    },
+    {
+      "name": "the last problem is recorded instead of the first",
+      "scenario": "Of several problems the first is recorded, without the checkout path",
+      "step": "Then run-record-names-shape-refusal: run_end has \"first_error\" \"shape/invalid_output: the shaper's output was not a valid Intent after 3 attempts: ./calc.js: paths must be relative and normal\"",
+      "files": {
+        "shape/record.go": {
+          "patch": "--- a/shape/record.go\n+++ b/shape/record.go\n@@ -367,7 +367,7 @@\n \t\t}\n \t\tclass, first := e.Class+\"/\"+e.Reason, e.Error()\n \t\tif class == \"shape/invalid_output\" && len(e.Lines) > 0 {\n-\t\t\tfirst += \": \" + e.Lines[0] // the first refused problem\n+\t\t\tfirst += \": \" + e.Lines[len(e.Lines)-1] // the first refused problem\n \t\t}\n \t\treturn record.Outcome{\n \t\t\tOutcome:     out,\n"
+        }
+      }
+    },
+    {
+      "name": "an interrupted run records class and signal",
+      "scenario": "A failed round of the external agent records class and reason, an interrupted one stays interrupted",
+      "step": "Then run-record-names-shape-refusal: run_end has \"error_class\" \"interrupted\"",
+      "files": {
+        "shape/record.go": {
+          "patch": "--- a/shape/record.go\n+++ b/shape/record.go\n@@ -348,7 +348,7 @@\n \tif errors.As(err, &intr) {\n \t\treturn record.Outcome{\n \t\t\tOutcome:     \"interrupted\",\n-\t\t\tErrorClass:  \"interrupted\",\n+\t\t\tErrorClass:  \"interrupted/\" + intr.Signal,\n \t\t\tFailedStage: failedStage,\n \t\t\tFirstError:  err.Error(),\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "only the shape class gets its reason",
+      "scenario": "A failed round of the external agent records class and reason, an interrupted one stays interrupted",
+      "step": "And run-record-names-shape-refusal: run_end has \"error_class\" \"executor/failed\"",
+      "files": {
+        "shape/record.go": {
+          "patch": "--- a/shape/record.go\n+++ b/shape/record.go\n@@ -369,6 +369,9 @@\n \t\tif class == \"shape/invalid_output\" && len(e.Lines) > 0 {\n \t\t\tfirst += \": \" + e.Lines[0] // the first refused problem\n \t\t}\n+\t\tif e.Class != \"shape\" {\n+\t\t\tclass = e.Class\n+\t\t}\n \t\treturn record.Outcome{\n \t\t\tOutcome:     out,\n \t\t\tErrorClass:  class,\n"
+        }
+      }
+    },
+    {
+      "name": "every error with detail lines records its first line",
+      "scenario": "Another Shape error with detail lines keeps its headline as first_error",
+      "step": "Then run-record-names-shape-refusal: first_error is only the headline of the printed error",
+      "files": {
+        "shape/record.go": {
+          "patch": "--- a/shape/record.go\n+++ b/shape/record.go\n@@ -366,7 +366,7 @@\n \t\t\tstage = e.Reason\n \t\t}\n \t\tclass, first := e.Class+\"/\"+e.Reason, e.Error()\n-\t\tif class == \"shape/invalid_output\" && len(e.Lines) > 0 {\n+\t\tif len(e.Lines) > 0 {\n \t\t\tfirst += \": \" + e.Lines[0] // the first refused problem\n \t\t}\n \t\treturn record.Outcome{\n"
+        }
+      }
+    }
+  ]
+}
