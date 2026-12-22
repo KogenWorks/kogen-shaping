@@ -36,6 +36,12 @@ func TestDesignReferenceProblems(t *testing.T) {
 		return "x\n```kogen-design-reference\n[" + strings.Join(entries, ",") + "]\n```\n"
 	}
 	good := block(entry("a.png", sum("A"), "Layout.", "a.png"), entry("b.png", sum("B"), "Layout.", "b.png"))
+	accepted := func(value string) string {
+		a := strings.TrimSuffix(entry("a.png", sum("A"), "g", "a.png"), "}") + `,"accepted_differences":` + value + "}"
+		return block(a, entry("b.png", sum("B"), "g", "b.png"))
+	}
+	malformed := []string{"- a.png: accepted_differences"}
+	notUnreadable := []string{"not a valid JSON array", "b.png"}
 	tests := []struct {
 		name, text string
 		want       []string
@@ -57,6 +63,15 @@ func TestDesignReferenceProblems(t *testing.T) {
 		{"capture blank", block(entry("a.png", sum("A"), "g", "  "), entry("b.png", sum("B"), "g", "b.png")), []string{"a.png: capture"}, []string{"b.png"}},
 		{"duplicate", block(entry("a.png", sum("A"), "g", "a.png"), entry("a.png", sum("A"), "g", "a.png"), entry("b.png", sum("B"), "g", "b.png")), []string{"a.png: more than one"}, []string{"b.png"}},
 		{"two blocks", good + good, []string{"2 kogen-design-reference"}, nil},
+		{"accepted difference", accepted(`[{"difference":"Shows a button.","request":"Add a button"}]`), nil, nil},
+		{"blank difference", accepted(`[{"difference":" ","request":"Add a button"}]`), malformed, notUnreadable},
+		{"blank request", accepted(`[{"difference":"Shows a button.","request":" "}]`), malformed, notUnreadable},
+		{"missing request", accepted(`[{"difference":"Shows a button."}]`), malformed, notUnreadable},
+		{"third field", accepted(`[{"difference":"Shows a button.","request":"Add a button","why":"x"}]`), malformed, notUnreadable},
+		{"item not an object", accepted(`["Shows a button."]`), malformed, notUnreadable},
+		{"differences not an array", accepted(`{}`), malformed, notUnreadable},
+		{"differences null", accepted(`null`), malformed, notUnreadable},
+		{"rule line", "x\n", []string{"Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed\n- a.png"}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -112,6 +127,55 @@ func TestDesignReferenceProblems(t *testing.T) {
 	})
 }
 
+func TestCheckPackageJudgesAcceptedDifferenceRequests(t *testing.T) {
+	f := newShpFx(t)
+	f.write(citedDir+"/a.png", "A")
+	sum := sha256.Sum256([]byte("A"))
+	intent := func(request string) string {
+		return strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n```kogen-design-reference\n"+
+			`[{"file":"a.png","sha256":"`+hex.EncodeToString(sum[:])+`","governs":"g","capture":"a.png",`+
+			`"accepted_differences":[{"difference":"Shows a button.","request":"`+request+`"}]}]`+
+			"\n```\n\n## Decisions\n", 1)
+	}
+	rounds := []map[string]any{{
+		"questions": []any{map[string]any{"question": "Q1"}},
+		"answers":   map[string]any{"1": "Show a status pill"},
+	}}
+	tests := []struct {
+		name, request string
+		refused       bool
+	}{
+		{"words of the request", "Keep the Search button", false},
+		{"line break for a space", `Keep the\nSearch button`, false},
+		{"words of an answer", "Show a status pill", false},
+		{"words nobody said", "Make the button green", true},
+	}
+	// The package check judges the block also when the Intent has another fault.
+	for _, slug := range []string{shpSlug, "wrong"} {
+		for _, tc := range tests {
+			t.Run(slug+"/"+tc.name, func(t *testing.T) {
+				sh := &shaping{root: f.Root, slug: shpSlug, repo: f.Repo, cfg: &project.Config{},
+					request: "Build it. Keep the Search\nbutton.", rounds: rounds, proposed: map[string]string{
+						pfIntentPath:  strings.Replace(intent(tc.request), "Slug: "+shpSlug, "Slug: "+slug, 1),
+						pfFeaturePath: shpFeature,
+						pfStepsPath:   shpSteps,
+					}}
+				l, err := sh.lintPackageWith(map[string]any{}, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := l.text()
+				if strings.Contains(got, "- a.png: accepted_differences") != tc.refused {
+					t.Fatalf("got %q, want refused = %v", got, tc.refused)
+				}
+				if strings.Contains(got, "[intent]") != (slug != shpSlug) {
+					t.Fatalf("got %q, want [intent] list only for the wrong slug", got)
+				}
+			})
+		}
+	}
+}
+
 func TestDesignReferenceCardAndHash(t *testing.T) {
 	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 	block := "```kogen-design-reference\n" +
@@ -133,6 +197,15 @@ func TestDesignReferenceCardAndHash(t *testing.T) {
 			if !strings.Contains(got, want) {
 				t.Fatalf("got %q, want it to contain %q", got, want)
 			}
+		}
+	})
+	t.Run("card names accepted differences below their file", func(t *testing.T) {
+		text := strings.Replace(block, `"capture":"a.png"}`, `"capture":"a.png","accepted_differences":[`+
+			`{"difference":"Shows a button.","request":"r"},{"difference":"Shows a pill.","request":"r"}]}`, 1)
+		got := cardFor("# Demo\n\n" + text)
+		want := "Design references\n  - a.png\n      accepted difference: Shows a button.\n      accepted difference: Shows a pill.\n  - b.png\n"
+		if !strings.Contains(got, want) {
+			t.Fatalf("got %q, want it to contain %q", got, want)
 		}
 	})
 	t.Run("card omits heading without valid single block", func(t *testing.T) {

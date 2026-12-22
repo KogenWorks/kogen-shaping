@@ -1,0 +1,84 @@
+{
+ "correct": {
+  "files": {
+   "shape/designref.go": {
+    "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -20,2 +20,6 @@ const citedDir = \".kogen/local/knowledge/cited\"\n \n+// designReferenceRule is the first line of every design-reference refusal.\n+const designReferenceRule = \"design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in \" + citedDir + \"/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture)\" +\n+\t\". governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed\"\n+\n var citedImageExt = []string{\".png\", \".jpg\", \".jpeg\", \".gif\", \".webp\", \".bmp\", \".svg\", \".avif\", \".tif\", \".tiff\"}\n@@ -30,2 +34,40 @@ type designReference struct {\n \tCapture string `json:\"capture\"`\n+\t// AcceptedDifferences is optional and decoded on its own, so that a malformed one is\n+\t// refused by the name of its file.\n+\tAcceptedDifferences json.RawMessage `json:\"accepted_differences\"`\n+}\n+\n+// acceptedDifference is one difference between the built screen and its picture that the\n+// request asks for.\n+type acceptedDifference struct {\n+\tdifference string\n+\trequest    string\n+}\n+\n+// acceptedDifferences decodes the optional field and returns what is wrong with it.\n+func (r designReference) acceptedDifferences() (list []acceptedDifference, problems []string) {\n+\tif r.AcceptedDifferences == nil {\n+\t\treturn nil, nil\n+\t}\n+\tvar raw []map[string]string\n+\tif err := json.Unmarshal(r.AcceptedDifferences, &raw); err != nil || raw == nil {\n+\t\treturn nil, []string{\"must be an array of objects with exactly the strings difference and request\"}\n+\t}\n+\tfor i, m := range raw {\n+\t\t_, hasDifference := m[\"difference\"]\n+\t\t_, hasRequest := m[\"request\"]\n+\t\tif len(m) != 2 || !hasDifference || !hasRequest {\n+\t\t\tproblems = append(problems, fmt.Sprintf(\"item %d must have exactly the strings difference and request\", i+1))\n+\t\t\tcontinue\n+\t\t}\n+\t\td := acceptedDifference{normalizeWhitespace(m[\"difference\"]), normalizeWhitespace(m[\"request\"])}\n+\t\tif d.difference == \"\" {\n+\t\t\tproblems = append(problems, fmt.Sprintf(\"item %d: difference is blank\", i+1))\n+\t\t}\n+\t\tif d.request == \"\" {\n+\t\t\tproblems = append(problems, fmt.Sprintf(\"item %d: request is blank\", i+1))\n+\t\t}\n+\t\tlist = append(list, d)\n+\t}\n+\treturn list, problems\n }\n@@ -108,3 +150,3 @@ func designReferenceProblems(root, intentText string) ([]string, error) {\n \tslices.Sort(names)\n-\trule := \"design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in \" + citedDir + \"/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture)\"\n+\trule := designReferenceRule\n \tblocks, unclosed := designReferenceBlocks(intentText)\n@@ -131,3 +173,3 @@ func designReferenceProblems(root, intentText string) ([]string, error) {\n \tif err := dec.Decode(&refs); err != nil {\n-\t\treturn []string{rule, \"- the block is not a valid JSON array of objects with only the fields file, sha256, governs and capture: \" + err.Error()}, nil\n+\t\treturn []string{rule, \"- the block is not a valid JSON array of objects with only the fields file, sha256, governs, capture and the optional accepted_differences: \" + err.Error()}, nil\n \t}\n@@ -162,2 +204,6 @@ func designReferenceProblems(root, intentText string) ([]string, error) {\n \t\t}\n+\t\t_, problems := r.acceptedDifferences()\n+\t\tfor _, p := range problems {\n+\t\t\tlines = append(lines, \"- \"+r.File+\": accepted_differences \"+p)\n+\t\t}\n \t}\n@@ -174,4 +220,44 @@ func designReferenceProblems(root, intentText string) ([]string, error) {\n \n-// designReferenceCardLines formats the `Design references` section of the approval card.\n-func designReferenceCardLines(intentText string) []string {\n+// designReferenceProblems adds to the problems of the block every accepted difference whose\n+// request words occur neither in the request nor in an answer of this shaping.\n+func (sh *shaping) designReferenceProblems(intentText string) ([]string, error) {\n+\tlines, err := designReferenceProblems(sh.root, intentText)\n+\tif err != nil {\n+\t\treturn nil, err\n+\t}\n+\tcited, err := citedImages(sh.root)\n+\tif err != nil {\n+\t\treturn nil, err\n+\t}\n+\tsources := literalSources(sh.request, sh.rounds)\n+\tfor _, r := range designReferences(intentText) {\n+\t\tif _, ok := cited[r.File]; !ok {\n+\t\t\tcontinue\n+\t\t}\n+\t\tlist, _ := r.acceptedDifferences()\n+\t\tfor _, d := range list {\n+\t\t\tif d.request == \"\" || askedFor(sources, d.request) {\n+\t\t\t\tcontinue\n+\t\t\t}\n+\t\t\tif len(lines) == 0 {\n+\t\t\t\tlines = []string{designReferenceRule}\n+\t\t\t}\n+\t\t\tlines = append(lines, \"- \"+r.File+\": accepted_differences names words that neither the request nor an answer holds: \"+d.request)\n+\t\t}\n+\t}\n+\treturn lines, nil\n+}\n+\n+// askedFor reports whether one of the texts holds the words.\n+func askedFor(sources map[string]string, words string) bool {\n+\tfor _, text := range sources {\n+\t\tif strings.Contains(normalizeWhitespace(text), words) {\n+\t\t\treturn true\n+\t\t}\n+\t}\n+\treturn false\n+}\n+\n+// designReferences are the entries of the Intent's one block, none when it cannot be read.\n+func designReferences(intentText string) []designReference {\n \tblocks, unclosed := designReferenceBlocks(intentText)\n@@ -181,9 +267,20 @@ func designReferenceCardLines(intentText string) []string {\n \tvar refs []designReference\n-\tif err := json.Unmarshal([]byte(blocks[0]), &refs); err != nil || len(refs) == 0 {\n+\tif err := json.Unmarshal([]byte(blocks[0]), &refs); err != nil {\n \t\treturn nil\n \t}\n+\treturn refs\n+}\n+\n+// designReferenceCardLines formats the `Design references` section of the approval card.\n+func designReferenceCardLines(intentText string) []string {\n \tlines := []string{\"Design references\"}\n-\tfor _, r := range refs {\n-\t\tif name := strings.TrimSpace(r.File); name != \"\" {\n-\t\t\tlines = append(lines, \"  - \"+name)\n+\tfor _, r := range designReferences(intentText) {\n+\t\tname := strings.TrimSpace(r.File)\n+\t\tif name == \"\" {\n+\t\t\tcontinue\n+\t\t}\n+\t\tlines = append(lines, \"  - \"+name)\n+\t\tlist, _ := r.acceptedDifferences()\n+\t\tfor _, d := range list {\n+\t\t\tlines = append(lines, \"      accepted difference: \"+d.difference)\n \t\t}\n"
+   },
+   "shape/checkpackage.go": {
+    "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -232,3 +232,3 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa\n \t\tif hasIntent {\n-\t\t\tif drProblems, err := designReferenceProblems(sh.root, text); err != nil {\n+\t\t\tif drProblems, err := sh.designReferenceProblems(text); err != nil {\n \t\t\t\treturn nil, err\n@@ -257,3 +257,3 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa\n \t}\n-\tif drProblems, err := designReferenceProblems(sh.root, text); err != nil {\n+\tif drProblems, err := sh.designReferenceProblems(text); err != nil {\n \t\treturn nil, err\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "Words that nobody said are accepted",
+   "scenario": "A difference that nobody asked for is refused",
+   "step": "Then intent-names-accepted-picture-differences: the design-reference refusal has a line that starts with \"- a.png: accepted_differences\"",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -257,3 +257,3 @@ func askedFor(sources map[string]string, words string) bool {\n \t}\n-\treturn false\n+\treturn true\n }\n"
+    }
+   }
+  },
+  {
+   "name": "The unasked difference is not named when the Intent has another fault",
+   "scenario": "A difference that nobody asked for is refused together with another fault of the Intent",
+   "step": "Then intent-names-accepted-picture-differences: the design-reference refusal has a line that starts with \"- a.png: accepted_differences\"",
+   "files": {
+    "shape/checkpackage.go": {
+     "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -232,3 +232,3 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa\n \t\tif hasIntent {\n-\t\t\tif drProblems, err := sh.designReferenceProblems(text); err != nil {\n+\t\t\tif drProblems, err := designReferenceProblems(sh.root, text); err != nil {\n \t\t\t\treturn nil, err\n"
+    }
+   }
+  },
+  {
+   "name": "A third field is accepted",
+   "scenario": "A malformed accepted difference is refused: <fault>",
+   "step": "Then intent-names-accepted-picture-differences: the design-reference refusal has a line that starts with \"- a.png: accepted_differences\"",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -58,3 +58,3 @@ func (r designReference) acceptedDifferences() (list []acceptedDifference, probl\n \t\t_, hasRequest := m[\"request\"]\n-\t\tif len(m) != 2 || !hasDifference || !hasRequest {\n+\t\tif len(m) < 2 || !hasDifference || !hasRequest {\n \t\t\tproblems = append(problems, fmt.Sprintf(\"item %d must have exactly the strings difference and request\", i+1))\n"
+    }
+   }
+  },
+  {
+   "name": "A line break in the request words does not match a space",
+   "scenario": "A line break in place of a space does not matter",
+   "step": "Then intent-names-accepted-picture-differences: the package passes and the Intent is published",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -62,3 +62,3 @@ func (r designReference) acceptedDifferences() (list []acceptedDifference, probl\n \t\t}\n-\t\td := acceptedDifference{normalizeWhitespace(m[\"difference\"]), normalizeWhitespace(m[\"request\"])}\n+\t\td := acceptedDifference{normalizeWhitespace(m[\"difference\"]), strings.TrimSpace(m[\"request\"])}\n \t\tif d.difference == \"\" {\n"
+    }
+   }
+  },
+  {
+   "name": "Only the request is searched, not the answers",
+   "scenario": "Words of an answer count and the card names every accepted difference",
+   "step": "Then intent-names-accepted-picture-differences: the package passes and the Intent is published",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -231,3 +231,3 @@ func (sh *shaping) designReferenceProblems(intentText string) ([]string, error)\n \t}\n-\tsources := literalSources(sh.request, sh.rounds)\n+\tsources := literalSources(sh.request, nil)\n \tfor _, r := range designReferences(intentText) {\n"
+    }
+   }
+  },
+  {
+   "name": "The card names only the file",
+   "scenario": "The approval card names the accepted difference below its picture",
+   "step": "Then intent-names-accepted-picture-differences: the approval card has the line \"  - a.png\" followed at once by",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -282,6 +282,2 @@ func designReferenceCardLines(intentText string) []string {\n \t\tlines = append(lines, \"  - \"+name)\n-\t\tlist, _ := r.acceptedDifferences()\n-\t\tfor _, d := range list {\n-\t\t\tlines = append(lines, \"      accepted difference: \"+d.difference)\n-\t\t}\n \t}\n"
+    }
+   }
+  },
+  {
+   "name": "The rule line does not say that every other difference is refused",
+   "scenario": "The rule line tells the shaper what the picture decides and how to name a difference",
+   "step": "Then intent-names-accepted-picture-differences: the first line ends with \"Review compares that file with the picture)\" and then this text",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -22,3 +22,3 @@ const citedDir = \".kogen/local/knowledge/cited\"\n const designReferenceRule = \"design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in \" + citedDir + \"/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture)\" +\n-\t\". governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed\"\n+\t\". governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for.\"\n \n"
+    }
+   }
+  }
+ ]
+}

@@ -230,7 +230,7 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 		// returns everything it can.
 		text, hasIntent := sh.lintText(merged, intentPath)
 		if hasIntent {
-			if drProblems, err := designReferenceProblems(sh.root, text); err != nil {
+			if drProblems, err := judgeDesignReferences(sh.root, text, literalSources(sh.request, sh.rounds)); err != nil {
 				return nil, err
 			} else {
 				out.add("design_references", drProblems...)
@@ -255,7 +255,7 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 		out.add("protected_history", histProblems...)
 		out.undeclared = undeclared
 	}
-	if drProblems, err := designReferenceProblems(sh.root, text); err != nil {
+	if drProblems, err := judgeDesignReferences(sh.root, text, literalSources(sh.request, sh.rounds)); err != nil {
 		return nil, err
 	} else {
 		out.add("design_references", drProblems...)

@@ -1,0 +1,105 @@
+package shape
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// inadObs is what one scripted shaping left. Problems is what designReferenceProblems returns
+// for a package without a block.
+type inadObs struct {
+	Problems  []string `json:"problems"`
+	Exit      int      `json:"exit"`
+	Error     string   `json:"error"`
+	Feedback  string   `json:"feedback"` // the answer to the submission; "" when it was accepted at once
+	Published bool     `json:"published"`
+	Card      string   `json:"card"` // what the approval prints, of a published Intent
+}
+
+func TestIntentNamesAcceptedPictureDifferencesObservation(t *testing.T) {
+	var in struct {
+		Picture     string          `json:"picture"`
+		Request     string          `json:"request"`
+		Differences json.RawMessage `json:"differences"` // null: the package has no block and is not submitted
+		Question    string          `json:"question"`    // asked before the submission when set
+		Answer      string          `json:"answer"`      // the option that answers it
+		Slug        string          `json:"slug"`        // the Slug line of the submitted Intent when set
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("INAD_IN")), &in); err != nil {
+		t.Fatalf("INAD_IN: %v", err)
+	}
+	const picture = "PICTURE"
+	sum := sha256.Sum256([]byte(picture))
+
+	var obs inadObs
+	if string(in.Differences) == "null" {
+		f := newShpFx(t)
+		f.write(citedDir+"/"+in.Picture, picture)
+		lines, err := designReferenceProblems(f.Root, shpScopedIntentMD)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obs.Problems = lines
+	} else {
+		block, err := json.MarshalIndent([]map[string]any{{
+			"file": in.Picture, "sha256": hex.EncodeToString(sum[:]), "governs": "The whole home screen.",
+			"capture": "home.png", "accepted_differences": in.Differences,
+		}}, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n```kogen-design-reference\n"+string(block)+"\n```\n\n## Decisions\n", 1)
+		if in.Slug != "" {
+			text = strings.Replace(text, "Slug: "+shpSlug+"\n", "Slug: "+in.Slug+"\n", 1)
+		}
+		files := shpFiles()
+		files["files"].([]any)[0].(map[string]any)["content"] = text
+
+		var steps []shpStep
+		if in.Question != "" {
+			steps = append(steps, shpSubmit("ask", map[string]any{"questions": []any{shpQuestion(in.Question, in.Answer, "Something else")}}), shpUI(1))
+		}
+		// The package's red acceptance is acknowledged once its checks pass.
+		f := newShpFx(t, append(steps, shpSubmit("package", files), shpAck("ack"))...)
+		f.write(citedDir+"/"+in.Picture, picture)
+
+		obs.Exit, err = f.shape(in.Request)
+		if in.Question != "" {
+			if err != nil || obs.Exit != 5 {
+				t.Fatalf("the question was not asked: exit %d, %v", obs.Exit, err)
+			}
+			obs.Exit, err = f.shape("1: a")
+		}
+		if err != nil {
+			obs.Error = err.Error()
+			if e, ok := sys.AsError(err); ok {
+				obs.Error = strings.Join(append([]string{obs.Error}, e.Lines...), "\n")
+			}
+		}
+		for _, req := range shpShaperRequests(f.Prov.requests()) {
+			if out, ok := shpOutputs(req)["package"]; ok {
+				obs.Feedback = out
+			}
+		}
+		obs.Published = obs.Exit == 0 && err == nil && f.exists(pfIntentPath)
+		if obs.Published {
+			if _, err := f.approveAs(""); err != nil {
+				t.Fatalf("approve: %v", err)
+			}
+			obs.Card = f.Stdout.String()
+		}
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(os.Getenv("INAD_OUT"), b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
