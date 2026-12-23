@@ -2,14 +2,14 @@
 
 Kogen uses Shape to prepare an Intent, answer pending questions and revise an exact ready package. Approval remains a separate action.
 
-It is a component of [Kogen](https://github.com/KogenAI/kogen), which pins an exact version of it and assembles the `kogen` program.
+It is a component of [Kogen](https://github.com/KogenWorks/kogen), which pins an exact version of it and assembles the `kogen` program.
 
 ## Getting started
 
 Install Go 1.27.2 or later, Git, Node.js and npm. From a public clone:
 
 ```sh
-git clone https://github.com/KogenAI/kogen-shaping.git
+git clone https://github.com/KogenWorks/kogen-shaping.git
 cd kogen-shaping
 go build ./...
 ```
