@@ -182,12 +182,14 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	if err != nil {
 		return 0, err
 	}
+	var allowedSources []string
 	if source != nil {
 		r := &refine{root: root, slug: slug, source: source}
 		bound, err := r.contractReviewSource()
 		if err != nil {
 			return 0, err
 		}
+		allowedSources = append(append(allowedSources, bound.request), bound.corrections...)
 		problems, err := boundaryProblemsAt(root, slug, bound.request)
 		if err != nil {
 			return 0, err
@@ -210,6 +212,15 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		if len(histProblems) > 0 {
 			e := sys.Fail("intent", "protected_changes", strings.Join(histProblems, "\n"), 1)
 			e.Lines = histProblems
+			return 0, e
+		}
+		silProblems, err := checkPackageSilencing(repo, root, repo.Head(), slug, string(intentBytes), nil, nil, source != nil, allowedSources)
+		if err != nil {
+			return 0, err
+		}
+		if len(silProblems) > 0 {
+			e := sys.Fail("intent", "silencing", strings.Join(silProblems, "\n"), 1)
+			e.Lines = silProblems
 			return 0, e
 		}
 	}
@@ -699,6 +710,12 @@ func approveCard(s *sys.Session, slug, sha, approver string, ready *verify.Ready
 		s.Puts("Unresolved request conflicts")
 		for _, u := range unresolved {
 			s.Puts(u)
+		}
+	}
+	if silenced := silencedCardLines(ready.Intent.Text); len(silenced) > 0 {
+		s.Puts("Silenced checks")
+		for _, l := range silenced {
+			s.Puts("  - " + l)
 		}
 	}
 	for _, l := range protected {

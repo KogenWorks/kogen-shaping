@@ -3249,6 +3249,9 @@ func (sh *shaping) validateBlocked(blocked any) (submission, []string, error) {
 			} else if slices.Contains(historical, p.(string)) {
 				unprotected = true
 				problems = append(problems, "blocked path "+p.(string)+" belongs to an earlier Intent and is not a reason to block: replace it by submitting its complete new content as a file at that path, or delete it whole with the standalone sentence \"This change retires "+p.(string)+".\"")
+			} else if isText(reason) && silencingBlockCovered(p.(string), reason.(string), sh.request) {
+				// An unprotected path is accepted when blocked.reason holds a valid permission
+				// line for that path that the request lacks.
 			} else {
 				unprotected = true
 				problems = append(problems, "blocked path "+p.(string)+" is not protected by the current contract: the builder may edit it, so it is no reason to block")
@@ -3599,10 +3602,15 @@ func outsideCheckout(root, p string) bool {
 }
 
 func (sh *shaping) printBlocked(res outcome) int {
-	var outside, protected []string
+	var outside, silencingPaths, protected []string
+	protectedList, _ := project.Baseline(sh.root, sh.slug, sh.cfg)
+	recovery, _ := recoveryOwnedPaths(sh.root, sh.slug, sh.cfg)
+	protectedList = slices.DeleteFunc(protectedList, func(path string) bool { return recovery[path] })
 	for _, p := range res.paths {
 		if outsideCheckout(sh.root, p) {
 			outside = append(outside, p)
+		} else if !slices.Contains(protectedList, p) && silencingBlockCovered(p, res.reason, sh.request) {
+			silencingPaths = append(silencingPaths, p)
 		} else {
 			protected = append(protected, p)
 		}
@@ -3611,6 +3619,16 @@ func (sh *shaping) printBlocked(res outcome) int {
 		sh.s.Puts("shape/outside_checkout: the request makes the content of " + strings.Join(outside, ", ") + " the requirement, but that file is outside the checkout and the Review reads only the checkout; the request must carry the content itself.")
 		sh.s.Puts(res.reason)
 		sh.s.Puts("Next: revise the request to state what must be true afterwards, or to include the content itself, then shape again.")
+		if len(silencingPaths) == 0 && len(protected) == 0 {
+			return 1
+		}
+	}
+	if len(silencingPaths) > 0 {
+		sh.s.Puts("shape/silencing_permission_required: the request needs a silencing permission line for " + strings.Join(silencingPaths, ", ") + ":")
+		for _, line := range silencingBlockLines(silencingPaths, res.reason, sh.request) {
+			sh.s.Puts("  " + line)
+		}
+		sh.s.Puts("Next: add the permission line to the request if you approve silencing that check, then shape again.")
 		if len(protected) == 0 {
 			return 1
 		}

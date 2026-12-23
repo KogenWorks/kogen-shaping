@@ -1,0 +1,376 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	scspSlug     = "sample"
+	scspPermA    = "This change silences SampleRule in lib/a.ex: the sample contract fixes this order."
+	scspPermB    = "This change silences SampleRule in lib/b.ex: the sample contract fixes this order."
+	scspPermBad  = "This change silences SampleRule in lib/a.ex:"
+	scspPermHand = "This change silences ExtraRule in lib/c.ex: added by hand."
+	scspCredo    = "# credo:disable-for-next-line Credo.Check.Readability.ModuleDoc"
+)
+
+type scspObs struct {
+	Exit             int      `json:"exit"`
+	Error            string   `json:"error"`
+	Published        bool     `json:"published"`
+	Requests         int      `json:"requests"`
+	Feedback         []string `json:"feedback"`
+	Stdout           string   `json:"stdout"`
+	CardExit         int      `json:"card_exit"`
+	CardError        string   `json:"card_error"`
+	Card             string   `json:"card"`
+	ReviseExit       int      `json:"revise_exit"`
+	ReviseError      string   `json:"revise_error"`
+	ApproveExit      int      `json:"approve_exit"`
+	ApproveError     string   `json:"approve_error"`
+	HandApproveExit  int      `json:"hand_approve_exit"`
+	HandApproveError string   `json:"hand_approve_error"`
+	Lint             string   `json:"lint"`
+	ShaperPrompt     string   `json:"shaper_prompt"`
+	RefinePrompt     string   `json:"refine_prompt"`
+	RevisePrompt     string   `json:"revise_prompt"`
+}
+
+const scspFeature = "Feature: Sample ordering\n  Scenario: Order holds\n    Given sample: the input\n    Then sample: the order holds\n"
+
+const scspSteps = "// steps\nconst { Given, Then } = require('@cucumber/cucumber');\nGiven('sample: the input', function () {});\nThen('sample: the order holds', function () {});\n"
+
+func scspIntent(extraBody string, extraAcceptance ...string) string {
+	var acc strings.Builder
+	acc.WriteString("- .kogen/intents/sample/acceptance.feature\n")
+	acc.WriteString("- features/steps/sample__steps.js\n")
+	for _, p := range extraAcceptance {
+		acc.WriteString("- " + p + "\n")
+	}
+	body := "Keep the sample ordering in lib/a.ex."
+	if extraBody != "" {
+		body += "\n\n" + extraBody
+	}
+	return "# Keep sample ordering\n\nSlug: sample\nModel: not applicable — pure ordering rule without state\nAcceptance:\n" +
+		acc.String() + "\n" + body + "\n\n## Decisions\n- Keep the sample ordering. (source: request)\n\n## Source comparison\n- The request asks for sample ordering; the feature covers it.\n\n## Tests\n- ordering holds: add test in test/sample_test.exs (unit)\n\n## Feasibility\n- none\n"
+}
+
+func scspPkgFiles(intentMD, feature, steps string, extra ...map[string]any) map[string]any {
+	files := []any{
+		map[string]any{"path": ".kogen/intents/sample/intent.md", "content": intentMD},
+		map[string]any{"path": ".kogen/intents/sample/acceptance.feature", "content": feature},
+		map[string]any{"path": "features/steps/sample__steps.js", "content": steps},
+	}
+	for _, e := range extra {
+		files = append(files, e)
+	}
+	return map[string]any{"files": files}
+}
+
+func scspSetReport(t *testing.T, f *shpFx, feature string) {
+	t.Helper()
+	scenarios, err := project.ParseGherkin(feature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := strings.ReplaceAll(shpMessages(t, scenarios, "PASSED"), project.FeaturePath(shpSlug), project.FeaturePath(scspSlug))
+	if err := os.WriteFile(filepath.Join(f.Aux, "report"), []byte(msgs), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.Aux, "exit"), []byte("0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scspRunShape(f *shpFx, request, revise string) (int, error) {
+	f.newSession()
+	return Shape(context.Background(), f.S, ShapeInput{
+		Project: f.Root,
+		Slug:    scspSlug,
+		Revise:  revise,
+		Request: request,
+		Tools:   fixtureTools(f.S),
+		Client:  f.Client,
+	})
+}
+
+func scspRunApprove(f *shpFx, hash, by string) (int, error) {
+	f.newSession()
+	return Approve(context.Background(), f.S, ApproveInput{
+		Project: f.Root,
+		Slug:    scspSlug,
+		Hash:    hash,
+		By:      by,
+		Tools:   fixtureTools(f.S),
+	})
+}
+
+func scspErrText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if e, ok := sys.AsError(err); ok && len(e.Lines) > 0 {
+		return e.Error() + "\n" + strings.Join(e.Lines, "\n")
+	}
+	return err.Error()
+}
+
+func scspCollectFeedback(f *shpFx, callIDs ...string) []string {
+	var out []string
+	for _, id := range callIDs {
+		for _, req := range f.Prov.requests() {
+			if txt, ok := shpOutputs(req)[id]; ok {
+				out = append(out, txt)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func scspHash(t *testing.T, root string) string {
+	t.Helper()
+	cfg, err := project.LoadConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := project.Baseline(root, scspSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project.Hash(root, base)
+}
+
+func scspAddOldProtected(f *shpFx) {
+	oldDriver := "features/steps/old-sample__driver/old_test.exs"
+	f.write(".kogen/intents/old-sample/intent.md",
+		"# Keep old sample\n\nSlug: old-sample\nModel: not applicable — stateless\nAcceptance:\n- .kogen/intents/old-sample/acceptance.feature\n- features/steps/old-sample__steps.js\n- "+oldDriver+"\n\nOld sample.\n\n## Decisions\n- Keep old sample. (source: request)\n\n## Source comparison\n- Covered.\n\n## Tests\n- old sample: unit test (unit)\n\n## Feasibility\n- none\n")
+	f.write(".kogen/intents/old-sample/acceptance.feature",
+		"Feature: Old sample\n  Scenario: Old holds\n    Given old-sample: input\n    Then old-sample: holds\n")
+	f.write("features/steps/old-sample__steps.js",
+		"const { Given, Then } = require('@cucumber/cucumber');\nGiven('old-sample: input', function () {});\nThen('old-sample: holds', function () {});\n")
+	f.write(oldDriver, "defmodule OldTest do\n  "+scspCredo+"\n  def run, do: :ok\nend\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "Add earlier Intent with one silence")
+}
+
+func TestSCSPObserve(t *testing.T) {
+	mode := os.Getenv("SCSP_MODE")
+	o := &scspObs{}
+
+	switch mode {
+	case "unpermitted-intent":
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(scspPermA), scspFeature, scspSteps)))
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		o.Feedback = scspCollectFeedback(f, "c1")
+
+	case "unpermitted-answer":
+		q := map[string]any{
+			"question": "Allow the silence?",
+			"kind":     "handoff",
+			"options": []any{
+				map[string]any{"label": scspPermA, "recommended": true},
+				map[string]any{"label": "Do not silence"},
+			},
+		}
+		f := newShpFx(t,
+			shpSubmit("q1", map[string]any{"questions": []any{q}}),
+			shpQuestionCheck("qc", "handoff"),
+			shpSubmit("c1", scspPkgFiles(scspIntent(scspPermA), scspFeature, scspSteps)),
+		)
+		scspSetReport(t, f, scspFeature)
+		if exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", ""); err != nil || exit != 5 {
+			t.Fatalf("question round: exit=%d err=%v", exit, err)
+		}
+		exit, err := scspRunShape(f, "all: recommended\n", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		o.Feedback = scspCollectFeedback(f, "c1")
+
+	case "permitted-request":
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(scspPermA), scspFeature, scspSteps)))
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.\n"+scspPermA+"\n", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		if o.Published {
+			ce, cerr := scspRunApprove(f, "", "")
+			o.CardExit, o.CardError, o.Card = ce, scspErrText(cerr), f.Stdout.String()
+		}
+
+	case "mismatched-lines":
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(scspPermB), scspFeature, scspSteps)))
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.\n"+scspPermA+"\n", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		o.Feedback = scspCollectFeedback(f, "c1")
+
+	case "missing-in-intent":
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(""), scspFeature, scspSteps)))
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.\n"+scspPermA+"\n", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		o.Feedback = scspCollectFeedback(f, "c1")
+
+	case "malformed-request":
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(""), scspFeature, scspSteps)))
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.\n"+scspPermBad+"\n", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Requests = len(f.Prov.allRequests())
+
+	case "driver-silence":
+		driverPath := "features/steps/sample__driver/sample_test.exs"
+		badDriver := "defmodule SampleTest do\n  " + scspCredo + "\n  def run, do: :ok\nend\n"
+		goodDriver := "defmodule SampleTest do\n  def run, do: :ok\nend\n"
+		intentMD := scspIntent("", driverPath)
+		f := newShpFx(t,
+			shpSubmit("c1", scspPkgFiles(intentMD, scspFeature, scspSteps, map[string]any{"path": driverPath, "content": badDriver})),
+			shpSubmit("c2", map[string]any{"files": []any{map[string]any{"path": driverPath, "content": goodDriver}}}),
+		)
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		o.Feedback = scspCollectFeedback(f, "c1")
+
+	case "string-and-feature":
+		stepsWithStr := scspSteps + fmt.Sprintf("const note = %q;\n", scspCredo)
+		featureWithComment := scspCredo + "\n" + scspFeature
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(""), featureWithComment, stepsWithStr)))
+		scspSetReport(t, f, featureWithComment)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+
+	case "replaced-keep":
+		oldDriver := "features/steps/old-sample__driver/old_test.exs"
+		keepContent := "defmodule OldTest do\n  " + scspCredo + "\n  def run, do: :ok\n  def extra, do: :ok\nend\n"
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(""), scspFeature, scspSteps, map[string]any{"path": oldDriver, "content": keepContent})))
+		scspAddOldProtected(f)
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+
+	case "replaced-add":
+		oldDriver := "features/steps/old-sample__driver/old_test.exs"
+		addContent := "defmodule OldTest do\n  " + scspCredo + "\n  def run, do: :ok\n  " + scspCredo + "\n  def extra, do: :ok\nend\n"
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(""), scspFeature, scspSteps, map[string]any{"path": oldDriver, "content": addContent})))
+		scspAddOldProtected(f)
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		o.Feedback = scspCollectFeedback(f, "c1")
+
+	case "no-permissions-card":
+		f := newShpFx(t, shpSubmit("c1", scspPkgFiles(scspIntent(""), scspFeature, scspSteps)))
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		if o.Published {
+			ce, cerr := scspRunApprove(f, "", "")
+			o.CardExit, o.CardError, o.Card = ce, scspErrText(cerr), f.Stdout.String()
+		}
+
+	case "revise-and-hand-edit":
+		revisedIntent := scspIntent(scspPermA)
+		f := newShpFx(t,
+			shpSubmit("c1", scspPkgFiles(scspIntent(""), scspFeature, scspSteps)),
+			shpAnswer(shpCall("r1", SubmitRefinementTool, map[string]any{"files": []any{
+				map[string]any{"path": ".kogen/intents/sample/intent.md", "content": revisedIntent},
+			}})),
+		)
+		scspSetReport(t, f, scspFeature)
+		if exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", ""); err != nil || exit != 0 {
+			t.Fatalf("initial shape: exit=%d err=%v", exit, err)
+		}
+		sha0 := scspHash(t, f.Root)
+		re, rerr := scspRunShape(f, "Carry the permission.\n"+scspPermA+"\n", sha0)
+		o.ReviseExit, o.ReviseError = re, scspErrText(rerr)
+		if re == 0 && rerr == nil {
+			sha1 := scspHash(t, f.Root)
+			ae, aerr := scspRunApprove(f, sha1, "Tester")
+			o.ApproveExit, o.ApproveError = ae, scspErrText(aerr)
+		}
+		// Hand-edit the published Intent to add an unpermitted line and remove local shaping pass
+		// metadata while keeping the source receipt under .kogen/local/provenance/sample/.
+		f.write(".kogen/intents/sample/intent.md", scspIntent(scspPermA+"\n"+scspPermHand))
+		_ = os.RemoveAll(filepath.Join(f.Root, ".kogen/local/shaping", scspSlug))
+		sha2 := scspHash(t, f.Root)
+		he, herr := scspRunApprove(f, sha2, "Tester")
+		o.HandApproveExit, o.HandApproveError = he, scspErrText(herr)
+
+	case "blocked-permitted":
+		f := newShpFx(t, shpSubmit("b1", map[string]any{"blocked": map[string]any{
+			"paths":  []any{"lib/a.ex"},
+			"reason": scspPermA,
+		}}))
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Stdout = f.Stdout.String()
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+
+	case "blocked-without-line":
+		f := newShpFx(t,
+			shpSubmit("b1", map[string]any{"blocked": map[string]any{
+				"paths":  []any{"lib/a.ex"},
+				"reason": "needs a change",
+			}}),
+			shpSubmit("c1", scspPkgFiles(scspIntent(""), scspFeature, scspSteps)),
+		)
+		scspSetReport(t, f, scspFeature)
+		exit, err := scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		o.Exit, o.Error = exit, scspErrText(err)
+		o.Published = f.exists(".kogen/intents/sample/intent.md")
+		o.Feedback = scspCollectFeedback(f, "b1")
+
+	case "check-package":
+		driverPath := "features/steps/sample__driver/sample_test.exs"
+		badDriver := "defmodule SampleTest do\n  " + scspCredo + "\n  def run, do: :ok\nend\n"
+		pkg := scspPkgFiles(scspIntent(scspPermA, driverPath), scspFeature, scspSteps, map[string]any{"path": driverPath, "content": badDriver})
+		f := newShpFx(t,
+			shpAnswer(shpCall("p1", ProposeFilesTool, pkg)),
+			shpAnswer(shpCall("cp1", CheckPackageTool, map[string]any{})),
+		)
+		scspSetReport(t, f, scspFeature)
+		scspRunShape(f, "Keep the sample ordering in lib/a.ex.", "")
+		reqs := f.Prov.requests()
+		if len(reqs) < 3 {
+			t.Fatalf("check-package: got %d requests, want at least 3", len(reqs))
+		}
+		o.Lint = shpOutputs(reqs[2])["cp1"]
+
+	case "prompt-rule":
+		o.ShaperPrompt = ShaperInstructions()
+		o.RefinePrompt = refineInstructions()
+		o.RevisePrompt = (&refine{revision: &shapeRevision{}}).instructions()
+
+	default:
+		t.Fatalf("unknown SCSP_MODE %q", mode)
+	}
+
+	data, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SCSP_OUT"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

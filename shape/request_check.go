@@ -249,6 +249,7 @@ func requestFindings(root, request string) []string {
 	for _, slug := range unlandedPrerequisites(root, request) {
 		lines = append(lines, fmt.Sprintf("`Depends-on: %s` names a prerequisite that is not in this checkout's history (no commit carries `Kogen-Intent: %s`): land it first, or remove the line", slug, slug))
 	}
+	lines = append(lines, requestPermissionMistakes(request)...)
 	return lines
 }
 

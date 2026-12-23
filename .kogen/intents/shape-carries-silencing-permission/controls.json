@@ -1,0 +1,53 @@
+{
+  "deferred": "The implementation spans more than 8 files across go.mod, go.sum, consumes/kogen-coordinator, shape/request_check.go, shape/checkpackage.go, shape/checkorder.go, shape/shape.go (134399 bytes), shape/refine.go, shape/revise.go, shape/approve.go, prompts and goldens.",
+  "unproven": [
+    {
+      "scenario": "Permission line only in Intent or in recommended answer is refused",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Permission line in request is published and shown on approval card",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Mismatched permission lines between request and Intent name both lines",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Missing permission line in Intent and malformed line in request are refused",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Added silence in an Elixir driver is refused and its removal publishes",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Silence comment in a JavaScript string and in acceptance.feature is published",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Replaced protected file keeping one silence publishes and adding a second is refused",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Package without permission lines omits Silenced checks on the approval card",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Revise carries a correction permission line through approval and hand-added lines fail approval",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Blocked report for an unprotected path with a valid permission line ends shaping and prints it",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "check_package reports permission and driver silence problems without calling a model",
+      "needs": "shape/shape.go"
+    },
+    {
+      "scenario": "Shaping and revise instructions carry the silencing rule",
+      "needs": "shape/shape.go"
+    }
+  ]
+}

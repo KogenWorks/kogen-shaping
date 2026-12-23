@@ -1,18 +1,19 @@
 # consumes/kogen-coordinator
 
-This suite states, as tests, exactly what kogen-shaping relies on from kogen-coordinator (module `github.com/KogenAI/kogen-coordinator`, packages `durable`, `git` and `project`) at the version `go.mod` pins:
-`v0.0.0-20261202160150-f7d4ab4c9fc1`. It is one Go package, `consumes`, made only of `_test.go` files, and it is part of `go test ./...`.
+This suite states, as tests, exactly what kogen-shaping relies on from kogen-coordinator (module `github.com/KogenAI/kogen-coordinator`, packages `durable`, `git`, `project` and `silencing`) at the version `go.mod` pins:
+`v0.0.0-20261223095019-c700159d74cd`. It is one Go package, `consumes`, made only of `_test.go` files, and it is part of `go test ./...`.
 If kogen-coordinator changes something listed in the inventory below, a test here fails, so a producer's landing can run this suite instead of building and testing kogen-shaping in full.
 
 ## What it pins
 
 Every use of the producer in kogen-shaping's own code (the non-test Go files of `shape` and `cmd/kogen-shape`) is pinned twice:
 
-- At compile time: `TestGitSignatures` and `TestProjectSignatures` assign each function, method (through a method expression), type, field and constant to a variable whose type is written out, for example `var _ func(*os.File) error = durable.Sync`. A changed signature, field type or removed identifier no longer compiles.
+- At compile time: `TestGitSignatures`, `TestProjectSignatures` and `TestSilencingSignatures` assign each function, method (through a method expression), type, field and constant to a variable whose type is written out, for example `var _ func(*os.File) error = durable.Sync`. A changed signature, field type or removed identifier no longer compiles.
 - By behaviour, through real calls on what kogen-shaping's call sites depend on:
   - `git`: a repository made in `t.TempDir()` with the `git` binary: `Open` (the root, and the `environment/not_a_git_repo` stop, exit 3), `Head`, `Identity` (never guessed), `ChangedPaths` (staged, unstaged, untracked file by file, ignored left out, a rename as new path then old, pathspecs), `Run` and `OK`/`OKEnv` (stdout, stderr and status kept apart; private index through `GIT_INDEX_FILE`; refused commands), `Show`, `Tree` (the candidate tree in a private index: untracked files in, ignored files out, modes kept, the user's index untouched), `Changed` (no rename detection), `IndexPath`, `Observing` (an observation leaves the index as it is), `Materialize` (a clean cold copy that is its own repository), `OperationInProgress` (merge, cherry-pick, rebase and revert stopped on real conflicts), `TakePin` and `Pin.Changes` (hooks and program-selecting configuration keys named, never values), and the Build lock (`BuildLockPath`, `NewLock`, `AcquireBuild`, `Lock.Held`, `Lock.Release`, the `environment/build_running` stop and the notice for a stale lock).
   - `project`: a `.kogen/project.yaml` and an Intent package written in `t.TempDir()`: the paths (`ConfigPath`, `IntentDir`, `IntentMDPath`, `FeaturePath`, `ModelPath`, `ApprovalPath`, `SourcePath`), `LoadConfig` (every field; the roles from `.kogen/models.yaml`, the defaults without it, naming `project.DefaultProvider`; a `models:` key in `.kogen/project.yaml` refused with its line and a bad role in the models file refused naming that file; the three stops with their lines; `models.<role>.max_rounds` is refused as removed, so the fixture sets none), `LoadIntent`, `ReadIntent` and `CheckIntent` (fields, overlay, `intent/parse` and `intent/lint` lines; a line that is not a bullet continues the bullet before it, a blank line ends the Acceptance list; a decision without a source is named with its text), `ParseGherkin`, `ParseStages`, `ParseConfig` (the configured checks of proposed project.yaml bytes, with name and command), `Baseline` (`.kogen/models.yaml` follows the configuration when it is present), `Hash` (changes when a baselined file changes), `Protected`, `(*Intent).ProtectedDiff` (the exact protected replacement proposal: the exact sidecar bytes for a valid proposal, nil for an absent one, a malformed proposal or before bytes that are not the original refused, the target untouched), `EncodeApproval` and `ReadApproval` (the `protected_diff_sha256` marker present only with a proposal), `EncodeJSON` (the exact bytes of the records shape writes), the source receipt (`CaptureOrigin`, `CaptureSource`, `BindSource`, `ValidateSource`, `SourceMessage`, `SourceCard`, `SourceComparison`, `RefreshSource`, `RefineSource`, `ResolveApproval`, `RestoreSource` and the `SourceRef` methods), `Checkout` and `WritePackageFacts`.
   - `durable.Sync` flushes an open file.
+  - `silencing`: `Permissions` (both permission line forms, fenced blocks ignored, malformed lines returned as `Mistake` with `Line` and `Text`) and `Compare` (comparing against a commit with `Options.Content` and `Options.Permissions`: added silence rises with `Tool`, `Rule`, `Files`, `Path`, `Markers`, `Line`, `Text`; kept silences allowed while added duplicates rise; lint configuration changes in `Configs` with `Path` and `Change`, suppressed when permitted).
 
 The suite asserts nothing kogen-shaping does not use. Other exported identifiers of the producer (for example `git.Repo.Commit` or `project.Template`) do not appear, except `git.Materialized`, `git.Result` and `project.CheckoutFacts`, which appear only to arrange or observe a use.
 
@@ -193,3 +194,28 @@ Without `-list` the same program prints `ok` when the suite names every use and 
 | `project.Step.Text` | TestProjectSignatures, TestParseGherkin |
 | `project.ValidateSource` | TestProjectSignatures, TestValidateSource |
 | `project.WritePackageFacts` | TestProjectSignatures, TestCheckoutAndPackageFacts |
+| `silencing.Compare` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.ConfigChange.Change` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.ConfigChange.Path` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.FileRise.Markers` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.FileRise.Path` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Marker.Line` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Marker.Rule` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Marker.Text` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Marker.Tool` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Mistake` | TestSilencingSignatures, TestSilencingPermissions |
+| `silencing.Mistake.Line` | TestSilencingSignatures, TestSilencingPermissions |
+| `silencing.Mistake.Text` | TestSilencingSignatures, TestSilencingPermissions |
+| `silencing.Options` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Options.Content` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Options.Permissions` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Permission` | TestSilencingSignatures, TestSilencingPermissions, TestSilencingCompare |
+| `silencing.Permission.Line` | TestSilencingSignatures, TestSilencingPermissions |
+| `silencing.Permission.Path` | TestSilencingSignatures, TestSilencingPermissions |
+| `silencing.Permission.Rule` | TestSilencingSignatures, TestSilencingPermissions |
+| `silencing.Permissions` | TestSilencingSignatures, TestSilencingPermissions, TestSilencingCompare |
+| `silencing.Result.Configs` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Result.Rises` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Rise.Files` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Rise.Rule` | TestSilencingSignatures, TestSilencingCompare |
+| `silencing.Rise.Tool` | TestSilencingSignatures, TestSilencingCompare |

@@ -223,3 +223,16 @@ func TestShaperOneTimeProofGuidance(t *testing.T) {
 		}
 	}
 }
+
+func TestSilencingRuleInShapingAndReviseInstructions(t *testing.T) {
+	const want = "Never plan or write a comment that silences a check, and never plan a change of a lint configuration that the request does not ask for. If the request cannot be met without one, submit a blocked report with the path and, as its reason, the exact permission line the request would need."
+	for name, text := range map[string]string{
+		"shape":  ShaperInstructions(),
+		"refine": refineInstructions(),
+		"revise": (&refine{revision: &shapeRevision{}}).instructions(),
+	} {
+		if strings.Count(text, want) != 1 {
+			t.Errorf("%s instructions: got %d copies of silencing rule, want 1", name, strings.Count(text, want))
+		}
+	}
+}

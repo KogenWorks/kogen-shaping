@@ -235,6 +235,15 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 			} else {
 				out.add("design_references", drProblems...)
 			}
+			head := ""
+			if sh.repo != nil {
+				head = sh.repo.Head()
+			}
+			if silProblems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, text, nil, merged, true, []string{sh.request}); err != nil {
+				return nil, err
+			} else {
+				out.add("silencing", silProblems...)
+			}
 		}
 		out.add("decision_check", sh.lintAssumptions(text)...)
 		sh.lintControls(out, merged, nil)
@@ -259,6 +268,15 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 		return nil, err
 	} else {
 		out.add("design_references", drProblems...)
+	}
+	head := ""
+	if sh.repo != nil {
+		head = sh.repo.Head()
+	}
+	if silProblems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, text, intent, merged, true, []string{sh.request}); err != nil {
+		return nil, err
+	} else {
+		out.add("silencing", silProblems...)
 	}
 	out.add("decision_check", sh.lintAssumptions(text)...)
 	if sh.ledger != nil {

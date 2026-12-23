@@ -217,3 +217,32 @@ func TestRequestFindingsPlainItemsAreNotRefused(t *testing.T) {
 		t.Fatalf("got %q, want no findings", got)
 	}
 }
+
+func TestRequestFindingsSilencingPermissions(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		name    string
+		request string
+		want    string
+	}{
+		{"valid rule permission", "Keep ordering.\nThis change silences SampleRule in lib/a.ex: contract fixes order.\n", ""},
+		{"valid lint config permission", "Keep ordering.\nThis change edits the lint configuration .credo.exs: enable check.\n", ""},
+		{"missing reason", "Keep ordering.\nThis change silences SampleRule in lib/a.ex:\n", "request line 2"},
+		{"missing period", "Keep ordering.\n\nThis change silences SampleRule in lib/a.ex: no period\n", "request line 3"},
+		{"wildcard rule", "This change silences * in lib/a.ex: too broad.\n", "request line 1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := requestFindings(root, tc.request)
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("got %q, want no findings", got)
+				}
+				return
+			}
+			if len(got) != 1 || !strings.Contains(got[0], tc.want) {
+				t.Fatalf("got %q, want 1 finding containing %q", got, tc.want)
+			}
+		})
+	}
+}

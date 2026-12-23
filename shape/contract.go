@@ -856,6 +856,7 @@ func contractEvent(hash, result, reason string, findings, evidenced, confirmed i
 
 type contractReviewSource struct {
 	request, earlier, correction string
+	corrections                  []string
 	exactRequest                 bool
 }
 

@@ -115,6 +115,11 @@ func refineLocked(ctx context.Context, s *sys.Session, in refineInput, repo *git
 	if err != nil {
 		return 0, err
 	}
+	if mistakes := requestPermissionMistakes(in.Request); len(mistakes) > 0 {
+		e := sys.Fail("request", "needs_rewrite", "rewrite the request before Shape spends a model call", 1)
+		e.Lines = mistakes
+		return 0, e
+	}
 	if err := project.RequireIntentDir(root, slug); err != nil {
 		return 0, err
 	}
@@ -1400,8 +1405,9 @@ func (r *refine) contractReviewSource() (contractReviewSource, error) {
 		return input, refused
 	}
 	var receipt struct {
-		Request project.SourceRequest
-		Rounds  []map[string]any
+		Request     project.SourceRequest
+		Rounds      []map[string]any
+		Corrections []project.SourceRequest
 	}
 	dec := json.NewDecoder(bytes.NewReader(file.data))
 	dec.UseNumber()
@@ -1410,6 +1416,12 @@ func (r *refine) contractReviewSource() (contractReviewSource, error) {
 	}
 	input.request = receipt.Request.Text
 	input.earlier = roundsText(receipt.Rounds)
+	for _, c := range receipt.Corrections {
+		if c.SHA256 != "" && ContentHash([]byte(c.Text)) != c.SHA256 {
+			return input, refused
+		}
+		input.corrections = append(input.corrections, c.Text)
+	}
 	input.exactRequest = true
 	return input, nil
 }
@@ -1482,6 +1494,19 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 	bound, err := r.contractReviewSource()
 	if err != nil {
 		return "", refineOutcome{}, err
+	}
+	var allowedTexts []string
+	if r.source != nil {
+		allowedTexts = append(allowedTexts, bound.request)
+		allowedTexts = append(allowedTexts, bound.corrections...)
+	} else {
+		allowedTexts = append(allowedTexts, r.intent.Text)
+	}
+	allowedTexts = append(allowedTexts, r.correction.Text)
+	if silProblems, err := checkPackageSilencing(r.scratchR, r.scratch, r.head, r.slug, candidate.Text, candidate, nil, true, allowedTexts); err != nil {
+		return "", refineOutcome{}, err
+	} else if len(silProblems) > 0 {
+		return r.refused(attempt, "silencing", strings.Join(silProblems, "\n"))
 	}
 	problems, err := boundaryProblemsAt(r.scratch, r.slug, bound.request)
 	if err != nil {
