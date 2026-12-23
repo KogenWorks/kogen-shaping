@@ -72,7 +72,7 @@ Then(P + 'the command of the check "other" ran without the shaped files {int} ti
   assert.equal(this.sbro.otherBaseRuns, n, `the command of other ran ${this.sbro.otherBaseRuns} time(s) without the shaped files, want ${n}\n` + shown(this.sbro));
 });
 
-Then(P + 'the command of the check "other" ran with the shaped files {int} times, a plain and a traced run in each of the two rounds', function (n) {
+Then(P + 'the command of the check "other" ran with the shaped files {int} times, once in each of the two rounds', function (n) {
   assert.equal(this.sbro.otherShapedRuns, n, `the command of other ran ${this.sbro.otherShapedRuns} time(s) with the shaped files, want ${n}\n` + shown(this.sbro));
 });
 
