@@ -193,6 +193,46 @@
             "type": "object"
           },
           "type": "array"
+        },
+        "request_conflicts": {
+          "description": "Optional. Only the conflicts between two request lines that a person must settle. Submit them alone and at once, without files and without calling check_package first: with a non-empty list Kogen puts one question per entry to the caller and neither checks nor retains anything else in the submission. An absent or empty list changes nothing.",
+          "items": {
+            "properties": {
+              "options": {
+                "description": "The labels of the possible answers. None is recommended.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 2,
+                "type": "array"
+              },
+              "question": {
+                "description": "What the caller must decide.",
+                "type": "string"
+              },
+              "request_quotes": {
+                "description": "The two complete request lines, word for word.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "why": {
+                "description": "Why the two lines cannot both hold.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "request_quotes",
+              "why",
+              "question",
+              "options"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         }
       },
       "type": "object"

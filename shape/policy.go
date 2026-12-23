@@ -188,6 +188,20 @@ func submitDef() map[string]any {
 						"required": []any{"question"},
 					},
 				},
+				"request_conflicts": map[string]any{
+					"type":        "array",
+					"description": "Optional. Only the conflicts between two request lines that a person must settle. Submit them alone and at once, without files and without calling check_package first: with a non-empty list Kogen puts one question per entry to the caller and neither checks nor retains anything else in the submission. An absent or empty list changes nothing.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"request_quotes": map[string]any{"type": "array", "items": str(), "minItems": 2, "maxItems": 2, "description": "The two complete request lines, word for word."},
+							"why":            map[string]any{"type": "string", "description": "Why the two lines cannot both hold."},
+							"question":       map[string]any{"type": "string", "description": "What the caller must decide."},
+							"options":        map[string]any{"type": "array", "items": str(), "minItems": 2, "description": "The labels of the possible answers. None is recommended."},
+						},
+						"required": []any{"request_quotes", "why", "question", "options"},
+					},
+				},
 				"files": submitFileInputs(),
 				"decisions": map[string]any{
 					"type":        "array",

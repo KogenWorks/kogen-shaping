@@ -155,7 +155,7 @@ func (st *state) validateQuestionCheckpoint(s *sys.Session, root, slug string, c
 	if b.Checkout != checkout.ID || b.Origin != origin || b.Package != hash {
 		return questionCustody("checkout_changed", "the checkout or Intent package changed since the questions were saved")
 	}
-	if role.External() && b.External == nil {
+	if role.External() && b.External == nil && !st.restartable() {
 		return sys.Fail("shape", "question_custody_external_unresumable",
 			fmt.Sprintf("the %s Shape executor cannot reopen the saved conversation across invocations. Keep this checkpoint and use a new Intent slug if you need to start a fresh conversation.", role.Executor), 1)
 	}
@@ -166,7 +166,7 @@ func (st *state) validateQuestionCheckpoint(s *sys.Session, root, slug string, c
 		if b.External.Dispatched {
 			return sys.Fail("shape", "question_custody_answer_dispatched", "the previous answer may already have reached the external executor. Keep the checkpoint and inspect the previous result before starting a new Intent", 1)
 		}
-	} else if len(st.Transcript) == 0 {
+	} else if !role.External() && len(st.Transcript) == 0 {
 		return questionCustody("missing", "pending questions have no saved transcript")
 	}
 	base := filepath.Join(root, ".kogen/local/shaping", slug)
@@ -174,6 +174,13 @@ func (st *state) validateQuestionCheckpoint(s *sys.Session, root, slug string, c
 		return err
 	}
 	return nil
+}
+
+// restartable reports whether a new conversation can take the answer instead of the saved one:
+// every question of the latest round is about a request conflict and no file was proposed.
+func (st *state) restartable() bool {
+	return len(st.Checkpoint.Memory.Proposed) == 0 &&
+		!slices.ContainsFunc(questionsOf(st.Rounds[len(st.Rounds)-1]), func(q map[string]any) bool { return q[conflictQuotesKey] == nil })
 }
 
 func (m questionMemory) checkReferences(root, base string) error {

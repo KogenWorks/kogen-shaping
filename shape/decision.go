@@ -39,6 +39,10 @@ For a Decision that preserves an existing repository value, use the observed rep
 A request may state an absolute guarantee (for example "exactly once", "never", "always", "nothing left behind" or "every"). Give contradicts for a Decision that restates such a guarantee as only its weaker half, such as at-most-once, at-least-once or best-effort, or for a concrete result in prose or examples that does the same, even when the Decision carries an assumption marker; give intent_value the weaker reading and request_value the quoted guarantee. A Decision that keeps the full guarantee, or that states how the interrupted case is covered so that the item is neither lost nor repeated, is not affected. When the full guarantee is not achievable, the Intent must state that limit as an open question for the owner instead of silently picking the weak half.
 Give overrides in exactly two cases. (a) The request contains explicit statements that cannot all hold together (for example a rule, an expected result, an exit status or a scenario that contradict each other), and the Decision resolves that by keeping some and setting the others aside; quote every conflicting request passage in request_quotes, so the owner can rewrite them. (b) The request presents alternatives (either/or, option A or option B, "the owner decides", "has not said which", "to be decided by <person>"), states that the choice is not made, and does NOT delegate it to Kogen or the implementer, and the Decision picks one alternative, or leaves the choice open (for example "Shape does not choose; the owner chooses at approval and Build implements that choice": approval approves an exact Intent and nobody chooses there); give the alternatives labels; quote in request_quotes the request passage that leaves the choice open. Wording that delegates the choice ("Kogen must pick one", "choose either", "the implementer decides", "record the choice") is not case (b): picking one then follows or is consequence. In both cases the Decision's reason, an (assumption: ...) or an (evidence: ...) does not make it acceptable; leave intent_value, request_value and difference empty if no single pair of values captures it. These are NOT overrides: changing files, tests, fixtures, generated files or golden files outside a stated scope list when the requested change requires it (give consequence, with the quote of the change that requires it); choosing wording, values or names the request leaves open; anything the request delegates; a Decision consistent with the request. An assumption is only for a detail the request does not fix (wording, a field value, a name); an assumption does not make an override acceptable.
 Report every contradiction within the request itself in request_contradictions. Each entry has request_quotes (exactly two complete request lines copied verbatim) and why (why those lines cannot both hold). Report only mutually contradictory request requirements, not conflicts introduced by the draft, missing information, or an open owner choice. Give an empty list or null when the request does not contradict itself.
+Compare above all lines that keep something unchanged with results other lines demand. Two lines conflict only when no reasonable reading lets one change satisfy both. A statement of fact, missing information and an open choice are not conflicts.
+A person settles a conflict when, after the request's other lines and the code that bears on it are read, both readings remain possible and give the product's users a different result: what they see or do, the text or exit status of a command, who may do what, what the product covers. Every other conflict is technical: the difference is internal (names, files, mechanism, order, tests), the code or another line rules one reading out, or a line is left over from work already done. Judge this from meaning, never by a word list or pattern match. One line wanting a list newest first while another keeps that screen as it is, oldest first, is for a person. One line leaving a helper file unchanged while another asks for a result that seems to need it but can be built beside it is technical. Uploads being limited while admins upload without a limit is no conflict.
+For each entry give needs_person, question and options: needs_person true for a conflict a person settles, with question (what the caller must decide) and options (the short labels of at least two answers); needs_person false, an empty question and an empty options list for a technical one. Report a person's conflict even where other text says to decide recommended answers or to ask only about UI/UX.
+A pair of lines the earlier questions and answers already settle is settled: do not report it again. Following the answer follows the request, so give follows, never contradicts or overrides, for a statement that follows the answer.
 Answer by calling ` + SubmitDecisionCheckTool + `.`
 
 // assumptionRule is the feedback line that says exactly how to mark an assumption.
@@ -63,7 +67,7 @@ func decisionSchema() map[string]any {
 	}
 	return map[string]any{
 		"type":                 "object",
-		"properties":           map[string]any{"items": map[string]any{"type": "array", "items": item}, "request_contradictions": requestContradictionsSchema()},
+		"properties":           map[string]any{"items": map[string]any{"type": "array", "items": item}, "request_contradictions": decisionContradictionsSchema()},
 		"required":             []any{"items", "request_contradictions"},
 		"additionalProperties": false,
 	}
@@ -79,6 +83,19 @@ func requestContradictionsSchema() map[string]any {
 			}, "required": []any{"request_quotes", "why"}, "additionalProperties": false,
 		},
 	}
+}
+
+// decisionContradictionsSchema is requestContradictionsSchema with what only the decision check
+// also says about each pair: whether a person settles it, and the question for that person.
+func decisionContradictionsSchema() map[string]any {
+	schema := requestContradictionsSchema()
+	item := schema["items"].(map[string]any)
+	props := item["properties"].(map[string]any)
+	props["needs_person"] = map[string]any{"type": "boolean"}
+	props["question"] = map[string]any{"type": "string"}
+	props["options"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	item["required"] = []any{"request_quotes", "why", "needs_person", "question", "options"}
+	return schema
 }
 
 func decisionToolDef() map[string]any {
@@ -607,6 +624,9 @@ func (sh *shaping) decisionCheckWithEvidence(ctx context.Context, intent, eviden
 		if err != nil {
 			return nil, err
 		}
+		if sh.conflictAsk != nil {
+			return nil, nil // the caller is asked before the draft's decisions are judged
+		}
 		sh.decisionAnswers.put(key, items)
 	}
 	locked := map[string]bool{}
@@ -756,8 +776,8 @@ func (sh *shaping) askDecisionCheck(ctx context.Context, input string) ([]decisi
 	var items []decisionItem
 	var problems []string
 	goal := answerGoal{tool: SubmitDecisionCheckTool, invalid: decisionInvalid, parse: func(args map[string]any) error {
-		problems = requestContradictions(args, sh.request)
-		if len(problems) > 0 {
+		problems, sh.conflictAsk = sh.judgeContradictions(args)
+		if len(problems) > 0 || sh.conflictAsk != nil {
 			return nil
 		}
 		var err error

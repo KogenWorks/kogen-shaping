@@ -150,7 +150,7 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 			args = maps.Clone(args)
 			args["files"] = expanded
 		}
-		sub, problems, err := sh.validate(args)
+		sub, problems, err := sh.validateParts(args)
 		if err != nil {
 			return nil, err
 		}

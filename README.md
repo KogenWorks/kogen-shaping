@@ -184,7 +184,11 @@ and sends the completed answer once. The private checkpoint under
 instructions and Shape knowledge. Keep this directory out of Git.
 
 An unavailable conversation, changed guidance or incompatible executor stops
-the continuation. If an interruption leaves delivery of the answer uncertain,
-inspect the retained state before starting a separate Intent. Kogen cannot
-safely send the same answer again. This capability is specific to the question
-boundary and does not enable general Build checkpoint resumption.
+the continuation. There is one exception for an executor that cannot reopen a
+saved conversation: when every pending question is about two request lines that
+contradict each other and was asked before any file was proposed, the answer
+starts a new conversation with the request, the question and the answer. If an
+interruption leaves delivery of the answer uncertain, inspect the retained state
+before starting a separate Intent. Kogen cannot safely send the same answer
+again. This capability is specific to the question boundary and does not enable
+general Build checkpoint resumption.

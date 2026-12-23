@@ -966,9 +966,12 @@ type shaping struct {
 	guaranteeReports map[string]int
 	guaranteeAsk     *guaranteeConflict
 	ownerAsk         *ownerChoice
-	notes            []string       // advisory notes for the shaper's next answer
-	decisionUsage    provider.Usage // the native decision checks' tokens
-	decisionRounds   int            // the external decision check sessions' rounds
+	// conflictAsk are the questions about request lines the decision check found in a conflict
+	// that a person settles.
+	conflictAsk    []map[string]any
+	notes          []string       // advisory notes for the shaper's next answer
+	decisionUsage  provider.Usage // the native decision checks' tokens
+	decisionRounds int            // the external decision check sessions' rounds
 
 	rounds        []map[string]any // the questions and answers of the shaping state, in round order
 	literalChecks int              // literal check calls made
@@ -1674,9 +1677,12 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 	stable := sh.withRules(ShaperInstructions()) + "\n\n" + externalBriefMinutes(sh.budgetValue()) + "\n\n" + blocksText(blocks)
 	guidance := ContentHash([]byte(sh.withRules(ShaperInstructions()) + "\x00" + knowledgeDigest))
 	ex := sh.ext
-	if st.Checkpoint != nil {
+	// Without a saved conversation, which only a restartable question reaches, the brief carries
+	// the request, the question and its answer to a new one.
+	reopen := st.Checkpoint != nil && st.Checkpoint.External != nil
+	if reopen {
 		saved := st.Checkpoint.External
-		if saved == nil || saved.Guidance != guidance {
+		if saved.Guidance != guidance {
 			return outcome{}, nil, questionCustody("guidance_changed", "the saved Shape instructions or knowledge changed")
 		}
 		ex = questionExecutor{sh.ext, saved}
@@ -1701,7 +1707,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 	defer func() { sh.ev.Record(x.summary()) }()
 	feedback := ""
 	feedbackText := ""
-	if st.Checkpoint != nil {
+	if reopen {
 		// A process failure after the send cannot distinguish a lost request from
 		// a lost reply. Refuse a second submission in either case.
 		st.Checkpoint.External.Dispatched = true
@@ -2377,6 +2383,9 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 		}
 	}
 	switch {
+	case sub.conflicts:
+		// The caller settles these; the question check does not judge them.
+		return "accepted", outcome{kind: outQuestions, questions: sub.questions}, nil
 	case sub.questions != nil:
 		text, refused, err := sh.questionGate(ctx, sub.questions)
 		if err != nil {
@@ -2825,21 +2834,21 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 		staticRan := sh.staticLast != lastStatic && sh.staticLast != nil && sh.staticLast.executed
 		run.overlapped = (staticRan && sh.overlapSince(run, "static", staticBefore)) || sh.overlapSince(run, "model_checks", modelBefore)
 	}
-	var ask interface{ question() map[string]any }
-	if sh.guaranteeAsk != nil {
-		ask = sh.guaranteeAsk
-	} else if sh.ownerAsk != nil {
-		ask = sh.ownerAsk
+	ask := sh.conflictAsk
+	if ask == nil && sh.guaranteeAsk != nil {
+		ask = []map[string]any{sh.guaranteeAsk.question()}
+	} else if ask == nil && sh.ownerAsk != nil {
+		ask = []map[string]any{sh.ownerAsk.question()}
 	}
 	if ask != nil {
-		// The same guarantee conflict, reported again, or a choice the request reserves for the
-		// owner: the caller decides, not another rewrite.
+		// Request lines in conflict, the same guarantee conflict reported again, or a choice the
+		// request reserves for the owner: the caller decides, not another rewrite.
 		sh.collectBatch()
 		run.stop()
 		if err := sh.leaveDraftProposed(); err != nil {
 			return cheapResult{}, err
 		}
-		return cheapResult{text: "accepted: the question is put to the caller", out: outcome{kind: outQuestions, questions: []map[string]any{ask.question()}}, done: true}, nil
+		return cheapResult{text: "accepted: the question is put to the caller", out: outcome{kind: outQuestions, questions: ask}, done: true}, nil
 	}
 	if held := sh.collectBatch(); len(held) > 0 {
 		return cheapResult{held: held, readiness: run}, nil
@@ -3120,6 +3129,7 @@ type submission struct {
 	blocked   bool
 	paths     []string
 	reason    string
+	conflicts bool // request_conflicts decided the submission; its questions skip the question check
 }
 
 type proposedFile struct{ path, content string }
@@ -3129,9 +3139,18 @@ func isText(v any) bool {
 	return ok && strings.TrimSpace(s) != ""
 }
 
-// validate checks the submission's envelope: exactly one of questions, files or blocked, and
-// the decisions beside questions or files. The problems are nil for a valid one.
+// validate checks a submission. Request conflicts decide it whatever else it holds; without
+// any, the rest is checked by validateParts. The problems are nil for a valid one.
 func (sh *shaping) validate(args map[string]any) (submission, []string, error) {
+	if questions, problems := sh.requestConflicts(args); questions != nil || problems != nil {
+		return submission{questions: questions, conflicts: true}, problems, nil
+	}
+	return sh.validateParts(args)
+}
+
+// validateParts checks the submission's envelope: exactly one of questions, files or blocked,
+// and the decisions beside questions or files.
+func (sh *shaping) validateParts(args map[string]any) (submission, []string, error) {
 	sub, problems, err := sh.validateEnvelope(args)
 	if err != nil || (problems != nil && problems[0] == envelopeRule) {
 		return sub, problems, err

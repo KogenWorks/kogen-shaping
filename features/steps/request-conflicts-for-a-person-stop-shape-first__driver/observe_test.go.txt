@@ -1,0 +1,238 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	rcfpEven     = "Print even."
+	rcfpYes      = "Print yes."
+	rcfpRequest  = "Say whether a number is even.\n\n" + rcfpEven + "\n" + rcfpYes
+	rcfpQuestion = "Which word should a caller see?"
+	rcfpFolder   = ".kogen/intents/is-even"
+	rcfpProposed = ".kogen/local/shaping/is-even/proposed/"
+)
+
+// rcfpRun is what one Shape command left behind.
+type rcfpRun struct {
+	Exit      int            `json:"exit"`
+	Error     string         `json:"error"`
+	Name      string         `json:"name"`
+	Questions map[string]any `json:"questions"` // the data of questions.json; nil without the file
+	Published bool           `json:"published"` // the checkout holds the Intent folder
+	Kept      bool           `json:"kept"`      // the draft's intent.md is under the shaping folder
+	Asked     int            `json:"asked"`     // model requests of any kind of this command
+	Received  string         `json:"received"`  // the first request of the shaper in this command
+}
+
+type rcfpObs struct {
+	Runs     []rcfpRun `json:"runs"`
+	Feedback string    `json:"feedback"` // the answer to the first submission
+	Starts   int       `json:"starts"`   // external sessions
+	Briefs   []string  `json:"briefs"`   // the task text of each external session
+	Shaper   string    `json:"shaper"`   // the shaper's instructions as sent
+	Decision string    `json:"decision"` // the decision check's instructions as sent
+	Text     []string  `json:"text"`     // the entry fields the check of a request text on its own asks for
+}
+
+func rcfpPair(first, second string, more map[string]any) map[string]any {
+	m := map[string]any{"request_quotes": []any{first, second}, "why": "one run prints one word"}
+	for k, v := range more {
+		m[k] = v
+	}
+	return m
+}
+
+func rcfpAsk() map[string]any {
+	return map[string]any{"question": rcfpQuestion, "options": []any{"Keep even", "Change to yes"}}
+}
+
+func rcfpConflict(entry map[string]any) map[string]any {
+	return map[string]any{"request_conflicts": []any{entry}}
+}
+
+func TestRCFPObserve(t *testing.T) {
+	mode := os.Getenv("RCFP_MODE")
+	o := &rcfpObs{}
+	good := rcfpPair(rcfpEven, rcfpYes, rcfpAsk())
+	needs := func(v bool) map[string]any {
+		m := rcfpAsk()
+		m["needs_person"] = v
+		return m
+	}
+	contradictions := func(entry map[string]any) map[string]any {
+		return map[string]any{"items": []any{}, "request_contradictions": []any{entry}}
+	}
+	conflictWithFiles := func(list []any) map[string]any {
+		args := shpFiles()
+		args["request_conflicts"] = list
+		return args
+	}
+
+	var f *shpFx
+	var x *shapeExec
+	run := func(input string) {
+		before := len(f.Prov.allRequests())
+		var exit int
+		var err error
+		if x != nil {
+			exit, err = f.shapeWith(x, input)
+		} else {
+			exit, err = f.shape(input)
+		}
+		r := rcfpRun{Exit: exit, Published: f.exists(rcfpFolder), Kept: f.exists(rcfpProposed + rcfpFolder + "/intent.md")}
+		if err != nil {
+			r.Error, r.Name = err.Error(), "controller/internal_error"
+			if e, ok := sys.AsError(err); ok {
+				r.Name = e.Class + "/" + e.Reason
+				r.Error += "\n" + strings.Join(e.Lines, "\n")
+			}
+		}
+		if f.exists(".kogen/local/shaping/is-even/questions.json") {
+			r.Questions = f.questionsDoc()
+		}
+		all := f.Prov.allRequests()[before:]
+		r.Asked = len(all)
+		for _, req := range all {
+			if slices.Contains(shpToolNames(req), SubmitTool) {
+				r.Received = shpBody(req)
+				break
+			}
+		}
+		o.Runs = append(o.Runs, r)
+	}
+	// native scripts the shaper's submissions c1, c2 and the answer of every decision check.
+	native := func(decision map[string]any, submissions ...map[string]any) {
+		var steps []shpStep
+		for i, s := range submissions {
+			steps = append(steps, shpSubmit([]string{"c1", "c2"}[i], s))
+		}
+		f = newShpFx(t, steps...)
+		f.setReport("PASSED", 0)
+		f.Prov.route = func(req map[string]any) *shpStep {
+			var step shpStep
+			switch {
+			case slices.Contains(shpToolNames(req), SubmitQuestionCheckTool):
+				step = shpUI(1)
+			case decision != nil && decisionRequest(req):
+				step = shpAnswer(shpCall("decision", SubmitDecisionCheckTool, decision))
+			default:
+				return nil
+			}
+			return &step
+		}
+	}
+	// external scripts an executor that cannot reopen a saved conversation.
+	external := func(decision map[string]any, rounds ...map[string]any) {
+		f = newShpFx(t)
+		f.useExternalShape()
+		f.setReport("PASSED", 0)
+		x = &shapeExec{t: t}
+		for _, r := range rounds {
+			x.rounds = append(x.rounds, result(r))
+		}
+		if decision != nil {
+			x.decision = []func(int, string) (executor.RoundResult, error){result(decision)}
+		}
+	}
+	uiux := map[string]any{"items": []any{map[string]any{"number": 1, "class": "ui_ux", "why": "wording"}}}
+
+	switch mode {
+	case "first":
+		// After the answer the shaper repeats the pair beside its files, and the decision check
+		// reports the same two lines in the other order.
+		native(contradictions(rcfpPair(rcfpYes, rcfpEven, needs(true))), rcfpConflict(good), conflictWithFiles([]any{good}))
+		run(rcfpRequest)
+		run("1: a")
+	case "first-with-files":
+		native(nil, conflictWithFiles([]any{good}))
+		run(rcfpRequest)
+	case "partial-line":
+		native(nil, rcfpConflict(rcfpPair("Print", rcfpYes, rcfpAsk())), shpFiles())
+		run(rcfpRequest)
+	case "one-option":
+		native(nil, rcfpConflict(rcfpPair(rcfpEven, rcfpYes, map[string]any{"question": rcfpQuestion, "options": []any{"Keep even"}})), shpFiles())
+		run(rcfpRequest)
+	case "no-question":
+		native(nil, rcfpConflict(rcfpPair(rcfpEven, rcfpYes, map[string]any{"options": []any{"Keep even", "Change to yes"}})), shpFiles())
+		run(rcfpRequest)
+	case "late-person":
+		native(contradictions(rcfpPair(rcfpEven, rcfpYes, needs(true))), shpFiles())
+		run(rcfpRequest)
+	case "late-technical":
+		native(contradictions(rcfpPair(rcfpEven, rcfpYes, needs(false))), shpFiles())
+		run(rcfpRequest)
+	case "late-unmarked":
+		native(contradictions(rcfpPair(rcfpEven, rcfpYes, rcfpAsk())), shpFiles())
+		run(rcfpRequest)
+	case "absent":
+		native(nil, shpFiles())
+		run(rcfpRequest)
+	case "empty":
+		native(nil, conflictWithFiles([]any{}))
+		run(rcfpRequest)
+	case "external-first":
+		external(nil, rcfpConflict(good), shpFiles())
+		run(rcfpRequest)
+		run("1: a")
+	case "external-ordinary":
+		external(nil, map[string]any{"questions": []any{shpQuestion("Which wording?", "short", "full")}}, uiux, shpFiles())
+		run(rcfpRequest)
+		run("1: a")
+	case "external-late":
+		external(contradictions(rcfpPair(rcfpEven, rcfpYes, needs(true))), shpFiles())
+		run(rcfpRequest)
+		run("1: a")
+	case "instructions":
+		native(nil, shpFiles())
+		run(rcfpRequest)
+		for _, req := range f.Prov.allRequests() {
+			text, _ := req["instructions"].(string)
+			if slices.Contains(shpToolNames(req), SubmitTool) {
+				o.Shaper = text
+			} else if decisionRequest(req) {
+				o.Decision = text
+			}
+		}
+		f = newShpFx(t, requestTextCall("answer", map[string]any{"request_contradictions": []any{}}))
+		if _, err := f.checkRequestText(rcfpRequest, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, tool := range f.Prov.allRequests()[0]["tools"].([]any) {
+			tool := tool.(map[string]any)
+			if tool["name"] != submitRequestCheckTool {
+				continue
+			}
+			list := tool["parameters"].(map[string]any)["properties"].(map[string]any)["request_contradictions"].(map[string]any)
+			o.Text = sortedKeys(list["items"].(map[string]any)["properties"].(map[string]any))
+		}
+	default:
+		t.Fatalf("unknown RCFP_MODE %q", mode)
+	}
+	for _, req := range f.Prov.allRequests() {
+		if out, ok := shpOutputs(req)["c1"]; ok {
+			o.Feedback = out
+			break
+		}
+	}
+	if x != nil {
+		o.Starts = len(x.starts)
+		for _, task := range x.starts {
+			o.Briefs = append(o.Briefs, task.Brief.Stable+"\n"+task.Brief.Dynamic)
+		}
+	}
+	data, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("RCFP_OUT"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

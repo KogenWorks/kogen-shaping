@@ -68,7 +68,7 @@ func isLiteralTask(t executor.Task) bool {
 
 // isDecisionTask is whether a session is a decision check.
 func isDecisionTask(t executor.Task) bool {
-	return strings.Contains(string(t.Schema), `"request_quotes"`)
+	return strings.Contains(string(t.Schema), `"request_contradictions"`)
 }
 
 func (x *shapeExec) Describe() executor.Descriptor {
