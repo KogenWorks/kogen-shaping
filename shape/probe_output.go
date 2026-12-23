@@ -86,6 +86,9 @@ func (sh *shaping) expandProbeOutputs(list []any) ([]any, string) {
 		if _, hasContent := m["content"]; hasContent {
 			return nil, "choose exactly one of content or from_probe"
 		}
+		if _, hasPatch := m["patch"]; hasPatch {
+			return nil, "choose exactly one of patch or from_probe"
+		}
 		id, ok := ref.(string)
 		x, known := sh.probeOutputs[id]
 		if !ok || !known {

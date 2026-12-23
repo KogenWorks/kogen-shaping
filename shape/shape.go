@@ -1861,6 +1861,21 @@ func (sh *shaping) proposeFiles(args map[string]any) (string, error) {
 		}
 	}
 	if problems != nil {
+		if len(sub.files) > 0 {
+			paths := make([]string, len(sub.files))
+			for i, f := range sub.files {
+				sh.proposed[f.path] = f.content
+				paths[i] = f.path
+			}
+			if err := sh.keepProposals(); err != nil {
+				return "", err
+			}
+			joined := strings.Join(paths, ", ")
+			sh.ev.Record(map[string]any{"event": "proposal_retained", "paths": paths, "proposed": len(sh.proposed)})
+			sh.progress(fmt.Sprintf("kogen: shape proposal retained: %s (%d proposed file(s))", joined, len(sh.proposed)))
+			return "invalid proposal:\n" + strings.Join(problems, "\n") +
+				"\nThe other well-formed files from this call were retained: " + joined + "; send only the corrected patch.", nil
+		}
 		return "invalid proposal:\n" + strings.Join(problems, "\n") +
 			"\nNo files from this call were retained; earlier proposals are unchanged.", nil
 	}
@@ -2317,6 +2332,20 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 			sh.refusedIncomplete("validation", problems)
 		} else {
 			sh.refused("validation", problems)
+		}
+		if len(sub.files) > 0 {
+			paths := make([]string, len(sub.files))
+			for i, f := range sub.files {
+				sh.proposed[f.path] = f.content
+				paths[i] = f.path
+			}
+			if err := sh.keepProposals(); err != nil {
+				return "", outcome{}, err
+			}
+			sh.ev.Record(map[string]any{"event": "proposal_retained", "paths": paths, "proposed": len(sh.proposed)})
+			return sh.invalidHead() + strings.Join(problems, "\n") +
+					"\nThe other well-formed files from this submission were retained; send only the corrected patch.",
+				outcome{kind: outInvalid, problems: problems}, nil
 		}
 		return sh.invalidHead() + strings.Join(problems, "\n") +
 				"\nNo proposals from this submission were retained; earlier proposals are unchanged.",
@@ -3113,13 +3142,12 @@ func (sh *shaping) validate(args map[string]any) (submission, []string, error) {
 		return sub, problems, nil
 	case hasBlocked(args):
 		problems = append(problems, decisionsWithBlocked)
+		sub = submission{}
 	case !ok:
 		problems = append(problems, decisionsMalformed)
+		sub = submission{}
 	case problems == nil:
 		sub.decisions = list
-	}
-	if problems != nil {
-		sub = submission{}
 	}
 	return sub, problems, nil
 }
@@ -3377,7 +3405,8 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 	if err != nil {
 		return submission{}, nil, err
 	}
-	var problems []string
+	var hardProblems []string
+	var patchProblems []string
 	var files []proposedFile
 	replacements := map[string]string{}
 	seen := map[string]bool{}
@@ -3391,34 +3420,71 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 		m, _ := f.(map[string]any)
 		p, pok := m["path"].(string)
 		c, cok := m["content"].(string)
-		if !pok || !cok {
-			problems = append(problems, "every file needs a path and a content string")
+		_, hasContent := m["content"]
+		pv, hasPatch := m["patch"]
+		patchStr, patchOK := pv.(string)
+		if !pok || (!hasContent && !hasPatch) {
+			hardProblems = append(hardProblems, "every file needs a path and a content string")
+			continue
+		}
+		if hasContent && hasPatch {
+			hardProblems = append(hardProblems, p+": supply either content or patch, not both")
+			seen[p] = true
+			continue
+		}
+		if hasContent && !cok {
+			hardProblems = append(hardProblems, "every file needs a path and a content string")
+			continue
+		}
+		if hasPatch && !patchOK {
+			hardProblems = append(hardProblems, p+": patch must be a string")
+			seen[p] = true
 			continue
 		}
 		switch {
 		case !normalPath(p):
-			problems = append(problems, p+": paths must be relative and normal")
+			hardProblems = append(hardProblems, p+": paths must be relative and normal")
+		case hasPatch && !slices.Contains(earlier, p):
+			hardProblems = append(hardProblems, p+": patch is accepted only for a file of an earlier Intent")
+		case hasPatch && slices.Contains(earlier, p):
+			after, reason, unsafe, err := applyEarlierFilePatch(sh.root, p, patchStr)
+			if err != nil {
+				return submission{}, nil, err
+			}
+			if reason != "" {
+				if unsafe {
+					hardProblems = append(hardProblems, p+": "+reason)
+				} else {
+					patchProblems = append(patchProblems, p+": "+reason)
+				}
+				seen[p] = true
+				continue
+			}
+			if len(after) > maxIntentFolderFileBytes {
+				hardProblems = append(hardProblems, fmt.Sprintf("%s: a replacement of an earlier Intent's file may hold at most %d bytes", p, maxIntentFolderFileBytes))
+			}
+			replacements[p] = after
 		case slices.Contains(earlier, p):
 			if len(c) > maxIntentFolderFileBytes {
-				problems = append(problems, fmt.Sprintf("%s: a replacement of an earlier Intent's file may hold at most %d bytes", p, maxIntentFolderFileBytes))
+				hardProblems = append(hardProblems, fmt.Sprintf("%s: a replacement of an earlier Intent's file may hold at most %d bytes", p, maxIntentFolderFileBytes))
 			}
 			replacements[p] = c
 		case slices.Contains(own, p):
 		case intentFolderFile(slug, own, p):
 			if len(c) > maxIntentFolderFileBytes {
-				problems = append(problems, fmt.Sprintf("%s: a file under %s/ may hold at most %d bytes", p, project.IntentDir(slug), maxIntentFolderFileBytes))
+				hardProblems = append(hardProblems, fmt.Sprintf("%s: a file under %s/ may hold at most %d bytes", p, project.IntentDir(slug), maxIntentFolderFileBytes))
 			}
 			extra[p] = true
 		case steps != "" && strings.HasPrefix(p, steps+"/"):
 			if !scopedStepPath(steps, slug, p) {
-				problems = append(problems, p+": new step files must be named "+steps+"/"+slug+"__<suffix>.js (nonempty suffix); prefix step sentences and definitions with "+slug+": ")
+				hardProblems = append(hardProblems, p+": new step files must be named "+steps+"/"+slug+"__<suffix>.js (nonempty suffix); prefix step sentences and definitions with "+slug+": ")
 			}
 		default:
 			where := steps
 			if steps == "" {
 				where = "commands.acceptance.steps_dir (unset)"
 			}
-			problems = append(problems, p+": shaping may write only files under "+project.IntentDir(slug)+"/ and step files under "+where+"/")
+			hardProblems = append(hardProblems, p+": shaping may write only files under "+project.IntentDir(slug)+"/ and step files under "+where+"/")
 		}
 		seen[p] = true
 		if _, replaces := replacements[p]; !replaces {
@@ -3426,10 +3492,10 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 		}
 	}
 	if len(extra) > maxIntentFolderFiles {
-		problems = append(problems, fmt.Sprintf("shaping may write at most %d files under %s/ besides intent.md, acceptance.feature, model.qnt and controls.json", maxIntentFolderFiles, project.IntentDir(slug)))
+		hardProblems = append(hardProblems, fmt.Sprintf("shaping may write at most %d files under %s/ besides intent.md, acceptance.feature, model.qnt and controls.json", maxIntentFolderFiles, project.IntentDir(slug)))
 	}
-	if len(problems) > 0 {
-		return submission{}, problems, nil
+	if len(hardProblems) > 0 {
+		return submission{}, append(hardProblems, patchProblems...), nil
 	}
 	if len(seen) != len(list) {
 		return submission{}, []string{"file paths must be unique; no proposals from this submission were retained"}, nil
@@ -3437,10 +3503,13 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 	if len(replacements) > 0 {
 		var replaced []string
 		if files, replaced = sh.withReplacements(files, replacements); replaced != nil {
-			return submission{}, replaced, nil
+			return submission{}, append(replaced, patchProblems...), nil
 		}
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].path < files[j].path })
+	if len(patchProblems) > 0 {
+		return submission{files: files}, patchProblems, nil
+	}
 	return submission{files: files}, nil, nil
 }
 

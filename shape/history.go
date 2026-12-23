@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -376,6 +377,77 @@ func replacementRows(data []byte) ([]replacementRow, error) {
 		return nil, err
 	}
 	return rows, nil
+}
+
+// applyEarlierFilePatch applies a unified diff patch for one file of an earlier Intent
+// against its checkout bytes inside a temporary directory without modifying the checkout.
+// A non-empty reason reports a patch refusal; unsafe distinguishes an unsafe patch result
+// (such as replacing the file with a symlink) from a patch that does not apply or changes
+// nothing. err is reserved for unexpected I/O failures.
+func applyEarlierFilePatch(root, relPath, patch string) (content, reason string, unsafe bool, err error) {
+	before, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relPath)))
+	if err != nil {
+		return "", "cannot read the file to patch: " + err.Error(), false, nil
+	}
+	tmp, err := os.MkdirTemp("", "kogen-patch-*")
+	if err != nil {
+		return "", "", false, err
+	}
+	defer os.RemoveAll(tmp)
+
+	target := filepath.Join(tmp, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return "", "", false, err
+	}
+	if err := os.WriteFile(target, before, 0o600); err != nil {
+		return "", "", false, err
+	}
+	if !strings.HasSuffix(patch, "\n") {
+		patch += "\n"
+	}
+	include := "--include=" + strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(relPath)
+	git := func(args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"apply", "--recount", include}, args...)...)
+		cmd.Dir = tmp
+		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(tmp))
+		cmd.Stdin = strings.NewReader(patch)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	out, err := git("--numstat", "-")
+	if err != nil {
+		msg := strings.TrimSpace(out)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", msg, false, nil
+	}
+	if strings.TrimSpace(out) == "" {
+		return "", "the patch has no change to that file", false, nil
+	}
+	out, err = git("-")
+	if err != nil {
+		msg := strings.TrimSpace(out)
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", msg, false, nil
+	}
+	st, err := os.Lstat(target)
+	if err != nil {
+		return "", "patch did not leave the target file in place: " + err.Error(), false, nil
+	}
+	if !st.Mode().IsRegular() {
+		return "", "patch must leave a regular file in place", true, nil
+	}
+	after, err := os.ReadFile(target)
+	if err != nil {
+		return "", "patch did not leave the target file in place: " + err.Error(), false, nil
+	}
+	if string(after) == string(before) {
+		return "", "the patch has no change to that file", false, nil
+	}
+	return string(after), "", false, nil
 }
 
 // retiredCardLines lists, for the approval card, every earlier Intent's file the Intent retires.

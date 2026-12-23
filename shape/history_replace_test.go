@@ -2,6 +2,8 @@ package shape
 
 import (
 	"encoding/base64"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -128,5 +130,196 @@ func TestShapeReturnsAReplacementThatChangesNothing(t *testing.T) {
 	}
 	if !anyContains(f.allToolOutputs(), oldCalcSteps+": the submitted content equals the file as it is") {
 		t.Fatalf("%q", f.allToolOutputs())
+	}
+}
+
+func oldCalcPatch(from, to string) string {
+	return "--- a/" + oldCalcSteps + "\n" +
+		"+++ b/" + oldCalcSteps + "\n" +
+		"@@ -1,3 +1,3 @@\n" +
+		" const { Then } = require('@cucumber/cucumber');\n" +
+		" Then('old-calc: add', function () {});\n" +
+		"-" + from + "\n" +
+		"+" + to + "\n"
+}
+
+func TestShapePatchReplacementMatchesWholeContentAndLeavesCheckoutUntouched(t *testing.T) {
+	parallel(t)
+	const oldLine = "Then('old-calc: merge', function () {});"
+	const newLine = "Then('old-calc: join', function () {});"
+	const wholeNew = "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\n" + newLine + "\n"
+
+	whole := isEvenWith("Update " + oldCalcSteps + ".")
+	whole["files"] = append(whole["files"].([]any), map[string]any{"path": oldCalcSteps, "content": wholeNew})
+	fw := newShpFx(t, shpSubmit("c1", whole), shpAck("c2"))
+	fw.withOldCalc()
+	if exit, err := fw.shape("Rename merge to join."); err != nil || exit != 0 {
+		t.Fatalf("whole: exit %d, err %v\n%s", exit, err, fw.Stderr)
+	}
+	wantRows := fw.read(".kogen/intents/is-even/protected-changes.json")
+
+	patched := isEvenWith("Update " + oldCalcSteps + ".")
+	patched["files"] = append(patched["files"].([]any), map[string]any{"path": oldCalcSteps, "patch": oldCalcPatch(oldLine, newLine)})
+	fp := newShpFx(t, shpSubmit("c1", patched), shpAck("c2"))
+	fp.withOldCalc()
+	before := fp.read(oldCalcSteps)
+	if exit, err := fp.shape("Rename merge to join."); err != nil || exit != 0 {
+		t.Fatalf("patch: exit %d, err %v\n%s", exit, err, fp.Stderr)
+	}
+	shpEq(t, "protected-changes.json", fp.read(".kogen/intents/is-even/protected-changes.json"), wantRows)
+	shpEq(t, "checkout file", fp.read(oldCalcSteps), before)
+}
+
+func TestShapePatchRefusalRetainsOtherFilesAndAllowsCorrectedPatchRetry(t *testing.T) {
+	parallel(t)
+	const oldLine = "Then('old-calc: merge', function () {});"
+	const newLine = "Then('old-calc: join', function () {});"
+	cases := []struct {
+		name  string
+		patch string
+	}{
+		{
+			name:  "bad context",
+			patch: "--- a/" + oldCalcSteps + "\n+++ b/" + oldCalcSteps + "\n@@ -1,3 +1,3 @@\n // wrong\n-// missing\n+// join\n // footer\n",
+		},
+		{
+			name:  "no change",
+			patch: "--- a/" + oldCalcSteps + "\n+++ b/" + oldCalcSteps + "\n@@ -1,3 +1,3 @@\n const { Then } = require('@cucumber/cucumber');\n Then('old-calc: add', function () {});\n " + oldLine + "\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parallel(t)
+			first := isEvenWith("Update " + oldCalcSteps + ".")
+			first["files"] = append(first["files"].([]any), map[string]any{"path": oldCalcSteps, "patch": tc.patch})
+			retry := map[string]any{"files": []any{map[string]any{"path": oldCalcSteps, "patch": oldCalcPatch(oldLine, newLine)}}}
+			f := newShpFx(t, shpSubmit("c1", first), shpSubmit("c2", retry), shpAck("c3"))
+			f.withOldCalc()
+			if exit, err := f.shape("Rename merge to join."); err != nil || exit != 0 {
+				t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+			}
+			if !anyContains(f.allToolOutputs(), oldCalcSteps+":") {
+				t.Fatalf("expected refusal naming %s, got %q", oldCalcSteps, f.allToolOutputs())
+			}
+			if !f.exists(".kogen/intents/is-even/protected-changes.json") {
+				t.Fatal("expected protected-changes.json after retry")
+			}
+		})
+	}
+}
+
+func TestShapeProposeFilesAcceptsPatchAndRejectsFromProbeWithPatch(t *testing.T) {
+	parallel(t)
+	const oldLine = "Then('old-calc: merge', function () {});"
+	const newLine = "Then('old-calc: join', function () {});"
+
+	f := newShpFx(t,
+		pfInspectAnd(pfPropose("p1", map[string]any{"path": oldCalcSteps, "patch": oldCalcPatch(oldLine, newLine)})),
+		shpSubmit("c1", isEvenWith("Update "+oldCalcSteps+".")),
+		shpAck("c2"))
+	f.withOldCalc()
+	if exit, err := f.shape("Rename merge to join."); err != nil || exit != 0 {
+		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+	}
+	if !f.exists(".kogen/intents/is-even/protected-changes.json") {
+		t.Fatal("expected protected-changes.json from propose_files patch")
+	}
+
+	sh := &shaping{probeOutputs: map[string]capturedProbeOutput{"probe-output-1": {}}}
+	_, msg := sh.expandProbeOutputs([]any{map[string]any{"path": oldCalcSteps, "patch": oldCalcPatch(oldLine, newLine), "from_probe": "probe-output-1"}})
+	if !strings.Contains(msg, "patch") || !strings.Contains(msg, "from_probe") {
+		t.Fatalf("got %q, want refusal naming patch and from_probe", msg)
+	}
+}
+
+func TestShapePatchHardValidationRetainsNothing(t *testing.T) {
+	parallel(t)
+	const oldLine = "Then('old-calc: merge', function () {});"
+	const newLine = "Then('old-calc: join', function () {});"
+	cases := []struct {
+		name string
+		item map[string]any
+		want string
+	}{
+		{
+			name: "non-earlier file",
+			item: map[string]any{"path": pfIntentPath, "patch": oldCalcPatch(oldLine, newLine)},
+			want: pfIntentPath,
+		},
+		{
+			name: "content and patch",
+			item: map[string]any{"path": oldCalcSteps, "content": "x", "patch": oldCalcPatch(oldLine, newLine)},
+			want: oldCalcSteps,
+		},
+		{
+			name: "oversize patch result",
+			item: map[string]any{
+				"path":  oldCalcSteps,
+				"patch": "--- a/" + oldCalcSteps + "\n+++ b/" + oldCalcSteps + "\n@@ -1,3 +1,4 @@\n const { Then } = require('@cucumber/cucumber');\n Then('old-calc: add', function () {});\n " + oldLine + "\n+// " + strings.Repeat("x", 66000) + "\n",
+			},
+			want: oldCalcSteps + ": a replacement of an earlier Intent's file may hold at most 65536 bytes",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parallel(t)
+			files := shpFiles()
+			if tc.item["path"] == pfIntentPath {
+				files["files"].([]any)[0] = tc.item
+			} else {
+				files["files"] = append(files["files"].([]any), tc.item)
+			}
+			f := newShpFx(t, shpSubmit("c1", files), shpSubmit("c2", map[string]any{"questions": []any{shpQuestion("Stop?")}}), shpUI(1))
+			f.withOldCalc()
+			if _, err := f.shape("Rename merge to join."); err != nil {
+				t.Fatal(err)
+			}
+			if !anyContains(f.allToolOutputs(), tc.want) {
+				t.Fatalf("expected %q in %q", tc.want, f.allToolOutputs())
+			}
+			if got := f.custody(pfFeaturePath); got != "" {
+				t.Fatalf("expected no retained feature, got %q", got)
+			}
+		})
+	}
+}
+
+func TestShapePatchRejectsSymlinkReplacementAndRetainsNothing(t *testing.T) {
+	parallel(t)
+	secretPath := filepath.Join(t.TempDir(), "secret.txt")
+	const secret = "TOP-SECRET-VALUE"
+	if err := os.WriteFile(secretPath, []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkPatch := "diff --git a/" + oldCalcSteps + " b/" + oldCalcSteps + "\n" +
+		"deleted file mode 100644\n" +
+		"--- a/" + oldCalcSteps + "\n" +
+		"+++ /dev/null\n" +
+		"@@ -1,3 +0,0 @@\n" +
+		"-const { Then } = require('@cucumber/cucumber');\n" +
+		"-Then('old-calc: add', function () {});\n" +
+		"-Then('old-calc: merge', function () {});\n" +
+		"diff --git a/" + oldCalcSteps + " b/" + oldCalcSteps + "\n" +
+		"new file mode 120000\n" +
+		"--- /dev/null\n" +
+		"+++ b/" + oldCalcSteps + "\n" +
+		"@@ -0,0 +1 @@\n" +
+		"+" + secretPath + "\n" +
+		"\\ No newline at end of file\n"
+	files := shpFiles()
+	files["files"] = append(files["files"].([]any), map[string]any{"path": oldCalcSteps, "patch": symlinkPatch})
+	f := newShpFx(t, shpSubmit("c1", files), shpSubmit("c2", map[string]any{"questions": []any{shpQuestion("Stop?")}}), shpUI(1))
+	f.withOldCalc()
+	if _, err := f.shape("Rename merge to join."); err != nil {
+		t.Fatal(err)
+	}
+	if !anyContains(f.allToolOutputs(), oldCalcSteps+": patch must leave a regular file in place") {
+		t.Fatalf("expected symlink refusal, got %q", f.allToolOutputs())
+	}
+	if anyContains(f.allToolOutputs(), secret) {
+		t.Fatalf("symlink target leaked into tool output: %q", f.allToolOutputs())
+	}
+	if got := f.custody(pfFeaturePath); got != "" {
+		t.Fatalf("expected no retained feature, got %q", got)
 	}
 }

@@ -1,0 +1,321 @@
+package shape
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+)
+
+const efcbpStepPath = "features/steps/find-things__steps.js"
+
+type efcbpObs struct {
+	Exit                  int      `json:"exit"`
+	Err                   string   `json:"err,omitempty"`
+	Stderr                string   `json:"stderr,omitempty"`
+	Outputs               []string `json:"outputs,omitempty"`
+	ProtectedChanges      string   `json:"protected_changes,omitempty"`
+	WholeProtectedChanges string   `json:"whole_protected_changes,omitempty"`
+	CheckoutBefore        string   `json:"checkout_before,omitempty"`
+	CheckoutAfter         string   `json:"checkout_after,omitempty"`
+	RetainedFeature       string   `json:"retained_feature,omitempty"`
+	RetainedSteps         string   `json:"retained_steps,omitempty"`
+	Schema                string   `json:"schema,omitempty"`
+	RefusalProblems       []string `json:"refusal_problems,omitempty"`
+	Refusals              int      `json:"refusals"`
+	RowCount              int      `json:"row_count"`
+	SubmitDescription     string   `json:"submit_description,omitempty"`
+	Prompt                string   `json:"prompt,omitempty"`
+	Protection            string   `json:"protection,omitempty"`
+}
+
+func efcbpStepContent(line200 string) string {
+	var b strings.Builder
+	for i := 1; i <= 400; i++ {
+		if i == 200 {
+			fmt.Fprintf(&b, "// line 200 %s\n", line200)
+		} else {
+			fmt.Fprintf(&b, "// line %d\n", i)
+		}
+	}
+	return b.String()
+}
+
+func efcbpGoodPatch() string {
+	return "--- a/" + efcbpStepPath + "\n" +
+		"+++ b/" + efcbpStepPath + "\n" +
+		"@@ -198,5 +198,5 @@\n" +
+		" // line 198\n" +
+		" // line 199\n" +
+		"-// line 200 oldName\n" +
+		"+// line 200 newName\n" +
+		" // line 201\n" +
+		" // line 202\n"
+}
+
+func efcbpBadContextPatch() string {
+	return "--- a/" + efcbpStepPath + "\n" +
+		"+++ b/" + efcbpStepPath + "\n" +
+		"@@ -198,5 +198,5 @@\n" +
+		" // missing context A\n" +
+		" // missing context B\n" +
+		"-// line 200 oldName\n" +
+		"+// line 200 newName\n" +
+		" // missing context C\n" +
+		" // missing context D\n"
+}
+
+func efcbpNoChangePatch() string {
+	return "--- a/" + efcbpStepPath + "\n" +
+		"+++ b/" + efcbpStepPath + "\n" +
+		"@@ -198,5 +198,5 @@\n" +
+		" // line 198\n" +
+		" // line 199\n" +
+		" // line 200 oldName\n" +
+		" // line 201\n" +
+		" // line 202\n"
+}
+
+func efcbpOversizePatch() string {
+	return "--- a/" + efcbpStepPath + "\n" +
+		"+++ b/" + efcbpStepPath + "\n" +
+		"@@ -198,5 +198,6 @@\n" +
+		" // line 198\n" +
+		" // line 199\n" +
+		" // line 200 oldName\n" +
+		"+// " + strings.Repeat("x", 66000) + "\n" +
+		" // line 201\n" +
+		" // line 202\n"
+}
+
+func efcbpWithFindThings(f *shpFx) {
+	f.write(".kogen/intents/find-things/intent.md",
+		"# Find things\n\nSlug: find-things\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/find-things/acceptance.feature\n- "+efcbpStepPath+"\n\nFind things.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Find: test (scenario)\n\n## Feasibility\n- none\n")
+	f.write(".kogen/intents/find-things/acceptance.feature",
+		"Feature: Find things\n  Scenario: Check\n    Then find-things: ok\n")
+	f.write(efcbpStepPath, efcbpStepContent("oldName"))
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier find-things intent")
+}
+
+func efcbpIntentWith(prose string) string {
+	return strings.Replace(shpScopedIntentMD, "calc.is_even(n) returns True for even integers.\n", "calc.is_even(n) returns True for even integers.\n\n"+prose+"\n", 1)
+}
+
+func efcbpWholeProtectedChanges(t *testing.T) string {
+	t.Helper()
+	files := shpFiles()
+	files["files"].([]any)[0] = map[string]any{"path": pfIntentPath, "content": efcbpIntentWith("Update " + efcbpStepPath + " to use newName.")}
+	files["files"] = append(files["files"].([]any), map[string]any{"path": efcbpStepPath, "content": efcbpStepContent("newName")})
+	f := newShpFx(t, shpSubmit("c1", files), shpAck("c2"))
+	efcbpWithFindThings(f)
+	if exit, err := f.shape("Rename oldName to newName."); err != nil || exit != 0 {
+		t.Fatalf("whole-content reference failed: exit %d, err %v\n%s", exit, err, f.Stderr)
+	}
+	return f.read(".kogen/intents/is-even/protected-changes.json")
+}
+
+func efcbpStop() shpStep {
+	return shpSubmit("stop", map[string]any{"questions": []any{shpQuestion("Stop?")}})
+}
+
+func TestEarlierFilesAreChangedByPatchObservation(t *testing.T) {
+	which := os.Getenv("EFCBP_CASE")
+	var obs efcbpObs
+
+	switch which {
+	case "patch-publish":
+		obs.WholeProtectedChanges = efcbpWholeProtectedChanges(t)
+		files := shpFiles()
+		files["files"].([]any)[0] = map[string]any{"path": pfIntentPath, "content": efcbpIntentWith("Update " + efcbpStepPath + " to use newName.")}
+		files["files"] = append(files["files"].([]any), map[string]any{"path": efcbpStepPath, "patch": efcbpGoodPatch()})
+		f := newShpFx(t, shpSubmit("c1", files), shpAck("c2"))
+		efcbpWithFindThings(f)
+		obs.CheckoutBefore = f.read(efcbpStepPath)
+		exit, err := f.shape("Rename oldName to newName.")
+		obs.Exit, obs.Stderr, obs.Outputs = exit, f.Stderr.String(), f.allToolOutputs()
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		obs.CheckoutAfter = f.read(efcbpStepPath)
+		if f.exists(".kogen/intents/is-even/protected-changes.json") {
+			obs.ProtectedChanges = f.read(".kogen/intents/is-even/protected-changes.json")
+		}
+
+	case "bad-context-retry", "no-change-retry":
+		obs.WholeProtectedChanges = efcbpWholeProtectedChanges(t)
+		badPatch := efcbpBadContextPatch()
+		if which == "no-change-retry" {
+			badPatch = efcbpNoChangePatch()
+		}
+		files := shpFiles()
+		files["files"].([]any)[0] = map[string]any{"path": pfIntentPath, "content": efcbpIntentWith("Update " + efcbpStepPath + " to use newName.")}
+		files["files"] = append(files["files"].([]any), map[string]any{"path": efcbpStepPath, "patch": badPatch})
+		retry := map[string]any{"files": []any{map[string]any{"path": efcbpStepPath, "patch": efcbpGoodPatch()}}}
+		f := newShpFx(t, shpSubmit("c1", files), shpSubmit("c2", retry), shpAck("c3"))
+		efcbpWithFindThings(f)
+		exit, err := f.shape("Rename oldName to newName.")
+		obs.Exit, obs.Stderr, obs.Outputs = exit, f.Stderr.String(), f.allToolOutputs()
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		if f.exists(".kogen/intents/is-even/protected-changes.json") {
+			obs.ProtectedChanges = f.read(".kogen/intents/is-even/protected-changes.json")
+		}
+
+	case "own-intent-patch":
+		files := map[string]any{"files": []any{
+			map[string]any{"path": pfIntentPath, "patch": efcbpGoodPatch()},
+			map[string]any{"path": pfFeaturePath, "content": shpFeature},
+			map[string]any{"path": pfStepsPath, "content": shpSteps},
+		}}
+		f := newShpFx(t, shpSubmit("c1", files), efcbpStop(), shpUI(1))
+		efcbpWithFindThings(f)
+		exit, err := f.shape("Add calc.is_even(n).")
+		obs.Exit, obs.Stderr, obs.Outputs = exit, f.Stderr.String(), f.allToolOutputs()
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		obs.RetainedFeature = f.custody(pfFeaturePath)
+		obs.RetainedSteps = f.custody(pfStepsPath)
+
+	case "content-and-patch":
+		files := shpFiles()
+		files["files"] = append(files["files"].([]any), map[string]any{
+			"path":    efcbpStepPath,
+			"content": efcbpStepContent("newName"),
+			"patch":   efcbpGoodPatch(),
+		})
+		f := newShpFx(t, shpSubmit("c1", files), efcbpStop(), shpUI(1))
+		efcbpWithFindThings(f)
+		exit, err := f.shape("Rename oldName to newName.")
+		obs.Exit, obs.Stderr, obs.Outputs = exit, f.Stderr.String(), f.allToolOutputs()
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		obs.RetainedFeature = f.custody(pfFeaturePath)
+		obs.RetainedSteps = f.custody(pfStepsPath)
+
+	case "oversize-patch":
+		files := shpFiles()
+		files["files"] = append(files["files"].([]any), map[string]any{"path": efcbpStepPath, "patch": efcbpOversizePatch()})
+		f := newShpFx(t, shpSubmit("c1", files), efcbpStop(), shpUI(1))
+		efcbpWithFindThings(f)
+		exit, err := f.shape("Rename oldName to newName.")
+		obs.Exit, obs.Stderr, obs.Outputs = exit, f.Stderr.String(), f.allToolOutputs()
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		obs.RetainedFeature = f.custody(pfFeaturePath)
+
+	case "external-schema":
+		f := newShpFx(t)
+		f.useExternalShape()
+		efcbpWithFindThings(f)
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+			result(map[string]any{"files": []any{map[string]any{"path": efcbpStepPath}}}),
+			result(map[string]any{"questions": []any{shpQuestion("Stop?")}}),
+		}}
+		exit, err := f.shapeWith(x, "Rename oldName to newName.")
+		obs.Exit, obs.Stderr = exit, f.Stderr.String()
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		if len(x.starts) > 0 {
+			obs.Schema = string(x.starts[0].Schema)
+		}
+		for _, ev := range shpNamed(f.events(), "submission_refused") {
+			if list, ok := ev["problems"].([]any); ok {
+				for _, p := range list {
+					obs.RefusalProblems = append(obs.RefusalProblems, fmt.Sprint(p))
+				}
+			}
+		}
+
+	case "eighteen-patches":
+		files := shpFiles()
+		var prose strings.Builder
+		var items []any
+		for i := 1; i <= 18; i++ {
+			slug := fmt.Sprintf("old-%02d", i)
+			sp := fmt.Sprintf("features/steps/%s__steps.js", slug)
+			fmt.Fprintf(&prose, "Update %s.\n", sp)
+			items = append(items, map[string]any{
+				"path": sp,
+				"patch": fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ -1,3 +1,3 @@\n // header %02d\n-// oldName\n+// newName\n // footer %02d\n",
+					sp, sp, i, i),
+			})
+		}
+		files["files"].([]any)[0] = map[string]any{"path": pfIntentPath, "content": efcbpIntentWith(prose.String())}
+		files["files"] = append(files["files"].([]any), items...)
+		f := newShpFx(t, shpSubmit("c1", files), shpAck("c2"))
+		for i := 1; i <= 18; i++ {
+			slug := fmt.Sprintf("old-%02d", i)
+			sp := fmt.Sprintf("features/steps/%s__steps.js", slug)
+			f.write(fmt.Sprintf(".kogen/intents/%s/intent.md", slug),
+				fmt.Sprintf("# Old %02d\n\nSlug: %s\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/%s/acceptance.feature\n- %s\n\nOld.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old: test (scenario)\n\n## Feasibility\n- none\n", i, slug, slug, sp))
+			f.write(fmt.Sprintf(".kogen/intents/%s/acceptance.feature", slug),
+				fmt.Sprintf("Feature: Old %02d\n  Scenario: Check\n    Then %s: ok\n", i, slug))
+			f.write(sp, fmt.Sprintf("// header %02d\n// oldName\n// footer %02d\n", i, i))
+		}
+		f.git("add", "-A")
+		f.git("commit", "-qm", "eighteen earlier intents")
+		exit, err := f.shape("Rename oldName to newName across eighteen earlier files.")
+		obs.Exit, obs.Stderr, obs.Outputs = exit, f.Stderr.String(), f.allToolOutputs()
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		obs.Refusals = len(shpNamed(f.events(), "submission_refused"))
+		if f.exists(".kogen/intents/is-even/protected-changes.json") {
+			var rows []replacementRow
+			if err := json.Unmarshal([]byte(f.read(".kogen/intents/is-even/protected-changes.json")), &rows); err == nil {
+				obs.RowCount = len(rows)
+			}
+		}
+
+	case "propose-files-patch":
+		obs.WholeProtectedChanges = efcbpWholeProtectedChanges(t)
+		files := shpFiles()
+		files["files"].([]any)[0] = map[string]any{"path": pfIntentPath, "content": efcbpIntentWith("Update " + efcbpStepPath + " to use newName.")}
+		f := newShpFx(t,
+			pfInspectAnd(pfPropose("p1", map[string]any{"path": efcbpStepPath, "patch": efcbpGoodPatch()})),
+			shpSubmit("c1", files),
+			shpAck("c2"))
+		efcbpWithFindThings(f)
+		exit, err := f.shape("Rename oldName to newName.")
+		obs.Exit, obs.Stderr, obs.Outputs = exit, f.Stderr.String(), f.allToolOutputs()
+		if err != nil {
+			obs.Err = err.Error()
+		}
+		if f.exists(".kogen/intents/is-even/protected-changes.json") {
+			obs.ProtectedChanges = f.read(".kogen/intents/is-even/protected-changes.json")
+		}
+
+	case "guidance":
+		obs.Schema = string(shaperSubmitSchema())
+		obs.SubmitDescription = fmt.Sprint(ShaperToolDefinitions(SubmitTool)[0]["description"])
+		obs.Prompt = ShaperInstructions()
+		f := newShpFx(t, efcbpStop(), shpUI(1))
+		f.shape("Add calc.is_even(n).")
+		if reqs := f.Prov.requests(); len(reqs) > 0 {
+			body := shpBody(reqs[0])
+			if _, after, ok := strings.Cut(body, "# Protection contract"); ok {
+				obs.Protection = after
+			}
+		}
+
+	default:
+		t.Fatalf("unknown EFCBP_CASE %q", which)
+	}
+
+	b, err := json.Marshal(obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("EFCBP_OUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

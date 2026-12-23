@@ -98,7 +98,7 @@ func shaperToolDefinition(name string) map[string]any {
 		return checkPackageDef()
 	case ProposeFilesTool:
 		return fun(name,
-			"Retain complete owned Intent or step files without checking them. Each file supplies path and exactly one of content (whole text) or from_probe (a successful captured output handle from this invocation). Use captured output for programmatically generated controls.json or other large proof artifacts without retyping repository files. Same path/protection rules as submit. Proposals accumulate privately; malformed or unsafe mixed calls retain nothing. End with submit to check the complete package.",
+			"Retain complete owned Intent or step files without checking them. Each file supplies path and exactly one of content (whole text), patch (unified diff of an earlier Intent's file; a small change of an earlier file is best sent as a patch), or from_probe (a successful captured output handle from this invocation). Use captured output for programmatically generated controls.json or other large proof artifacts without retyping repository files. Same path/protection rules as submit. Proposals accumulate privately; malformed or unsafe mixed calls retain nothing. End with submit to check the complete package.",
 			map[string]any{"files": proposalFileInputs()}, "files")
 	case SubmitTool:
 		return submitDef()
@@ -106,11 +106,29 @@ func shaperToolDefinition(name string) map[string]any {
 	panic(fmt.Sprintf("shape: unknown tool %q", name))
 }
 
+func submitFileInputs() map[string]any {
+	return map[string]any{
+		"type":     "array",
+		"minItems": 1,
+		"items": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"path":    str(),
+				"content": str(),
+				"patch": map[string]any{
+					"type":        "string",
+					"description": "Unified diff of one file of an earlier Intent, applied to its checkout bytes instead of content. A small change of an earlier file is best sent as a patch. All changes of earlier files belong in the same submission as the Intent that names them.",
+				},
+			},
+			"required": []any{"path"},
+		},
+	}
+}
+
 func proposalFileInputs() map[string]any {
-	l := pathAndContent(true)
+	l := submitFileInputs()
 	item := l["items"].(map[string]any)
 	item["properties"].(map[string]any)["from_probe"] = str()
-	item["required"] = []any{"path"}
 	return l
 }
 
@@ -141,7 +159,7 @@ func submitDef() map[string]any {
 		"name":   SubmitTool,
 		"strict": false,
 		"description": "Include nonempty ## Source comparison prose (at most 8192 UTF-8 bytes) comparing requested behaviors and settled non-secret literals against the actual complete contract, using addressed, omitted, conflicting, superseded with source/contract references. Do not expose secrets or raw private originals. Deliberate scope changes must be explicit; mappings are diagnostic aids, not semantic proof. End shaping with exactly one of questions, Intent files, or blocked. Within this run, well-formed file proposals accumulate: omitted paths retain earlier proposals; latest content wins. Submit only corrections on editing retries. " +
-			shaperPromptFile("readiness-acknowledgment-guidance") + " A malformed or unsafe submission contributes no files. A blocked report is never authorization and cannot be paired with another result. Record a documentation lookup only when this conversation's documentation tool returned that status and reference. An explicit question kind other than product or handoff is rejected: decide technical questions inside shaping; only kind product or handoff may reach the caller.",
+			shaperPromptFile("readiness-acknowledgment-guidance") + " A malformed or unsafe submission contributes no files, except when a patch for an earlier file does not apply or changes nothing: that patch is refused with its path and reason while the other well-formed files stay retained. A blocked report is never authorization and cannot be paired with another result. Record a documentation lookup only when this conversation's documentation tool returned that status and reference. An explicit question kind other than product or handoff is rejected: decide technical questions inside shaping; only kind product or handoff may reach the caller.",
 		"parameters": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -170,7 +188,7 @@ func submitDef() map[string]any {
 						"required": []any{"question"},
 					},
 				},
-				"files": pathAndContent(true),
+				"files": submitFileInputs(),
 				"decisions": map[string]any{
 					"type":        "array",
 					"description": "Optional, with questions or files, never with blocked: the technical, security, protocol, storage and limit decisions this shaping made, kept across its continuations. evidence lists repository files this shaping read and ran `<command>` items of probes that succeeded; constraints are the rules the decision imposes; uncertainty states what stays uncertain and is required without evidence; revises names a recorded decision this one replaces, with why it changed and evidence this round read or ran.",
