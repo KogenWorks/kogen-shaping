@@ -240,6 +240,58 @@ func citedImages(root string) (map[string]string, error) {
 	return out, nil
 }
 
+// designReferenceExample is the example block of the task text. Its values are made up.
+const designReferenceExample = "```" + designReferenceInfo + `
+[
+  {
+    "file": "example-home.png",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "governs": "The whole home screen.",
+    "capture": "home-screen.png",
+    "accepted_differences": [
+      {
+        "difference": "The built screen shows a Help link that the picture does not show.",
+        "request": "keep the Help link"
+      }
+    ],
+    "shows": [
+      {
+        "part": "Rounded icon left of the heading",
+        "now": "missing",
+        "words": "The heading has a rounded icon on its left."
+      }
+    ],
+    "removes": [
+      {
+        "part": "Search button",
+        "words": "The Search button goes away.",
+        "identifiers": ["homeSearchButton"]
+      }
+    ]
+  }
+]
+` + "```\n"
+
+// appendDesignReferenceSection writes the task text's section about cited images: what the gate
+// design_references asks of intent.md. Without cited images it writes nothing.
+func appendDesignReferenceSection(b *strings.Builder, root string) error {
+	cited, err := citedImages(root)
+	if err != nil || len(cited) == 0 {
+		return err
+	}
+	b.WriteString("# Cited pictures\n\n")
+	b.WriteString(designReferenceRule + "\n")
+	b.WriteString("The field accepted_differences is optional: leave it out when the request asks for no difference.\n\n")
+	b.WriteString("intent.md must state this sentence outside the kogen-design-reference block:\n" + designPictureDecides + "\n\n")
+	b.WriteString("Every `words` value is copied character by character from intent.md outside the block, code marks included, and runs of white space count as one space.\n\n")
+	b.WriteString("The cited image files in " + citedDir + "/:\n")
+	for _, name := range sortedKeys(cited) {
+		b.WriteString("- " + name + ": sha256 " + cited[name] + "\n")
+	}
+	b.WriteString("\nAn example of the block with one entry. Its values are made up: take none of them.\n\n" + designReferenceExample + "\n")
+	return nil
+}
+
 // designReferenceProblems checks the kogen-design-reference block of an Intent against the
 // image files cited under the checkout. It returns nothing when there are no cited images.
 // It has no request, so it does not judge who asked for an accepted difference.

@@ -209,6 +209,9 @@ func contextBlocks(p promptInput) ([]any, error) {
 	if stepsDir != "" {
 		fmt.Fprintf(&b, "Acceptance helpers in other languages belong under `%s/%s__<suffix>/`, for example `%s/%s__driver/main.go` or `%s/%s__driver/check.exs`. List each helper under Acceptance and submit its contents with the step files. Files under the Intent directory may hold data, but cannot be listed as Acceptance step artifacts.\n\n", stepsDir, p.slug, stepsDir, p.slug, stepsDir, p.slug)
 	}
+	if err := appendDesignReferenceSection(&b, p.root); err != nil {
+		return nil, err
+	}
 	readme, available := readmeBody(p.root)
 	testing := agent.Prompt(agent.TestingRules)
 	b.WriteString("# Project instructions (README.md)\n\n" + readme + "\n\n")

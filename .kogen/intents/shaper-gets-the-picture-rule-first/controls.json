@@ -1,0 +1,87 @@
+{
+ "correct": {
+  "files": {
+   "shape/designref.go": {
+    "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -27,6 +27,37 @@\n \n // removesIdentifiersRuleSuffix ends the rule line.\n const removesIdentifiersRuleSuffix = \". Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package\"\n+\n+// designReferenceExample is the body of the example block the shaper gets with the rule: one entry\n+// with every field. Its values are made up.\n+const designReferenceExample = `[\n+  {\n+    \"file\": \"example.png\",\n+    \"sha256\": \"<the SHA-256 listed for the file>\",\n+    \"governs\": \"The whole home screen.\",\n+    \"capture\": \"home.png\",\n+    \"accepted_differences\": [\n+      {\n+        \"difference\": \"The built screen shows a Help link that the picture does not show.\",\n+        \"request\": \"Keep the Help link\"\n+      }\n+    ],\n+    \"shows\": [\n+      {\n+        \"part\": \"Rounded icon left of the heading\",\n+        \"now\": \"missing\",\n+        \"words\": \"The heading has the icon ` + \"`home-round`\" + ` on its left.\"\n+      }\n+    ],\n+    \"removes\": [\n+      {\n+        \"part\": \"Search button in the header\",\n+        \"words\": \"The button ` + \"`homeSearchBtn`\" + ` goes away.\",\n+        \"identifiers\": [\"homeSearchBtn\"]\n+      }\n+    ]\n+  }\n+]`\n \n var citedImageExt = []string{\".png\", \".jpg\", \".jpeg\", \".gif\", \".webp\", \".bmp\", \".svg\", \".avif\", \".tif\", \".tiff\"}\n \n@@ -240,6 +271,27 @@\n \treturn out, nil\n }\n \n+// designReferenceTask is the section of the shaper's task text about the cited images: the rule the\n+// gate design_references judges by, and what the shaper needs to meet it in its first submission.\n+// It is \"\" when there are no cited images.\n+func designReferenceTask(root string) (string, error) {\n+\tcited, err := citedImages(root)\n+\tif err != nil || len(cited) == 0 {\n+\t\treturn \"\", err\n+\t}\n+\tvar b strings.Builder\n+\tb.WriteString(\"# Cited pictures\\n\\n\" + designReferenceRule + \".\\n\\n\")\n+\tb.WriteString(\"intent.md must state this sentence outside the block:\\n\" + designPictureDecides + \"\\n\\n\")\n+\tb.WriteString(\"Every words value is copied character by character from intent.md outside the block, code marks included; runs of white space count as one space.\\n\\n\")\n+\tb.WriteString(\"The image files, each with the SHA-256 of its bytes:\\n\")\n+\tfor _, name := range sortedKeys(cited) {\n+\t\tb.WriteString(\"- \" + name + \": \" + cited[name] + \"\\n\")\n+\t}\n+\tb.WriteString(\"\\nAn example of the block for one image, with made-up values. The field accepted_differences is optional: leave it out when there is no such difference.\\n\\n\")\n+\tb.WriteString(\"```\" + designReferenceInfo + \"\\n\" + designReferenceExample + \"\\n```\\n\\n\")\n+\treturn b.String(), nil\n+}\n+\n // designReferenceProblems checks the kogen-design-reference block of an Intent against the\n // image files cited under the checkout. It returns nothing when there are no cited images.\n // It has no request, so it does not judge who asked for an accepted difference.\n"
+   },
+   "shape/context.go": {
+    "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -209,6 +209,11 @@\n \tif stepsDir != \"\" {\n \t\tfmt.Fprintf(&b, \"Acceptance helpers in other languages belong under `%s/%s__<suffix>/`, for example `%s/%s__driver/main.go` or `%s/%s__driver/check.exs`. List each helper under Acceptance and submit its contents with the step files. Files under the Intent directory may hold data, but cannot be listed as Acceptance step artifacts.\\n\\n\", stepsDir, p.slug, stepsDir, p.slug, stepsDir, p.slug)\n \t}\n+\tpictures, err := designReferenceTask(p.root)\n+\tif err != nil {\n+\t\treturn nil, err\n+\t}\n+\tb.WriteString(pictures)\n \treadme, available := readmeBody(p.root)\n \ttesting := agent.Prompt(agent.TestingRules)\n \tb.WriteString(\"# Project instructions (README.md)\\n\\n\" + readme + \"\\n\\n\")\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "The task text does not have the rule",
+   "scenario": "An external session with a cited picture starts with the rule",
+   "step": "Then shaper-gets-the-picture-rule-first: its task text has the rule line that refuses a package without the block",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -280,7 +280,7 @@\n \t\treturn \"\", err\n \t}\n \tvar b strings.Builder\n-\tb.WriteString(\"# Cited pictures\\n\\n\" + designReferenceRule + \".\\n\\n\")\n+\tb.WriteString(\"# Cited pictures\\n\\n\")\n \tb.WriteString(\"intent.md must state this sentence outside the block:\\n\" + designPictureDecides + \"\\n\\n\")\n \tb.WriteString(\"Every words value is copied character by character from intent.md outside the block, code marks included; runs of white space count as one space.\\n\\n\")\n \tb.WriteString(\"The image files, each with the SHA-256 of its bytes:\\n\")\n"
+    }
+   }
+  },
+  {
+   "name": "The task text does not say how words is copied",
+   "scenario": "An external session with a cited picture starts with the rule",
+   "step": "And shaper-gets-the-picture-rule-first: one line of its task text has each of",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -282,7 +282,6 @@\n \tvar b strings.Builder\n \tb.WriteString(\"# Cited pictures\\n\\n\" + designReferenceRule + \".\\n\\n\")\n \tb.WriteString(\"intent.md must state this sentence outside the block:\\n\" + designPictureDecides + \"\\n\\n\")\n-\tb.WriteString(\"Every words value is copied character by character from intent.md outside the block, code marks included; runs of white space count as one space.\\n\\n\")\n \tb.WriteString(\"The image files, each with the SHA-256 of its bytes:\\n\")\n \tfor _, name := range sortedKeys(cited) {\n \t\tb.WriteString(\"- \" + name + \": \" + cited[name] + \"\\n\")\n"
+    }
+   }
+  },
+  {
+   "name": "Only an external session gets the rule",
+   "scenario": "The first request of the native shaper has the same",
+   "step": "Then shaper-gets-the-picture-rule-first: its task text has the rule line that refuses a package without the block",
+   "files": {
+    "shape/context.go": {
+     "patch": "--- a/shape/context.go\n+++ b/shape/context.go\n@@ -209,11 +209,6 @@\n \tif stepsDir != \"\" {\n \t\tfmt.Fprintf(&b, \"Acceptance helpers in other languages belong under `%s/%s__<suffix>/`, for example `%s/%s__driver/main.go` or `%s/%s__driver/check.exs`. List each helper under Acceptance and submit its contents with the step files. Files under the Intent directory may hold data, but cannot be listed as Acceptance step artifacts.\\n\\n\", stepsDir, p.slug, stepsDir, p.slug, stepsDir, p.slug)\n \t}\n-\tpictures, err := designReferenceTask(p.root)\n-\tif err != nil {\n-\t\treturn nil, err\n-\t}\n-\tb.WriteString(pictures)\n \treadme, available := readmeBody(p.root)\n \ttesting := agent.Prompt(agent.TestingRules)\n \tb.WriteString(\"# Project instructions (README.md)\\n\\n\" + readme + \"\\n\\n\")\n"
+    },
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1673,6 +1673,11 @@\n \tsh.externalReads = make(map[string]bool)\n \tstable := sh.withRules(ShaperInstructions()) + \"\\n\\n\" + externalBriefMinutes(sh.budgetValue()) + \"\\n\\n\" + blocksText(blocks)\n \tguidance := ContentHash([]byte(sh.withRules(ShaperInstructions()) + \"\\x00\" + knowledgeDigest))\n+\tpictures, err := designReferenceTask(sh.root)\n+\tif err != nil {\n+\t\treturn outcome{}, nil, err\n+\t}\n+\tstable += \"\\n\\n\" + pictures\n \tex := sh.ext\n \tif st.Checkpoint != nil {\n \t\tsaved := st.Checkpoint.External\n"
+    }
+   }
+  },
+  {
+   "name": "The example has a value of now that the gate refuses",
+   "scenario": "The example block passes the judgment of the gate",
+   "step": "And shaper-gets-the-picture-rule-first: the example, fitted to \"a.png\" with its quotations in place, has no design-reference problem",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -45,7 +45,7 @@\n     \"shows\": [\n       {\n         \"part\": \"Rounded icon left of the heading\",\n-        \"now\": \"missing\",\n+        \"now\": \"absent\",\n         \"words\": \"The heading has the icon ` + \"`home-round`\" + ` on its left.\"\n       }\n     ],\n"
+    }
+   }
+  },
+  {
+   "name": "Only the first picture is named",
+   "scenario": "Two cited pictures are both named",
+   "step": "Then shaper-gets-the-picture-rule-first: its task text names each picture with its SHA-256",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -284,7 +284,7 @@\n \tb.WriteString(\"intent.md must state this sentence outside the block:\\n\" + designPictureDecides + \"\\n\\n\")\n \tb.WriteString(\"Every words value is copied character by character from intent.md outside the block, code marks included; runs of white space count as one space.\\n\\n\")\n \tb.WriteString(\"The image files, each with the SHA-256 of its bytes:\\n\")\n-\tfor _, name := range sortedKeys(cited) {\n+\tfor _, name := range sortedKeys(cited)[:1] {\n \t\tb.WriteString(\"- \" + name + \": \" + cited[name] + \"\\n\")\n \t}\n \tb.WriteString(\"\\nAn example of the block for one image, with made-up values. The field accepted_differences is optional: leave it out when there is no such difference.\\n\\n\")\n"
+    }
+   }
+  },
+  {
+   "name": "The section is there without a cited image",
+   "scenario": "The task text without a cited image stays as it was",
+   "step": "Then shaper-gets-the-picture-rule-first: its task text is, with the testing rules and the navigation left out",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -276,7 +276,7 @@\n // It is \"\" when there are no cited images.\n func designReferenceTask(root string) (string, error) {\n \tcited, err := citedImages(root)\n-\tif err != nil || len(cited) == 0 {\n+\tif err != nil {\n \t\treturn \"\", err\n \t}\n \tvar b strings.Builder\n"
+    }
+   }
+  },
+  {
+   "name": "The refusal of a missing block has other words",
+   "scenario": "A package without the block is refused as before",
+   "step": "Then shaper-gets-the-picture-rule-first: a package without the block is refused with exactly these lines",
+   "files": {
+    "shape/designref.go": {
+     "patch": "--- a/shape/designref.go\n+++ b/shape/designref.go\n@@ -331,7 +331,7 @@\n \tif len(blocks) == 0 {\n \t\tlines := []string{rule}\n \t\tfor _, n := range names {\n-\t\t\tlines = append(lines, \"- \"+n+\": no entry (the block is missing)\")\n+\t\t\tlines = append(lines, \"- \"+n+\": no entry, the block is missing\")\n \t\t}\n \t\treturn append(lines, decidesLines...), nil\n \t}\n"
+    }
+   }
+  }
+ ]
+}

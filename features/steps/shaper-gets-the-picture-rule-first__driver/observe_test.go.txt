@@ -1,0 +1,144 @@
+package shape
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/agent"
+	"github.com/KogenAI/kogen-executor/executor"
+)
+
+const sgprfRequest = "Build the home screen as pictured."
+
+type sgprfIn struct {
+	Shaper string            `json:"shaper"` // external or native
+	Cited  map[string]string `json:"cited"`  // file name to content, in the folder of cited files
+}
+
+type sgprfObs struct {
+	Task     string   `json:"task"`     // the task text the session starts with
+	Blocks   []string `json:"blocks"`   // bodies of the kogen-design-reference blocks in it
+	Refusal  []string `json:"refusal"`  // the judgment of an Intent without the block
+	Example  string   `json:"example"`  // why the example could not be judged; "" when it was
+	Problems []string `json:"problems"` // the judgment of the example, made to fit the first picture
+}
+
+var sgprfNavigation = regexp.MustCompile(`Context navigation: \{.*\}`)
+
+// sgprfTask starts one Shape session, stops it at its first turn and returns its task text.
+func sgprfTask(t *testing.T, f *shpFx, shaper string) string {
+	t.Helper()
+	if shaper == "native" {
+		f.shape(sgprfRequest)
+		reqs := f.Prov.requests()
+		if len(reqs) == 0 {
+			t.Fatalf("no native request\nstderr: %s", f.Stderr)
+		}
+		input, _ := reqs[0]["input"].([]any)
+		if len(input) == 0 {
+			t.Fatal("the first native request has no input")
+		}
+		first, _ := input[0].(map[string]any)
+		blocks, _ := first["content"].([]any)
+		return blocksText(blocks)
+	}
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		func(int, string) (executor.RoundResult, error) {
+			return executor.RoundResult{}, errors.New("the observation is complete")
+		},
+	}}
+	f.shapeWith(x, sgprfRequest)
+	if len(x.starts) == 0 {
+		t.Fatalf("no external session\nstderr: %s", f.Stderr)
+	}
+	// Text put anywhere else than in the task text stays in the observation.
+	return strings.TrimPrefix(x.starts[0].Brief.Stable, ShaperInstructions()+"\n\n"+externalBrief()+"\n\n")
+}
+
+// sgprfJudge judges the example block after it was made to fit the picture a.png, with an Intent,
+// a tracked file and a request that hold what the example quotes.
+func sgprfJudge(t *testing.T, f *shpFx, block, sentence, sum string) (problems []string, unjudged string) {
+	t.Helper()
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(block), &entries); err != nil {
+		return nil, "the example is not a JSON array of objects: " + err.Error()
+	}
+	if len(entries) != 1 {
+		return nil, "the example does not have exactly one entry"
+	}
+	strs := func(list any, field string) (out []string) {
+		items, _ := list.([]any)
+		for _, item := range items {
+			m, _ := item.(map[string]any)
+			switch v := m[field].(type) {
+			case string:
+				out = append(out, v)
+			case []any:
+				for _, s := range v {
+					if s, ok := s.(string); ok {
+						out = append(out, s)
+					}
+				}
+			}
+		}
+		return out
+	}
+	e := entries[0]
+	words := append(strs(e["shows"], "words"), strs(e["removes"], "words")...)
+	f.write("screen.txt", strings.Join(strs(e["removes"], "identifiers"), "\n")+"\n")
+	f.git("add", "screen.txt")
+	f.git("commit", "-qm", "the current screen")
+	e["file"], e["sha256"] = "a.png", sum
+	fitted, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := "# Build the home screen\n\n" + strings.Join(words, "\n\n") + "\n\n" + sentence +
+		"\n\n```" + designReferenceInfo + "\n" + string(fitted) + "\n```\n"
+	request := sgprfRequest + "\n" + strings.Join(strs(e["accepted_differences"], "request"), "\n")
+	problems, err = judgeDesignReferences(f.Root, intent, literalSources(request, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return problems, ""
+}
+
+func TestShaperGetsThePictureRuleFirstObservation(t *testing.T) {
+	var in sgprfIn
+	if err := json.Unmarshal([]byte(os.Getenv("SGPRF_IN")), &in); err != nil {
+		t.Fatal(err)
+	}
+	f := newShpFx(t)
+	if in.Shaper == "external" {
+		f.useExternalShape()
+	}
+	for name, content := range in.Cited {
+		f.write(filepath.Join(citedDir, name), content)
+	}
+	var obs sgprfObs
+	task := sgprfTask(t, f, in.Shaper)
+	obs.Blocks, _ = designReferenceBlocks(task)
+	refusal, err := judgeDesignReferences(f.Root, "# Build the home screen\n", literalSources(sgprfRequest, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs.Refusal = refusal
+	if len(obs.Blocks) == 1 {
+		obs.Problems, obs.Example = sgprfJudge(t, f, obs.Blocks[0], os.Getenv("SGPRF_SENTENCE"), ContentHash([]byte(in.Cited["a.png"])))
+	}
+	// The testing rules belong to another module and the navigation names a temporary folder.
+	task = strings.Replace(task, agent.Prompt(agent.TestingRules), "(testing rules)", 1)
+	obs.Task = sgprfNavigation.ReplaceAllLiteralString(task, "Context navigation: (navigation)")
+	b, err := json.Marshal(obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SGPRF_OUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

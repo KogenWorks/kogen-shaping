@@ -3,12 +3,19 @@ package shape
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-executor/agent"
+	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/sys"
 	"github.com/KogenAI/kogen-verification/verify"
 )
@@ -95,6 +102,21 @@ func TestDesignReferenceProblems(t *testing.T) {
 			}
 		})
 	}
+	t.Run("exact refusal lines without the block", func(t *testing.T) {
+		got, err := judgeDesignReferences(root, "x\n", literalSources("Build it.", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			`design references: intent.md must carry one ` + "`" + `` + "`" + `` + "`" + `kogen-design-reference fenced block holding a JSON array with one object per image file in .kogen/local/knowledge/cited/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same. Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package`,
+			"- a.png: no entry (the block is missing)",
+			"- b.png: no entry (the block is missing)",
+			"- intent.md must state outside the kogen-design-reference block: An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions.",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
 	t.Run("no cited folder", func(t *testing.T) {
 		got, err := designReferenceProblems(t.TempDir(), "x\n")
 		if err != nil || got != nil {
@@ -465,5 +487,193 @@ func TestCheckPackageJudgesPicturePartsAndDecidesText(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+const designTaskRequest = "Build the home screen as pictured."
+
+// designTaskText starts a native or external Shape session, stops it at its first turn and
+// returns the task text it started with.
+func designTaskText(t *testing.T, f *shpFx, shaper string) string {
+	t.Helper()
+	if shaper == "native" {
+		f.shape(designTaskRequest)
+		reqs := f.Prov.requests()
+		if len(reqs) == 0 {
+			t.Fatalf("got no native request, want one; stderr: %s", f.Stderr)
+		}
+		input, _ := reqs[0]["input"].([]any)
+		if len(input) == 0 {
+			t.Fatalf("got a first request without input: %v", reqs[0])
+		}
+		first, _ := input[0].(map[string]any)
+		blocks, _ := first["content"].([]any)
+		return blocksText(blocks)
+	}
+	f.useExternalShape()
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		func(int, string) (executor.RoundResult, error) {
+			return executor.RoundResult{}, errors.New("the task text is observed")
+		},
+	}}
+	f.shapeWith(x, designTaskRequest)
+	if len(x.starts) == 0 {
+		t.Fatalf("got no external session, want one; stderr: %s", f.Stderr)
+	}
+	return x.starts[0].Brief.Stable
+}
+
+func TestShapeTaskTextStatesPictureRule(t *testing.T) {
+	parallel(t)
+	const sumA = "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"
+	const sumB = "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c"
+	tests := []struct {
+		name, shaper string
+		cited        map[string]string
+		want         []string
+	}{
+		{"external", "external", map[string]string{"a.png": "A"}, []string{"- a.png: sha256 " + sumA}},
+		{"native", "native", map[string]string{"a.png": "A"}, []string{"- a.png: sha256 " + sumA}},
+		{"two pictures", "external", map[string]string{"a.png": "A", "b.png": "B"}, []string{"- a.png: sha256 " + sumA + "\n- b.png: sha256 " + sumB + "\n"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			parallel(t)
+			f := newShpFx(t)
+			for name, content := range tc.cited {
+				f.write(citedDir+"/"+name, content)
+			}
+			got := designTaskText(t, f, tc.shaper)
+			for _, want := range append([]string{
+				"\n" + designReferenceRule + "\n",
+				"accepted_differences is optional",
+				"\nAn approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions.\n",
+				"is copied character by character from intent.md outside the block, code marks included, and runs of white space count as one space.",
+			}, tc.want...) {
+				shpContains(t, "task text", got, want)
+			}
+		})
+	}
+}
+
+func TestShapeTaskTextExampleBlockPassesTheGate(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.write(citedDir+"/a.png", "A")
+	blocks, unclosed := designReferenceBlocks(designTaskText(t, f, "external"))
+	if unclosed || len(blocks) != 1 {
+		t.Fatalf("got %d blocks, unclosed = %v, want one closed block", len(blocks), unclosed)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal([]byte(blocks[0]), &entries); err != nil || len(entries) != 1 {
+		t.Fatalf("got %d entries, %v, want one entry", len(entries), err)
+	}
+	// Fit the example to the cited picture and put what it quotes where the gate looks for it.
+	e := entries[0]
+	sum := sha256.Sum256([]byte("A"))
+	e["file"], e["sha256"] = "a.png", hex.EncodeToString(sum[:])
+	first := func(list, field string) any {
+		items, _ := e[list].([]any)
+		if len(items) != 1 {
+			t.Fatalf("got %s = %v, want one object", list, e[list])
+		}
+		item, _ := items[0].(map[string]any)
+		return item[field]
+	}
+	identifiers, _ := first("removes", "identifiers").([]any)
+	if len(identifiers) == 0 {
+		t.Fatal("got no identifiers, want one")
+	}
+	f.write("screen.txt", fmt.Sprintln(identifiers...))
+	f.git("add", "screen.txt")
+	f.git("commit", "-qm", "the current screen")
+	fitted, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := fmt.Sprintf("# Home\n\n%s\n\n%s\n\n%s\n\n```%s\n%s\n```\n",
+		first("shows", "words"), first("removes", "words"), designPictureDecides, designReferenceInfo, fitted)
+	request := fmt.Sprintf("%s\n%s", designTaskRequest, first("accepted_differences", "request"))
+	problems, err := judgeDesignReferences(f.Root, intent, literalSources(request, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("got %q, want no problem", problems)
+	}
+}
+
+// designTaskTextWithoutImages is the task text recorded before the section about cited images,
+// with the testing rules and the navigation left out.
+const designTaskTextWithoutImages = `# Request
+
+Build the home screen as pictured.
+
+
+# The Intent to write
+
+Slug: is-even
+Write ` + "`" + `.kogen/intents/is-even/intent.md` + "`" + `, ` + "`" + `.kogen/intents/is-even/acceptance.feature` + "`" + `, optionally ` + "`" + `.kogen/intents/is-even/model.qnt` + "`" + `, and step files under ` + "`" + `features/steps/` + "`" + `.
+
+New step files must be named ` + "`" + `is-even__<suffix>.js` + "`" + ` (nonempty suffix) directly under the steps directory. Prefix every step sentence and definition with ` + "`" + `is-even: ` + "`" + `; do not use other Intents' step files or bindings.
+
+Acceptance helpers in other languages belong under ` + "`" + `features/steps/is-even__<suffix>/` + "`" + `, for example ` + "`" + `features/steps/is-even__driver/main.go` + "`" + ` or ` + "`" + `features/steps/is-even__driver/check.exs` + "`" + `. List each helper under Acceptance and submit its contents with the step files. Files under the Intent directory may hold data, but cannot be listed as Acceptance step artifacts.
+
+# Project instructions (README.md)
+
+# Calc
+
+A tiny calculator.
+
+
+# Testing rules (docs/testing-rules.md)
+
+(testing rules)
+
+# Configured commands (.kogen/project.yaml)
+
+setup: []
+fix: []
+checks: unit: true
+acceptance: sh accept.sh
+  (it runs with KOGEN_ACCEPTANCE_FEATURES set to the Intent's feature path and KOGEN_ACCEPTANCE_REPORT to the report path)
+
+# Protection contract
+
+configured protect patterns: []
+paths currently matched by those patterns: []
+automatic baseline: every file in ` + "`" + `.kogen/intents/is-even/` + "`" + `, every path listed under the Intent's ` + "`" + `Acceptance:` + "`" + ` (including step files), ` + "`" + `.kogen/project.yaml` + "`" + ` and ` + "`" + `.kogen/models.yaml` + "`" + `.
+automatic paths currently present or listed: [".kogen/project.yaml", ".kogen/models.yaml"]
+Approval freezes this baseline. It is not an exception or authorization to change a protected path. Inspect the implementation edits required to deliver the requested outcome; do not infer a conflict by scanning request prose. If a required protected edit cannot be avoided without changing the requested outcome, submit the exclusive ` + "`" + `blocked` + "`" + ` report with actual protected paths and a reason. Never submit a ready package conditional on a protected-edit approval mechanism for such a path: no such override exists. Files of earlier Intents (every file under another Intent's ` + "`" + `.kogen/intents/<other-slug>/` + "`" + ` directory and every path listed under another Intent's ` + "`" + `Acceptance:` + "`" + ` section) are not protected paths for this report: when the request makes an earlier Intent's assertion false, change only those assertions by submitting the file's complete new content as a file at its own path, and keep every other assertion as strict as it is; delete a file only when everything it tests is removed, with a standalone sentence ` + "`" + `This change retires <exact repository-relative path>.` + "`" + `.
+
+Full contract inclusions: exact request, Q&A, README, testing rules and protection/automatic baseline are authoritative and are not clipped.
+
+
+Context navigation: (navigation)`
+
+func TestShapeTaskTextWithoutCitedImages(t *testing.T) {
+	parallel(t)
+	navigation := regexp.MustCompile(`Context navigation: \{.*\}`)
+	tests := []struct {
+		name  string
+		cited map[string]string
+	}{
+		{"no cited folder", nil},
+		{"cited folder with no images", map[string]string{"notes.txt": "x"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			parallel(t)
+			f := newShpFx(t)
+			for name, content := range tc.cited {
+				f.write(citedDir+"/"+name, content)
+			}
+			got := designTaskText(t, f, "native")
+			got = strings.Replace(got, agent.Prompt(agent.TestingRules), "(testing rules)", 1)
+			got = navigation.ReplaceAllLiteralString(got, "Context navigation: (navigation)")
+			if got := strings.TrimRight(got, "\n"); got != designTaskTextWithoutImages {
+				t.Fatalf("got task text\n%s\nwant\n%s", got, designTaskTextWithoutImages)
+			}
+		})
 	}
 }
