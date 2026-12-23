@@ -100,3 +100,104 @@ func TestShapeExternalPrecheckIsNotCounted(t *testing.T) {
 		shapeAbsent(t, f)
 	})
 }
+
+const (
+	preStepPath   = "features/steps/is-even__steps.js"
+	preNoIntent   = "intent.md does not exist"
+	preRetained   = "Earlier well-formed proposals are retained; submit only corrections."
+	preIntentDir  = ".kogen/intents/is-even"
+	preOldChanged = "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\nThen('old-calc: merge', function () { /* new */ });\n"
+)
+
+func TestShapeFirstFilesWithoutIntentAreRefusedKeptAndPublishedLater(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.useExternalShape()
+	f.setReport("PASSED", 0)
+	var writtenAtRound2 bool
+	rest := result(preFiles(preFile(preIntentPath, shpScopedIntentMD), preFile(preFeaturePath, shpFeature)))
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		result(preFiles(preFile(preStepPath, shpSteps))),
+		func(n int, root string) (executor.RoundResult, error) {
+			writtenAtRound2 = f.exists(preIntentDir) || f.exists(preStepPath)
+			return rest(n, root)
+		}}}
+	if exit, err := f.shapeWith(x, "Add calc.is_even(n)."); err != nil || exit != 0 {
+		t.Fatalf("got exit %d, err %v; want exit 0", exit, err)
+	}
+	shpEq(t, "rounds", len(x.inputs), 2)
+	shpContains(t, "feedback", x.inputs[1].Feedback, "invalid submission:\n"+preNoIntent+"\n"+preRetained)
+	shpEq(t, "refused", strings.Join(shpRefused(f), " "), "1:intent")
+	shpEq(t, "written before round 2", writtenAtRound2, false)
+	shpEq(t, "published intent", f.read(preIntentPath), shpScopedIntentMD)
+	shpEq(t, "published feature", f.read(preFeaturePath), shpFeature)
+	shpEq(t, "published steps", f.read(preStepPath), shpSteps)
+}
+
+func TestShapeFilesWithoutIntentInEveryRoundAreAnIncompletePackage(t *testing.T) {
+	parallel(t)
+	for _, tc := range []struct {
+		name    string
+		earlier bool
+		files   map[string]any
+	}{
+		{"a step file", false, preFiles(preFile(preStepPath, shpSteps))},
+		{"a replacement of an earlier Intent's file", true, replacementOf(oldCalcSteps, preOldChanged)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parallel(t)
+			f := newShpFx(t)
+			f.useExternalShape()
+			var old string
+			if tc.earlier {
+				f.withOldCalc()
+				old = f.read(oldCalcSteps)
+			}
+			x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(tc.files)}}
+			exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+			shpWantError(t, err, "shape", "incomplete_package", "within 3 attempts", 1)
+			shpEq(t, "exit", exit, 1)
+			shpContains(t, "feedback", x.inputs[1].Feedback, "invalid submission:\n"+preNoIntent+"\n"+preRetained)
+			shpEq(t, "counted", len(shpNamed(f.events(), "submission_refused")), 3)
+			shapeAbsent(t, f)
+			if tc.earlier {
+				shpEq(t, "earlier file", f.read(oldCalcSteps), old)
+			}
+		})
+	}
+}
+
+func TestShapeMissingIntentIsReportedWithTheOtherRefusals(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.useExternalShape()
+	first := preFiles(preFile(preStepPath, shpSteps))
+	first["decisions"] = []any{map[string]any{"decision": "Keep it small", "evidence": []any{"nothing.rb"}}}
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(first)}}
+	_, err := f.shapeWith(x, "Add calc.is_even(n).")
+	shpWantError(t, err, "shape", "incomplete_package", "within 3 attempts", 1)
+	shpContains(t, "decision record", x.inputs[1].Feedback, "nothing.rb is not a file tracked at HEAD")
+	shpContains(t, "missing intent", x.inputs[1].Feedback, preNoIntent)
+	shapeAbsent(t, f)
+}
+
+func TestShapeIntentOfARetainedDraftInTheCheckoutCounts(t *testing.T) {
+	parallel(t)
+	f := newShpFx(t)
+	f.useExternalShape()
+	f.setReport("UNDEFINED", 1)
+	draft := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles())}}
+	if exit, err := f.shapeWith(draft, "Add calc.is_even(n)."); err == nil || exit == 0 || !f.exists(preIntentPath) {
+		t.Fatalf("got exit %d, err %v; want a retained draft that is not ready", exit, err)
+	}
+	before := len(shpNamed(f.events(), "submission_refused"))
+	f.setReport("PASSED", 0)
+	repaired := shpSteps + "// repaired\n"
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(preFiles(preFile(preStepPath, repaired)))}}
+	if exit, err := f.shapeWith(x, "Add calc.is_even(n)."); err != nil || exit != 0 {
+		t.Fatalf("got exit %d, err %v; want exit 0", exit, err)
+	}
+	shpEq(t, "new refusals", len(shpNamed(f.events(), "submission_refused"))-before, 0)
+	shpEq(t, "published intent", f.read(preIntentPath), shpScopedIntentMD)
+	shpEq(t, "published steps", f.read(preStepPath), repaired)
+}

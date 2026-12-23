@@ -209,6 +209,10 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 	if err != nil {
 		return "", outcome{}, false, err
 	}
+	// The lint only notes a missing intent.md, for check_package; a submission is refused for it.
+	if fileAbsent(sh.root, project.IntentMDPath(sh.slug), overlayOf(sh.proposed)) {
+		l.add("intent", "intent.md does not exist")
+	}
 	if len(title) > 0 {
 		if i := slices.IndexFunc(l.gates, func(g lintGate) bool { return g.gate == "intent" }); i >= 0 {
 			l.gates[i].lines = append(slices.Clone(title), l.gates[i].lines...)

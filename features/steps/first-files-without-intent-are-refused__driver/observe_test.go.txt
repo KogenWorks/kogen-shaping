@@ -1,0 +1,148 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	ffwiFolder = ".kogen/intents/is-even"
+	ffwiStep   = "features/steps/is-even__steps.js"
+)
+
+// ffwiRefusal is one submission_refused event.
+type ffwiRefusal struct {
+	Attempt  any `json:"attempt"`
+	Gate     any `json:"gate"`
+	Problems any `json:"problems"`
+}
+
+// ffwiObs is what one shaping left behind. Feedback holds what the shaper was told after each
+// round, in order. The two At2 fields say what the checkout held when round 2 started.
+type ffwiObs struct {
+	Exit         int               `json:"exit"`
+	Error        string            `json:"error"`
+	ErrorName    string            `json:"error_name"`
+	Rounds       int               `json:"rounds"`
+	Feedback     []string          `json:"feedback"`
+	Refused      []ffwiRefusal     `json:"refused"`
+	Round1Intent any               `json:"round1_intent"`
+	FolderAt2    bool              `json:"folder_at_2"`
+	StepAt2      bool              `json:"step_at_2"`
+	Files        map[string]string `json:"files"`
+	Lint         string            `json:"lint"`
+}
+
+func ffwiPackage() []any {
+	return []any{preFile(ffwiFolder+"/intent.md", shpScopedIntentMD), preFile(ffwiFolder+"/acceptance.feature", shpFeature)}
+}
+
+func (o *ffwiObs) end(f *shpFx, x *shapeExec, exit int, err error) {
+	o.Exit = exit
+	if err != nil {
+		o.Error, o.ErrorName = err.Error(), "controller/internal_error"
+		if e, ok := sys.AsError(err); ok {
+			o.ErrorName = e.Class + "/" + e.Reason
+			o.Error += "\n" + strings.Join(e.Lines, "\n")
+		}
+	}
+	if x != nil {
+		o.Rounds = len(x.inputs)
+		for _, in := range x.inputs[1:] {
+			o.Feedback = append(o.Feedback, in.Feedback)
+		}
+	}
+	for _, e := range shpNamed(f.events(), "submission_refused") {
+		o.Refused = append(o.Refused, ffwiRefusal{e["attempt"], e["gate"], e["problems"]})
+	}
+	recs := readAllRunRecords(f.t, f.Root)
+	for _, rec := range recs {
+		for _, round := range recordEventsOf(rec, "round") {
+			if round["n"] != any(float64(1)) || len(recs) != 1 {
+				continue
+			}
+			for _, g := range round["gates"].([]any) {
+				if g := g.(map[string]any); g["name"] == "intent" {
+					o.Round1Intent = g["result"]
+				}
+			}
+		}
+	}
+	o.Files = map[string]string{}
+	for _, p := range []string{ffwiFolder + "/intent.md", ffwiFolder + "/acceptance.feature", ffwiStep, oldCalcSteps} {
+		if f.exists(p) {
+			o.Files[p] = f.read(p)
+		}
+	}
+}
+
+func TestFFWIObserve(t *testing.T) {
+	step := preFile(ffwiStep, shpSteps)
+	f := newShpFx(t)
+	o := &ffwiObs{}
+	// external shapes with the first round's submission, then with the second round's.
+	external := func(first, second map[string]any) {
+		x := &shapeExec{t: t}
+		x.rounds = []func(int, string) (executor.RoundResult, error){result(first), func(n int, root string) (executor.RoundResult, error) {
+			o.FolderAt2, o.StepAt2 = f.exists(ffwiFolder), f.exists(ffwiStep)
+			return result(second)(n, root)
+		}}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+		o.end(f, x, exit, err)
+	}
+	mode := os.Getenv("FFWI_MODE")
+	if mode != "check-package" {
+		f.useExternalShape()
+	}
+	f.setReport("PASSED", 0)
+	switch mode {
+	case "step-first":
+		external(preFiles(step), preFiles(ffwiPackage()...))
+	case "replacement-first":
+		f.withOldCalc()
+		external(replacementOf(oldCalcSteps, "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\nThen('old-calc: merge', function () { /* new */ });\n"),
+			preFiles(append(ffwiPackage(), step)...))
+	case "decision-and-step":
+		first := preFiles(step)
+		first["decisions"] = []any{map[string]any{"decision": "Keep it small", "evidence": []any{"nothing.rb"}}}
+		external(first, preFiles(ffwiPackage()...))
+	case "steps-only":
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(preFiles(step))}}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+		o.end(f, x, exit, err)
+	case "retained-draft":
+		// A first shaping that ends not ready leaves its draft in the checkout.
+		f.setReport("UNDEFINED", 1)
+		draft := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles())}}
+		if exit, err := f.shapeWith(draft, "Add calc.is_even(n)."); err == nil || exit == 0 || !f.exists(ffwiFolder+"/intent.md") {
+			t.Fatalf("no retained draft: exit %d, err %v", exit, err)
+		}
+		f.setReport("PASSED", 0)
+		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(preFiles(preFile(ffwiStep, shpSteps+"// repaired\n")))}}
+		exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+		o.end(f, x, exit, err)
+	case "check-package":
+		f = newShpFx(t, shpAnswer(shpCall("p1", ProposeFilesTool, preFiles(step))), shpAnswer(shpCall("c1", CheckPackageTool, map[string]any{})))
+		// The script ends after the lint, so the shaping itself ends in a provider error.
+		f.shape("Add calc.is_even(n).")
+		reqs := f.Prov.requests()
+		if len(reqs) < 3 {
+			t.Fatalf("got %d requests, want 3", len(reqs))
+		}
+		o.Lint = shpOutputs(reqs[2])["c1"]
+	default:
+		t.Fatalf("unknown FFWI_MODE %q", mode)
+	}
+	data, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("FFWI_OUT"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
