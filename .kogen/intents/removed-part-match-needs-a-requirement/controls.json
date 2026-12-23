@@ -1,0 +1,81 @@
+{
+  "correct": {
+    "files": {
+      "shape/history.go": {
+        "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -278,22 +278,101 @@ func containsWhole(line, id string) bool {\n \treturn false\n }\n \n-// firstIdentifierMatch returns the first line of text holding one of ids as a whole identifier,\n-// its 1-indexed number and, in a feature file, the enclosing scenario name. lineNo is 0 without a match.\n+// containsDelimited reports whether line holds id standing alone between two matching\n+// single, double or backquote quotation marks or two slashes.\n+func containsDelimited(line, id string) bool {\n+\tif id == \"\" {\n+\t\treturn false\n+\t}\n+\tfor _, d := range []string{`\"`, `'`, \"`\", \"/\"} {\n+\t\tif strings.Contains(line, d+id+d) {\n+\t\t\treturn true\n+\t\t}\n+\t}\n+\treturn false\n+}\n+\n+func matchIdentifier(line, id string, feature bool) bool {\n+\tif !feature && strings.IndexFunc(id, unicode.IsSpace) >= 0 {\n+\t\treturn containsDelimited(line, id)\n+\t}\n+\treturn containsWhole(line, id)\n+}\n+\n+func gherkinHeader(trimmed string) (string, bool) {\n+\tfor _, kw := range []string{\n+\t\t\"Scenario Outline:\", \"Scenario Template:\", \"Scenario:\", \"Example:\",\n+\t\t\"Examples:\", \"Scenarios:\",\n+\t\t\"Feature:\", \"Rule:\", \"Background:\",\n+\t} {\n+\t\tif strings.HasPrefix(trimmed, kw) {\n+\t\t\treturn kw, true\n+\t\t}\n+\t}\n+\treturn \"\", false\n+}\n+\n+func isGherkinStep(trimmed string) bool {\n+\tfor _, kw := range []string{\"Given \", \"When \", \"Then \", \"And \", \"But \", \"* \"} {\n+\t\tif strings.HasPrefix(trimmed, kw) {\n+\t\t\treturn true\n+\t\t}\n+\t}\n+\treturn false\n+}\n+\n+// firstIdentifierMatch returns the first runnable line of a feature file or matching line of a\n+// step file holding one of ids, its 1-indexed number and, in a feature file, the enclosing\n+// scenario name. lineNo is 0 without a match.\n func firstIdentifierMatch(text string, ids []string, feature bool) (id string, lineNo int, scenario string) {\n \tcurrent := \"\"\n+\tinStep := false\n+\tinExamples := false\n+\tdocDelim := \"\"\n \tfor i, line := range strings.Split(text, \"\\n\") {\n \t\tif feature {\n \t\t\tt := strings.TrimSpace(line)\n-\t\t\tfor _, kw := range []string{\"Scenario Outline:\", \"Scenario Template:\", \"Scenario:\", \"Example:\"} {\n-\t\t\t\tif strings.HasPrefix(t, kw) {\n+\t\t\tif docDelim != \"\" {\n+\t\t\t\tif strings.HasPrefix(t, docDelim) {\n+\t\t\t\t\tdocDelim = \"\"\n+\t\t\t\t\tcontinue\n+\t\t\t\t}\n+\t\t\t} else if t == \"\" || strings.HasPrefix(t, \"#\") {\n+\t\t\t\tcontinue\n+\t\t\t} else if strings.HasPrefix(t, \"@\") {\n+\t\t\t\tinStep = false\n+\t\t\t\tinExamples = false\n+\t\t\t\tcontinue\n+\t\t\t} else if kw, ok := gherkinHeader(t); ok {\n+\t\t\t\tinStep = false\n+\t\t\t\tinExamples = false\n+\t\t\t\tswitch kw {\n+\t\t\t\tcase \"Scenario Outline:\", \"Scenario Template:\", \"Scenario:\", \"Example:\":\n \t\t\t\t\tcurrent = strings.TrimSpace(strings.TrimPrefix(t, kw))\n-\t\t\t\t\tbreak\n+\t\t\t\tcase \"Examples:\", \"Scenarios:\":\n+\t\t\t\t\tinExamples = true\n+\t\t\t\tcase \"Feature:\", \"Rule:\", \"Background:\":\n+\t\t\t\t\tcurrent = \"\"\n \t\t\t\t}\n+\t\t\t\tcontinue\n+\t\t\t} else if isGherkinStep(t) {\n+\t\t\t\tinStep = true\n+\t\t\t\tinExamples = false\n+\t\t\t} else if inStep && (strings.HasPrefix(t, `\"\"\"`) || strings.HasPrefix(t, \"```\")) {\n+\t\t\t\tif strings.HasPrefix(t, `\"\"\"`) {\n+\t\t\t\t\tdocDelim = `\"\"\"`\n+\t\t\t\t} else {\n+\t\t\t\t\tdocDelim = \"```\"\n+\t\t\t\t}\n+\t\t\t\tcontinue\n+\t\t\t} else if (inStep || inExamples) && strings.HasPrefix(t, \"|\") {\n+\t\t\t\t// Table row of a step or Examples.\n+\t\t\t} else {\n+\t\t\t\tcontinue\n \t\t\t}\n \t\t}\n \t\tfor _, c := range ids {\n-\t\t\tif containsWhole(line, c) {\n+\t\t\tif matchIdentifier(line, c, feature) {\n \t\t\t\treturn c, i + 1, current\n \t\t\t}\n \t\t}\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "whitespace-matched-in-longer-text",
+      "scenario": "A whitespace identifier inside longer text in a step file is not refused",
+      "step": "Then removed-part-match-needs-a-requirement: the package is not refused in gate \"protected_history\"",
+      "files": {
+        "shape/history.go": {
+          "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -293,7 +293,7 @@ func containsDelimited(line, id string) bool {\n }\n \n func matchIdentifier(line, id string, feature bool) bool {\n-\tif !feature && strings.IndexFunc(id, unicode.IsSpace) >= 0 {\n+\tif false && !feature && strings.IndexFunc(id, unicode.IsSpace) >= 0 {\n \t\treturn containsDelimited(line, id)\n \t}\n \treturn containsWhole(line, id)\n"
+        }
+      }
+    },
+    {
+      "name": "whitespace-only-double-quoted",
+      "scenario": "A whitespace identifier alone in other delimiters in a step file is refused: <delimiter>",
+      "step": "Then removed-part-match-needs-a-requirement: the package is refused in gate \"protected_history\"",
+      "files": {
+        "shape/history.go": {
+          "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -284,7 +284,7 @@ func containsDelimited(line, id string) bool {\n \tif id == \"\" {\n \t\treturn false\n \t}\n-\tfor _, d := range []string{`\"`, `'`, \"`\", \"/\"} {\n+\tfor _, d := range []string{`\"`} {\n \t\tif strings.Contains(line, d+id+d) {\n \t\t\treturn true\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "feature-header-and-non-step-lines-searched",
+      "scenario": "A removed identifier only in the feature title is not refused",
+      "step": "Then removed-part-match-needs-a-requirement: the package is not refused in gate \"protected_history\"",
+      "files": {
+        "shape/history.go": {
+          "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -354,7 +354,6 @@ func firstIdentifierMatch(text string, ids []string, feature bool) (id string, l\n \t\t\t\tcase \"Feature:\", \"Rule:\", \"Background:\":\n \t\t\t\t\tcurrent = \"\"\n \t\t\t\t}\n-\t\t\t\tcontinue\n \t\t\t} else if isGherkinStep(t) {\n \t\t\t\tinStep = true\n \t\t\t\tinExamples = false\n"
+        }
+      }
+    },
+    {
+      "name": "step-table-rows-skipped",
+      "scenario": "A removed identifier in runnable feature lines is refused with the scenario name: <place>",
+      "step": "Then removed-part-match-needs-a-requirement: the package is refused in gate \"protected_history\"",
+      "files": {
+        "shape/history.go": {
+          "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -365,7 +365,7 @@ func firstIdentifierMatch(text string, ids []string, feature bool) (id string, l\n \t\t\t\t\tdocDelim = \"```\"\n \t\t\t\t}\n \t\t\t\tcontinue\n-\t\t\t} else if (inStep || inExamples) && strings.HasPrefix(t, \"|\") {\n+\t\t\t} else if inExamples && strings.HasPrefix(t, \"|\") {\n \t\t\t\t// Table row of a step or Examples.\n \t\t\t} else {\n \t\t\t\tcontinue\n"
+        }
+      }
+    },
+    {
+      "name": "examples-table-rows-skipped",
+      "scenario": "A removed identifier in runnable feature lines is refused with the scenario name: <place>",
+      "step": "Then removed-part-match-needs-a-requirement: the package is refused in gate \"protected_history\"",
+      "files": {
+        "shape/history.go": {
+          "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -365,7 +365,7 @@ func firstIdentifierMatch(text string, ids []string, feature bool) (id string, l\n \t\t\t\t\tdocDelim = \"```\"\n \t\t\t\t}\n \t\t\t\tcontinue\n-\t\t\t} else if (inStep || inExamples) && strings.HasPrefix(t, \"|\") {\n+\t\t\t} else if inStep && strings.HasPrefix(t, \"|\") {\n \t\t\t\t// Table row of a step or Examples.\n \t\t\t} else {\n \t\t\t\tcontinue\n"
+        }
+      }
+    },
+    {
+      "name": "step-doc-string-skipped",
+      "scenario": "A removed identifier in runnable feature lines is refused with the scenario name: <place>",
+      "step": "Then removed-part-match-needs-a-requirement: the package is refused in gate \"protected_history\"",
+      "files": {
+        "shape/history.go": {
+          "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -335,8 +335,8 @@ func firstIdentifierMatch(text string, ids []string, feature bool) (id string, l\n \t\t\tif docDelim != \"\" {\n \t\t\t\tif strings.HasPrefix(t, docDelim) {\n \t\t\t\t\tdocDelim = \"\"\n-\t\t\t\t\tcontinue\n \t\t\t\t}\n+\t\t\t\tcontinue\n \t\t\t} else if t == \"\" || strings.HasPrefix(t, \"#\") {\n \t\t\t\tcontinue\n \t\t\t} else if strings.HasPrefix(t, \"@\") {\n"
+        }
+      }
+    },
+    {
+      "name": "non-whitespace-requires-delimiters",
+      "scenario": "An identifier without white space inside longer text in a step file is refused",
+      "step": "Then removed-part-match-needs-a-requirement: the package is refused in gate \"protected_history\"",
+      "files": {
+        "shape/history.go": {
+          "patch": "--- a/shape/history.go\n+++ b/shape/history.go\n@@ -293,7 +293,7 @@ func containsDelimited(line, id string) bool {\n }\n \n func matchIdentifier(line, id string, feature bool) bool {\n-\tif !feature && strings.IndexFunc(id, unicode.IsSpace) >= 0 {\n+\tif !feature {\n \t\treturn containsDelimited(line, id)\n \t}\n \treturn containsWhole(line, id)\n"
+        }
+      }
+    }
+  ]
+}

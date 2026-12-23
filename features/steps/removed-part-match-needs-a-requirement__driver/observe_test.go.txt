@@ -1,0 +1,117 @@
+package shape
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+type rpmnarObs struct {
+	Gate         string   `json:"gate"`
+	GateProblems []string `json:"gate_problems"`
+	Exit         int      `json:"exit"`
+	Error        string   `json:"error"`
+	Feedback     string   `json:"feedback"`
+	Published    bool     `json:"published"`
+}
+
+func TestRemovedPartMatchNeedsARequirementObservation(t *testing.T) {
+	var in struct {
+		Picture            string          `json:"picture"`
+		AppFile            string          `json:"app_file"`
+		AppContent         string          `json:"app_content"`
+		EarlierSlug        string          `json:"earlier_slug"`
+		EarlierFeature     string          `json:"earlier_feature"`
+		EarlierStepPath    string          `json:"earlier_step_path"`
+		EarlierStepContent string          `json:"earlier_step_content"`
+		Removes            json.RawMessage `json:"removes"`
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("RPMNAR_IN")), &in); err != nil {
+		t.Fatalf("RPMNAR_IN: %v", err)
+	}
+	const picture = "PICTURE"
+	sum := sha256.Sum256([]byte(picture))
+
+	entry := map[string]any{
+		"file":    in.Picture,
+		"sha256":  hex.EncodeToString(sum[:]),
+		"governs": "The whole home screen.",
+		"capture": "home.png",
+		"shows": []any{
+			map[string]any{
+				"part":  "Rounded icon left of the heading",
+				"now":   "missing",
+				"words": "The heading has a rounded icon on its left.",
+			},
+		},
+		"removes": in.Removes,
+	}
+	block, err := json.MarshalIndent([]any{entry}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prose := strings.Join([]string{
+		"The heading has a rounded icon on its left.",
+		"The Search part goes away.",
+		designPictureDecides,
+	}, "\n\n")
+	text := strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n"+prose+"\n\n```kogen-design-reference\n"+string(block)+"\n```\n\n## Decisions\n", 1)
+	files := shpFiles()
+	fileList := files["files"].([]any)
+	fileList[0].(map[string]any)["content"] = text
+
+	f := newShpFx(t, shpSubmit("package", files), shpAck("ack"))
+	if in.AppFile != "" {
+		f.write(in.AppFile, in.AppContent+"\n")
+	}
+	if in.EarlierSlug != "" {
+		featPath := ".kogen/intents/" + in.EarlierSlug + "/acceptance.feature"
+		intentMD := "# Find things\n\nSlug: " + in.EarlierSlug + "\nModel: not applicable — fixture\nAcceptance:\n- " + featPath + "\n- " + in.EarlierStepPath + "\n\nFind things.\n\n## Decisions\n- Keep search. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Search: test (scenario)\n\n## Feasibility\n- none\n"
+		f.write(".kogen/intents/"+in.EarlierSlug+"/intent.md", intentMD)
+		f.write(featPath, in.EarlierFeature)
+		f.write(in.EarlierStepPath, in.EarlierStepContent)
+	}
+	f.git("add", "-A")
+	f.git("commit", "-qm", "fixture app and earlier intent")
+	f.write(citedDir+"/"+in.Picture, picture)
+
+	obs := rpmnarObs{}
+	obs.Exit, err = f.shape("Build the home screen as pictured.")
+	if err != nil {
+		obs.Error = err.Error()
+		if e, ok := sys.AsError(err); ok {
+			obs.Error = strings.Join(append([]string{obs.Error}, e.Lines...), "\n")
+		}
+	}
+	for _, req := range shpShaperRequests(f.Prov.requests()) {
+		if out, ok := shpOutputs(req)["package"]; ok {
+			obs.Feedback = out
+		}
+	}
+	for _, ev := range shpNamed(f.events(), "submission_refused") {
+		if g, ok := ev["gate"].(string); ok && obs.Gate == "" {
+			obs.Gate = g
+			if ps, ok := ev["problems"].([]any); ok {
+				for _, p := range ps {
+					if s, ok := p.(string); ok {
+						obs.GateProblems = append(obs.GateProblems, s)
+					}
+				}
+			}
+		}
+	}
+	obs.Published = obs.Exit == 0 && err == nil && f.exists(pfIntentPath)
+
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(os.Getenv("RPMNAR_OUT"), b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

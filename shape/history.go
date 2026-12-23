@@ -278,23 +278,139 @@ func containsWhole(line, id string) bool {
 	return false
 }
 
-// firstIdentifierMatch returns the first line of text holding one of ids as a whole identifier,
-// its 1-indexed number and, in a feature file, the enclosing scenario name. lineNo is 0 without a match.
+// containsDelimited reports whether line holds id alone between two matching
+// single quotation marks, double quotation marks, backquotes or slashes.
+func containsDelimited(line, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, q := range []string{"'", `"`, "`", "/"} {
+		if strings.Contains(line, q+id+q) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStepLine(t string) bool {
+	for _, kw := range []string{"Given", "When", "Then", "And", "But", "*"} {
+		if strings.HasPrefix(t, kw) {
+			rest := t[len(kw):]
+			if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// firstIdentifierMatch returns the first matching line of text for one of ids,
+// its 1-indexed number and, in a feature file, the enclosing scenario name.
+// In a feature file, only runnable lines (steps, step data tables, step doc-string
+// content lines and Examples tables) are searched with whole-identifier matching.
+// In a step file, identifiers containing white space match only when standing alone
+// between matching single quotes, double quotes, backquotes or slashes; other
+// identifiers use whole-identifier matching. lineNo is 0 without a match.
 func firstIdentifierMatch(text string, ids []string, feature bool) (id string, lineNo int, scenario string) {
-	current := ""
-	for i, line := range strings.Split(text, "\n") {
-		if feature {
-			t := strings.TrimSpace(line)
-			for _, kw := range []string{"Scenario Outline:", "Scenario Template:", "Scenario:", "Example:"} {
-				if strings.HasPrefix(t, kw) {
-					current = strings.TrimSpace(strings.TrimPrefix(t, kw))
-					break
+	if !feature {
+		for i, line := range strings.Split(text, "\n") {
+			for _, c := range ids {
+				if strings.IndexFunc(c, unicode.IsSpace) >= 0 {
+					if containsDelimited(line, c) {
+						return c, i + 1, ""
+					}
+				} else if containsWhole(line, c) {
+					return c, i + 1, ""
 				}
 			}
 		}
-		for _, c := range ids {
-			if containsWhole(line, c) {
-				return c, i + 1, current
+		return "", 0, ""
+	}
+
+	const (
+		secNone = iota
+		secScenario
+		secStep
+		secExamples
+	)
+	section := secNone
+	docDelim := ""
+	current := ""
+	for i, line := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(line)
+		if docDelim != "" {
+			if t == docDelim {
+				docDelim = ""
+				continue
+			}
+			for _, c := range ids {
+				if containsWhole(line, c) {
+					return c, i + 1, current
+				}
+			}
+			continue
+		}
+		if t == "" || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "@") {
+			continue
+		}
+		if strings.HasPrefix(t, "Feature:") || strings.HasPrefix(t, "Rule:") {
+			section = secNone
+			current = ""
+			continue
+		}
+		if strings.HasPrefix(t, "Background:") {
+			section = secScenario
+			current = ""
+			continue
+		}
+		isScenario := false
+		for _, kw := range []string{"Scenario Outline:", "Scenario Template:", "Scenario:", "Example:"} {
+			if strings.HasPrefix(t, kw) {
+				current = strings.TrimSpace(strings.TrimPrefix(t, kw))
+				section = secScenario
+				isScenario = true
+				break
+			}
+		}
+		if isScenario {
+			continue
+		}
+		if strings.HasPrefix(t, "Examples:") || strings.HasPrefix(t, "Scenarios:") {
+			section = secExamples
+			continue
+		}
+		if (section == secScenario || section == secStep) && isStepLine(t) {
+			section = secStep
+			for _, c := range ids {
+				if containsWhole(line, c) {
+					return c, i + 1, current
+				}
+			}
+			continue
+		}
+		if section == secStep {
+			if strings.HasPrefix(t, `"""`) {
+				docDelim = `"""`
+				continue
+			}
+			if strings.HasPrefix(t, "```") {
+				docDelim = "```"
+				continue
+			}
+			if strings.HasPrefix(t, "|") {
+				for _, c := range ids {
+					if containsWhole(line, c) {
+						return c, i + 1, current
+					}
+				}
+			}
+			continue
+		}
+		if section == secExamples && strings.HasPrefix(t, "|") {
+			for _, c := range ids {
+				if containsWhole(line, c) {
+					return c, i + 1, current
+				}
 			}
 		}
 	}

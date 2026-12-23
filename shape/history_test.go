@@ -115,11 +115,45 @@ func TestProtectedHistoryProblems(t *testing.T) {
 	writeHistoryFile(t, root, ".kogen/intents/find-things/intent.md",
 		"# Find things\n\nSlug: find-things\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/find-things/acceptance.feature\n- features/steps/find-things__steps.js\n\nFind homeSearchBtn and onlyInIntentMD.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Find: test (scenario)\n\n## Feasibility\n- none\n")
 	writeHistoryFile(t, root, ".kogen/intents/find-things/acceptance.feature",
-		"Feature: Find things\n  Scenario: Open search\n    Then find-things: \"homeSearchBtn\" is shown\n")
+		"@tagOnlyId\n"+
+			"Feature: Find things titleOnlyId\n"+
+			"  Feature description featureDescOnlyId.\n"+
+			"  # commentOnlyId\n"+
+			"  Background: bgTitleOnlyId\n"+
+			"    Background description bgDescOnlyId.\n"+
+			"    Given find-things: background ready\n"+
+			"  Rule: ruleTitleOnlyId\n"+
+			"    Rule description ruleDescOnlyId.\n"+
+			"    Scenario: Open search scenarioTitleOnlyId\n"+
+			"      Scenario description scenarioDescOnlyId.\n"+
+			"      # scenarioCommentOnlyId\n"+
+			"      Then find-things: \"homeSearchBtn\" is shown\n"+
+			"      And find-things: statuses are shown\n"+
+			"        | status |\n"+
+			"        | tableRowId |\n"+
+			"      And find-things: body is shown\n"+
+			"        \"\"\"\n"+
+			"        docStringId\n"+
+			"        \"\"\"\n"+
+			"    Scenario Outline: Outline search\n"+
+			"      Then find-things: \"<item>\" is shown\n"+
+			"      Examples: examplesTitleOnlyId\n"+
+			"        Examples description examplesDescOnlyId.\n"+
+			"        | item |\n"+
+			"        | examplesRowId |\n")
 	writeHistoryFile(t, root, ".kogen/intents/find-things/controls.json",
 		`{"correct":{"files":{"home.txt":"onlyInControls\n"}}}`)
 	writeHistoryFile(t, root, "features/steps/find-things__steps.js",
-		"// references stepSearchBtn\n// longer longerSearchBtnLarge\n// unicode caféSearchBtn\n")
+		"// references stepSearchBtn\n"+
+			"// longer longerSearchBtnLarge\n"+
+			"// unicode caféSearchBtn\n"+
+			"return fail(\"Search text field not found\")\n"+
+			"app.fields[\"Double Quoted\"].tap()\n"+
+			"app.fields['Single Quoted'].tap()\n"+
+			"app.fields[`Backquote Quoted`].tap()\n"+
+			"app.fields[/Slash Quoted/].tap()\n"+
+			"app.fields['Mismatched Quote\"].tap()\n"+
+			"return fail(\"nonSpaceInMsg field not found\")\n")
 
 	removalIntent := func(id, extra string) string {
 		return extra + "```kogen-design-reference\n" +
@@ -238,7 +272,7 @@ func TestProtectedHistoryProblems(t *testing.T) {
 			name:   "removed identifier in undeclared earlier acceptance feature is refused",
 			intent: removalIntent("homeSearchBtn", ""),
 			wantSubs: []string{
-				`.kogen/intents/find-things/acceptance.feature names the removed screen part "homeSearchBtn" at line 3 in scenario "Open search"`,
+				`.kogen/intents/find-things/acceptance.feature names the removed screen part "homeSearchBtn" at line 13 in scenario "Open search scenarioTitleOnlyId"`,
 				"submit its complete new content as a file at that path in protected-changes.json",
 				`add the standalone sentence "This change retires .kogen/intents/find-things/acceptance.feature."`,
 				"list it as an accepted difference instead of a removal",
@@ -291,6 +325,121 @@ func TestProtectedHistoryProblems(t *testing.T) {
 				`[{"file":"a.png","sha256":"0","governs":"g","capture":"a.png","shows":[],"removes":[]}]` +
 				"\n```\n",
 			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in feature title is ignored",
+			intent:   removalIntent("titleOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in feature description is ignored",
+			intent:   removalIntent("featureDescOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in feature tag is ignored",
+			intent:   removalIntent("tagOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in feature comment is ignored",
+			intent:   removalIntent("commentOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in background header or description is ignored",
+			intent:   removalIntent("bgTitleOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in background description is ignored",
+			intent:   removalIntent("bgDescOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in rule header or description is ignored",
+			intent:   removalIntent("ruleTitleOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in rule description is ignored",
+			intent:   removalIntent("ruleDescOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in scenario name is ignored",
+			intent:   removalIntent("scenarioTitleOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in scenario description is ignored",
+			intent:   removalIntent("scenarioDescOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in scenario comment is ignored",
+			intent:   removalIntent("scenarioCommentOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in examples header is ignored",
+			intent:   removalIntent("examplesTitleOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:     "removed identifier only in examples description is ignored",
+			intent:   removalIntent("examplesDescOnlyId", ""),
+			wantNone: true,
+		},
+		{
+			name:    "removed identifier in step data table row is refused with scenario name",
+			intent:  removalIntent("tableRowId", ""),
+			wantSub: `.kogen/intents/find-things/acceptance.feature names the removed screen part "tableRowId" at line 16 in scenario "Open search scenarioTitleOnlyId"`,
+		},
+		{
+			name:    "removed identifier in step doc string is refused with scenario name",
+			intent:  removalIntent("docStringId", ""),
+			wantSub: `.kogen/intents/find-things/acceptance.feature names the removed screen part "docStringId" at line 19 in scenario "Open search scenarioTitleOnlyId"`,
+		},
+		{
+			name:    "removed identifier in examples table row is refused with scenario name",
+			intent:  removalIntent("examplesRowId", ""),
+			wantSub: `.kogen/intents/find-things/acceptance.feature names the removed screen part "examplesRowId" at line 26 in scenario "Outline search"`,
+		},
+		{
+			name:     "whitespace identifier inside longer text in step file is ignored",
+			intent:   removalIntent("Search text", ""),
+			wantNone: true,
+		},
+		{
+			name:     "whitespace identifier with mismatched quotes in step file is ignored",
+			intent:   removalIntent("Mismatched Quote", ""),
+			wantNone: true,
+		},
+		{
+			name:    "whitespace identifier alone in double quotes in step file is refused",
+			intent:  removalIntent("Double Quoted", ""),
+			wantSub: `features/steps/find-things__steps.js names the removed screen part "Double Quoted" at line 5,`,
+		},
+		{
+			name:    "whitespace identifier alone in single quotes in step file is refused",
+			intent:  removalIntent("Single Quoted", ""),
+			wantSub: `features/steps/find-things__steps.js names the removed screen part "Single Quoted" at line 6,`,
+		},
+		{
+			name:    "whitespace identifier alone in backquotes in step file is refused",
+			intent:  removalIntent("Backquote Quoted", ""),
+			wantSub: `features/steps/find-things__steps.js names the removed screen part "Backquote Quoted" at line 7,`,
+		},
+		{
+			name:    "whitespace identifier alone in slashes in step file is refused",
+			intent:  removalIntent("Slash Quoted", ""),
+			wantSub: `features/steps/find-things__steps.js names the removed screen part "Slash Quoted" at line 8,`,
+		},
+		{
+			name:    "non-whitespace identifier inside longer text in step file is refused",
+			intent:  removalIntent("nonSpaceInMsg", ""),
+			wantSub: `features/steps/find-things__steps.js names the removed screen part "nonSpaceInMsg" at line 10,`,
 		},
 	}
 
