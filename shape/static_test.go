@@ -97,10 +97,11 @@ func TestStaticCheckFeedback(t *testing.T) {
 			{Name: "layout", Run: `test -z "$(gofmt -l .)"`, Status: staticAttributable, Exit: &one, Paths: []string{"h/main.go"}},
 			{Name: "pre", Run: "false", Status: staticPreexisting, Exit: &one, Paths: []string{"old.go"}, Output: "old.go\n"},
 			{Name: "vet", Run: "go vet ./...", Status: staticAttributable, Exit: &two, Paths: []string{}, Output: "# pkg\nfailure without path"},
+			{Name: "both", Run: "sh check.sh", Status: staticAttributable, BaseFails: true, Exit: &two, Paths: []string{"h/main.go:3"}, Output: "h/main.go:3: bad"},
 		},
 	}
 	headline, problems := run.refusal()
-	if !strings.HasPrefix(headline, "Static checks: the shaped files fail 2 configured static check(s); nothing was published. ") ||
+	if !strings.HasPrefix(headline, "Static checks: the shaped files fail 3 configured static check(s); nothing was published. ") ||
 		!strings.HasSuffix(headline, "Resubmitting this package unchanged is refused again.") {
 		t.Errorf("headline %q", headline)
 	}
@@ -110,6 +111,9 @@ func TestStaticCheckFeedback(t *testing.T) {
 		"- check vet: exit 2; files: .kogen/intents/demo/intent.md, features/steps/demo__steps.js; command: go vet ./...",
 		"  | # pkg",
 		"  | failure without path",
+		"- check both: exit 2; files: h/main.go:3; command: sh check.sh",
+		"  This check fails without the shaped files too. Repair only what it reports in the files named here; its other failures are not yours.",
+		"  | h/main.go:3: bad",
 	}
 	if !slices.Equal(problems, want) {
 		t.Errorf("problems\n%s\nwant\n%s", strings.Join(problems, "\n"), strings.Join(want, "\n"))
@@ -179,7 +183,7 @@ func TestStaticChecksAttribution(t *testing.T) {
 		"steps":                    {staticAttributable, []string{}, ""},
 		"stale":                    {staticPreexisting, []string{"app.txt"}, ""},
 		"located":                  {staticAttributable, []string{step + ":3:5"}, ""},
-		"preexisting-names-shaped": {staticPreexisting, []string{}, ""},
+		"preexisting-names-shaped": {staticAttributable, []string{step + ":3:5"}, ""},
 		"suite":                    {staticPassed, []string{}, ""},
 		"absent":                   {staticUnavailable, []string{}, "exit 127"},
 		"restored":                 {staticPassed, []string{}, ""},
@@ -216,7 +220,7 @@ func TestStaticChecksAttribution(t *testing.T) {
 		"kogen: static check steps failed (exit 1) because of the shaped files: " + strings.Join(files, ", "),
 		"kogen: static check stale failed (exit 1) without the shaped files too: pre-existing failure in app.txt; the shaped files are not established by this check",
 		"kogen: static check located failed (exit 1) because of the shaped files: " + step + ":3:5",
-		"kogen: static check preexisting-names-shaped failed (exit 1) without the shaped files too: pre-existing failure in (no path named); the shaped files are not established by this check",
+		"kogen: static check preexisting-names-shaped failed (exit 1) because of the shaped files: " + step + ":3:5; it fails without the shaped files too",
 		"kogen: static check suite passed",
 		"kogen: static check absent unavailable: exit 127; the shaped files are not established by this check",
 		"kogen: static check restored passed",
@@ -227,6 +231,53 @@ func TestStaticChecksAttribution(t *testing.T) {
 	}
 	if f.read(step) != "// BAD\n" || f.read("app.txt") != "BAD\n" {
 		t.Error("the checkout changed")
+	}
+}
+
+// A run without the shaped files that timed out or exited 126 or 127 is not compared. Not
+// parallel: it replaces staticRunCommand.
+func TestStaticChecksBaseRunNotCompared(t *testing.T) {
+	const step = "features/steps/fixture_steps.js"
+	for _, tc := range []struct {
+		name   string
+		base   sys.Result
+		status string
+	}{
+		{"fails", sys.Result{Status: 1}, staticAttributable},
+		{"timed out", sys.Result{Status: 137, TimedOut: true}, staticPreexisting},
+		{"exit 126", sys.Result{Status: 126}, staticPreexisting},
+		{"exit 127", sys.Result{Status: 127}, staticPreexisting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := staticFx(t, "    - name: repo\n      run: 'false'\n")
+			f.write(step, "// shaped\n")
+			cfg, err := project.LoadConfig(f.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			real := staticRunCommand
+			t.Cleanup(func() { staticRunCommand = real })
+			staticRunCommand = func(_ context.Context, _ *sys.Session, _, dir string, _ sys.Options) (sys.Result, error) {
+				if _, err := os.Stat(filepath.Join(dir, step)); err != nil {
+					return tc.base, nil
+				}
+				return sys.Result{Status: 1, Output: step + ":3:5: bad\n"}, nil
+			}
+			s, _, _ := f.session()
+			head := f.Repo.Head()
+			tree, err := f.Repo.Tree(head, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(string) {})
+			run, err := g.run(context.Background(), head, tree, "package")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := run.Checks[0].Status; got != tc.status {
+				t.Errorf("got %s, want %s", got, tc.status)
+			}
+		})
 	}
 }
 

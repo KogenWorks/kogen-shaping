@@ -1,0 +1,165 @@
+package shape
+
+// Acceptance driver of static-gate-refuses-located-faults. The steps file compiles it into the shape
+// package's tests through a Go overlay. It shapes (or approves) one scripted package in a sample
+// repository whose one check is a script, both given as JSON in SGR_IN, and writes what it observed
+// as JSON to SGR_OUT.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+type sgrInput struct {
+	// Check is the script of the check: __STEP__ is the step file, __FEATURE__ the feature file.
+	Check string `json:"check"`
+	// Rounds are the lines each submission appends to the step file, one submission per entry. An
+	// unchanged resubmission of the last package follows them.
+	Rounds []string `json:"rounds"`
+	// Approve approves a package on disk whose step file ends with this line, instead of shaping.
+	Approve string `json:"approve"`
+}
+
+type sgrRound struct {
+	Outcome string   `json:"outcome"`
+	Status  string   `json:"status"`
+	Paths   []string `json:"paths"`
+}
+
+type sgrObservation struct {
+	Published bool       `json:"published"`
+	Error     string     `json:"error"`
+	Rounds    []sgrRound `json:"rounds"`
+	Feedback  []string   `json:"feedback"` // the answer to each submission
+	Progress  string     `json:"progress"`
+	StepFile  string     `json:"step_file"`
+	// With and Without count the runs of the check with and without the step file.
+	With    int `json:"with"`
+	Without int `json:"without"`
+}
+
+// sgrConfig is the project configuration with the one check, repo-check.
+const sgrConfig = "version: 1\ncommands:\n  checks:\n    - name: repo-check\n      run: 'sh check.sh'\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n"
+
+// sgrScript is the check script; it logs each run before the scripted lines.
+func sgrScript(in sgrInput, log, step, feature string) string {
+	body := strings.NewReplacer("__STEP__", step, "__FEATURE__", feature).Replace(in.Check)
+	return "#!/bin/sh\nif [ -f " + step + " ]; then echo with; else echo without; fi >> '" + log + "'\n" + body + "\n"
+}
+
+func sgrCounts(log string) (with, without int) {
+	b, _ := os.ReadFile(log)
+	for _, line := range strings.Split(string(b), "\n") {
+		switch line {
+		case "with":
+			with++
+		case "without":
+			without++
+		}
+	}
+	return with, without
+}
+
+func sgrError(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	if e, ok := sys.AsError(err); ok {
+		text += "\n" + strings.Join(e.Lines, "\n")
+	}
+	return text
+}
+
+func sgrShape(t *testing.T, in sgrInput) sgrObservation {
+	t.Helper()
+	const step = "features/steps/is-even__steps.js"
+	ids := []string{"s1", "s2", "s3"}[:len(in.Rounds)]
+	var steps []shpStep
+	for i, line := range in.Rounds {
+		files := shpFiles()
+		files["files"].([]any)[2] = map[string]any{"path": step, "content": shpSteps + "// " + line + "\n"}
+		steps = append(steps, shpSubmit(ids[i], files))
+	}
+	f := newShpFx(t, append(steps, shpAck("again"))...)
+	log := filepath.Join(f.Aux, "check-runs")
+	f.write("check.sh", sgrScript(in, log, step, ".kogen/intents/is-even/acceptance.feature"))
+	f.write(".kogen/project.yaml", sgrConfig)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "repo check")
+
+	exit, err := f.shape("Add calc.is_even(n). Non-integers raise TypeError.")
+	obs := sgrObservation{
+		Published: exit == 0 && err == nil && strings.Contains(f.Stdout.String(), "Next: kogen intent approve "+shpSlug),
+		Error:     sgrError(err), Rounds: []sgrRound{}, Feedback: make([]string, len(ids)), Progress: f.Stderr.String(), StepFile: step,
+	}
+	obs.With, obs.Without = sgrCounts(log)
+	for _, ev := range shpNamed(f.events(), "static_checks") {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run struct {
+			Outcome string     `json:"outcome"`
+			Checks  []sgrRound `json:"checks"`
+		}
+		if err := json.Unmarshal(b, &run); err != nil || len(run.Checks) != 1 {
+			t.Fatalf("static_checks event %s: %v, want one check", b, err)
+		}
+		round := run.Checks[0]
+		round.Outcome = run.Outcome
+		obs.Rounds = append(obs.Rounds, round)
+	}
+	for _, req := range f.Prov.requests() {
+		for i, id := range ids {
+			if out, ok := shpOutputs(req)[id]; ok && obs.Feedback[i] == "" {
+				obs.Feedback[i] = out
+			}
+		}
+	}
+	return obs
+}
+
+func sgrApprove(t *testing.T, in sgrInput) sgrObservation {
+	t.Helper()
+	const step = "features/steps/fixture_steps.js"
+	f := newApproveFx(t)
+	log := filepath.Join(f.Aux, "check-runs")
+	f.write("check.sh", sgrScript(in, log, step, ".kogen/intents/"+approveSlug+"/acceptance.feature"))
+	f.write(".kogen/project.yaml", sgrConfig)
+	f.git("add", "-A")
+	f.git("commit", "-qm", "repo check")
+	f.write(step, "// "+in.Approve+"\n")
+	if f.exists(".kogen/local/static-checks/" + approveSlug + ".json") {
+		t.Fatal("the sample package already has a recorded static result")
+	}
+	_, _, err := f.approve(ApproveInput{Hash: f.sha()})
+	obs := sgrObservation{Published: f.exists(".kogen/local/approvals/" + approveSlug + ".json"), Error: sgrError(err), StepFile: step}
+	obs.With, obs.Without = sgrCounts(log)
+	return obs
+}
+
+func TestStaticGateRefusesLocatedFaultsObservation(t *testing.T) {
+	var in sgrInput
+	if err := json.Unmarshal([]byte(os.Getenv("SGR_IN")), &in); err != nil {
+		t.Fatalf("SGR_IN: %v", err)
+	}
+	var obs sgrObservation
+	if in.Approve != "" {
+		obs = sgrApprove(t, in)
+	} else {
+		obs = sgrShape(t, in)
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(os.Getenv("SGR_OUT"), b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

@@ -155,7 +155,7 @@ func TestPPRKeepsFailing(t *testing.T) {
 }
 
 func TestPPRPreexisting(t *testing.T) {
-	check := "#!/bin/sh\necho run >> '__COUNT__'\necho 'repo-check: untouched tree failure'\nif [ -f features/steps/is-even__steps.js ]; then\n  echo 'features/steps/is-even__steps.js:1:1: also scanned'\nfi\nexit 1\n"
+	check := "#!/bin/sh\necho run >> '__COUNT__'\necho 'repo-check: untouched tree failure'\nif [ -f features/steps/is-even__steps.js ]; then\n  echo 'features/steps/is-even__steps.js: also scanned'\nfi\nexit 1\n"
 	steps := []shpStep{
 		shpSubmit("c1", pprFiles("")),
 		shpSubmit("c2", pprAck()),

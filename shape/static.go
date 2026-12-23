@@ -25,7 +25,8 @@ import (
 
 // The static gate: before a shaped package is published or approved, the repository's configured
 // checks (commands.checks) run unchanged in a fresh copy of the exact candidate, and a failure is
-// attributed to the shaped files only when it is theirs. A check that fails without them, or that
+// attributed to the shaped files only when it is theirs: it passes without them, or it fails both
+// ways and locates a shaped file only with them. Any other check that fails without them, or that
 // cannot run, leaves the shaped files unestablished by it; nothing is waived or approximated.
 
 const (
@@ -63,6 +64,8 @@ type staticCheck struct {
 	Reason string   `json:"reason,omitempty"`
 	Output string   `json:"output"`
 	Trace  string   `json:"trace"`
+	// BaseFails marks an attributable check that fails without the shaped files too.
+	BaseFails bool `json:"base_fails,omitempty"`
 	// WallMS is the wall time of the run of the check on the candidate in the copy; BaseWallMS is
 	// that of the base run when it executed in this gate run. Both are 0 when there was no such run.
 	WallMS     int64 `json:"wall_ms"`
@@ -232,6 +235,20 @@ func staticEntries(paths []string, output, trace string) []string {
 			}
 		}
 		entries = append(entries, entry)
+	}
+	return entries
+}
+
+// newlyLocated are the entries p:<line>[:<column>], in the order of paths, of those paths that
+// output locates and base does not, each with its first location in output.
+func newlyLocated(paths []string, output, base string) []string {
+	var entries []string
+	for _, p := range paths {
+		_, loc := occurrence(output, p)
+		_, baseLoc := occurrence(base, p)
+		if loc != "" && baseLoc == "" {
+			entries = append(entries, p+loc)
+		}
 	}
 	return entries
 }
@@ -929,20 +946,30 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			reusedMark = " (base result reused)"
 		}
 		_, baselineUnavailable := staticUnavailableReason(baseline)
-		attributable := baseline.Status == 0 && !baselineUnavailable
-		if !attributable {
+		var newly []string
+		if baseline.Status != 0 && !baselineUnavailable {
+			// The full outputs, both redacted as the stored base output is.
+			newly = newlyLocated(shapedPaths, g.redact.Redact(res.Output), g.redact.Redact(baseline.Output))
+		}
+		c.BaseFails = len(newly) > 0
+		if !c.BaseFails && (baseline.Status != 0 || baselineUnavailable) {
 			c.Status = staticPreexisting
 			c.Paths = staticEntries(namedPaths(others, res.Output), res.Output, "")
 			g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) without the shaped files too%s: pre-existing failure in %s; the shaped files are not established by this check", c.Name, res.Status, reusedMark, listOr(c.Paths, "(no path named)")))
 			return nil
 		}
 		c.Status = staticAttributable
-		c.Paths = staticEntries(namedPaths(shapedPaths, res.Output), res.Output, "")
+		suffix := ""
+		if c.BaseFails {
+			c.Paths, suffix = newly, "; it fails without the shaped files too"
+		} else {
+			c.Paths = staticEntries(namedPaths(shapedPaths, res.Output), res.Output, "")
+		}
 		listed := c.Paths
 		if len(listed) == 0 {
 			listed = shapedPaths
 		}
-		g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) because of the shaped files%s: %s", c.Name, res.Status, reusedMark, listOr(listed, "(not named by the check)")))
+		g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) because of the shaped files%s: %s%s", c.Name, res.Status, reusedMark, listOr(listed, "(not named by the check)"), suffix))
 		return nil
 	}
 
@@ -1214,6 +1241,9 @@ func (r *staticRun) refusal() (string, []string) {
 			files = r.filePaths()
 		}
 		problems = append(problems, fmt.Sprintf("- check %s: exit %d; files: %s; command: %s", c.Name, *c.Exit, listOr(files, "(not named by the check)"), c.Run))
+		if c.BaseFails {
+			problems = append(problems, "  This check fails without the shaped files too. Repair only what it reports in the files named here; its other failures are not yours.")
+		}
 		if strings.TrimSpace(c.Output) == "" {
 			problems = append(problems, "  | (no output)")
 			continue

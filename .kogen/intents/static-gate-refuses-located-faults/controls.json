@@ -1,0 +1,81 @@
+{
+  "correct": {
+    "files": {
+      "shape/static.go": {
+        "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -27,4 +27,6 @@\n // checks (commands.checks) run unchanged in a fresh copy of the exact candidate, and a failure is\n-// attributed to the shaped files only when it is theirs. A check that fails without them, or that\n-// cannot run, leaves the shaped files unestablished by it; nothing is waived or approximated.\n+// attributed to the shaped files only when it is theirs. A check that also fails without them is\n+// theirs only when its output locates a shaped file that the output without them does not locate.\n+// Any other check that fails without them, or that cannot run, leaves the shaped files\n+// unestablished by it; nothing is waived or approximated.\n \n@@ -46,2 +48,5 @@\n \tstaticCheckTimeout = 30 * time.Minute\n+\n+\t// staticBaseFailsToo follows the refusal line of a check that also fails without the shaped files.\n+\tstaticBaseFailsToo = \"  This check fails without the shaped files too. Repair only what it reports in the files named here; its other failures are not yours.\"\n )\n@@ -69,2 +74,4 @@\n \tBaseWallMS int64 `json:\"base_wall_ms\"`\n+\n+\tbaseFails bool // an attributable check that also fails without the shaped files\n }\n@@ -238,2 +245,18 @@\n \n+// newlyLocated are the entries of the paths that output locates and base does not, in the order of\n+// paths, each with its first location in output.\n+func newlyLocated(paths []string, output, base string) []string {\n+\tvar entries []string\n+\tfor _, p := range paths {\n+\t\t_, loc := occurrence(output, p)\n+\t\tif loc == \"\" {\n+\t\t\tcontinue\n+\t\t}\n+\t\tif _, before := occurrence(base, p); before == \"\" {\n+\t\t\tentries = append(entries, p+loc)\n+\t\t}\n+\t}\n+\treturn entries\n+}\n+\n // staticGateRunner runs the gate for one session and checkout.\n@@ -931,4 +954,11 @@\n \t\t_, baselineUnavailable := staticUnavailableReason(baseline)\n+\t\tvar located []string\n+\t\tif baseline.Status != 0 && !baselineUnavailable {\n+\t\t\t// A stored base output is redacted, so both are compared redacted: a fresh and a stored\n+\t\t\t// base result give the same verdict.\n+\t\t\tlocated = newlyLocated(shapedPaths, g.redact.Redact(res.Output), g.redact.Redact(baseline.Output))\n+\t\t}\n+\t\tc.baseFails = len(located) > 0\n \t\tattributable := baseline.Status == 0 && !baselineUnavailable\n-\t\tif !attributable {\n+\t\tif !attributable && !c.baseFails {\n \t\t\tc.Status = staticPreexisting\n@@ -940,2 +970,6 @@\n \t\tc.Paths = staticEntries(namedPaths(shapedPaths, res.Output), res.Output, \"\")\n+\t\talso := \"\"\n+\t\tif c.baseFails {\n+\t\t\tc.Paths, also = located, \"; it fails without the shaped files too\"\n+\t\t}\n \t\tlisted := c.Paths\n@@ -944,3 +978,3 @@\n \t\t}\n-\t\tg.judged(fmt.Sprintf(\"kogen: static check %s failed (exit %d) because of the shaped files%s: %s\", c.Name, res.Status, reusedMark, listOr(listed, \"(not named by the check)\")))\n+\t\tg.judged(fmt.Sprintf(\"kogen: static check %s failed (exit %d) because of the shaped files%s: %s%s\", c.Name, res.Status, reusedMark, listOr(listed, \"(not named by the check)\"), also))\n \t\treturn nil\n@@ -1216,2 +1250,5 @@\n \t\tproblems = append(problems, fmt.Sprintf(\"- check %s: exit %d; files: %s; command: %s\", c.Name, *c.Exit, listOr(files, \"(not named by the check)\"), c.Run))\n+\t\tif c.baseFails {\n+\t\t\tproblems = append(problems, staticBaseFailsToo)\n+\t\t}\n \t\tif strings.TrimSpace(c.Output) == \"\" {\n"
+      }
+    }
+  },
+  "wrong": [
+    {
+      "name": "the refusal does not say that the check also fails without the package",
+      "scenario": "A step file located only with the package refuses it",
+      "step": "And static-gate-refuses-located-faults: the answer to round 1 contains these lines together",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -48,5 +48,2 @@\n \tstaticCheckTimeout = 30 * time.Minute\n-\n-\t// staticBaseFailsToo follows the refusal line of a check that also fails without the shaped files.\n-\tstaticBaseFailsToo = \"  This check fails without the shaped files too. Repair only what it reports in the files named here; its other failures are not yours.\"\n )\n@@ -1250,5 +1247,2 @@\n \t\tproblems = append(problems, fmt.Sprintf(\"- check %s: exit %d; files: %s; command: %s\", c.Name, *c.Exit, listOr(files, \"(not named by the check)\"), c.Run))\n-\t\tif c.baseFails {\n-\t\t\tproblems = append(problems, staticBaseFailsToo)\n-\t\t}\n \t\tif strings.TrimSpace(c.Output) == \"\" {\n"
+        }
+      }
+    },
+    {
+      "name": "every failure of the check with the package is attributed to it",
+      "scenario": "The repaired package is published although the check still fails",
+      "step": "And static-gate-refuses-located-faults: round 2 records the check as \"preexisting\" with the outcome \"unknown\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -959,2 +959,5 @@\n \t\t\tlocated = newlyLocated(shapedPaths, g.redact.Redact(res.Output), g.redact.Redact(baseline.Output))\n+\t\t\tif len(located) == 0 {\n+\t\t\t\tlocated = shapedPaths\n+\t\t\t}\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "a stored base result is not compared",
+      "scenario": "A second faulty round is refused from the stored base result",
+      "step": "Then static-gate-refuses-located-faults: round 2 records the check as \"attributable\" with the outcome \"refused\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -955,3 +955,3 @@\n \t\tvar located []string\n-\t\tif baseline.Status != 0 && !baselineUnavailable {\n+\t\tif baseline.Status != 0 && !baselineUnavailable && !baseReused {\n \t\t\t// A stored base output is redacted, so both are compared redacted: a fresh and a stored\n"
+        }
+      }
+    },
+    {
+      "name": "the shortened outputs are compared",
+      "scenario": "Only newly located files are listed, from the full outputs",
+      "step": "Then static-gate-refuses-located-faults: round 1 records the check as \"attributable\" with the outcome \"refused\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -958,3 +958,3 @@\n \t\t\t// base result give the same verdict.\n-\t\t\tlocated = newlyLocated(shapedPaths, g.redact.Redact(res.Output), g.redact.Redact(baseline.Output))\n+\t\t\tlocated = newlyLocated(shapedPaths, g.bounded(res.Output), g.bounded(baseline.Output))\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "a file named without a line number is attributed",
+      "scenario": "A step file named without a line number does not refuse the package",
+      "step": "Then static-gate-refuses-located-faults: round 1 records the check as \"preexisting\" with the outcome \"unknown\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -250,4 +250,4 @@\n \tfor _, p := range paths {\n-\t\t_, loc := occurrence(output, p)\n-\t\tif loc == \"\" {\n+\t\tnamed, loc := occurrence(output, p)\n+\t\tif !named {\n \t\t\tcontinue\n"
+        }
+      }
+    },
+    {
+      "name": "locations of the run without the package are ignored",
+      "scenario": "A step file located with and without the package does not refuse it",
+      "step": "Then static-gate-refuses-located-faults: round 1 records the check as \"preexisting\" with the outcome \"unknown\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -958,3 +958,3 @@\n \t\t\t// base result give the same verdict.\n-\t\t\tlocated = newlyLocated(shapedPaths, g.redact.Redact(res.Output), g.redact.Redact(baseline.Output))\n+\t\t\tlocated = newlyLocated(shapedPaths, g.redact.Redact(res.Output), \"\")\n \t\t}\n"
+        }
+      }
+    },
+    {
+      "name": "a run without the package that exited 127 is compared",
+      "scenario": "A check that cannot run without the step file is not compared",
+      "step": "Then static-gate-refuses-located-faults: round 1 records the check as \"preexisting\" with the outcome \"unknown\"",
+      "files": {
+        "shape/static.go": {
+          "patch": "--- a/shape/static.go\n+++ b/shape/static.go\n@@ -955,3 +955,3 @@\n \t\tvar located []string\n-\t\tif baseline.Status != 0 && !baselineUnavailable {\n+\t\tif baseline.Status != 0 && !baseline.TimedOut {\n \t\t\t// A stored base output is redacted, so both are compared redacted: a fresh and a stored\n"
+        }
+      }
+    }
+  ]
+}
