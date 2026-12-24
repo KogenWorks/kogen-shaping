@@ -1,0 +1,174 @@
+package shape
+
+import (
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+// srilObs is what one scripted shaping left behind; the step file makes every assertion.
+type srilObs struct {
+	Exit   int    `json:"exit"`
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+	// Made is whether the scripted round really made its repository.
+	Made      bool     `json:"made"`
+	Published []string `json:"published"` // package and certification paths that exist afterwards
+	Removed   []string `json:"removed"`   // paths named by the removal events
+	// Present tells whether the folder of the round's repository exists after the shaping.
+	Present map[string]bool `json:"present"`
+	// Before and After are the entries of each watched folder before and after the shaping.
+	Before map[string]map[string]string `json:"before"`
+	After  map[string]map[string]string `json:"after"`
+}
+
+// srilFiles is every entry below dir, by relative path: a file's content, "folder" or a link's
+// target. A missing dir is nil.
+func srilFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		return nil
+	}
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir():
+			out[rel] = "folder"
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(p)
+			out[rel] = "link to " + target
+			return err
+		default:
+			data, err := os.ReadFile(p)
+			out[rel] = "file " + string(data)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestSRILObserve(t *testing.T) {
+	f := newShpFx(t)
+	at := func(rel string) string { return filepath.Join(f.Root, rel) }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitIn := func(dir string) {
+		t.Helper()
+		f.git("-C", dir, "add", "-A")
+		f.git("-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "nested")
+	}
+	watch := map[string]string{} // name in the observation to folder
+	var repo string              // the folder the round runs git init in
+	var fill func()              // what the round adds to it
+	switch mode := os.Getenv("SRIL_CASE"); mode {
+	case "root":
+		repo = "scratch-copy"
+	case "deep":
+		repo = "tmp/try/repo"
+		fill = func() {
+			f.write("tmp/try/repo/committed.txt", "committed\n")
+			commitIn(repo)
+			f.write("tmp/try/repo/read-only.txt", "read only\n")
+			must(os.Chmod(at("tmp/try/repo/read-only.txt"), 0o400))
+		}
+	case "older-repository":
+		f.git("init", "-q", "old-copy")
+		f.write("old-copy/kept.txt", "kept\n")
+		commitIn("old-copy")
+		watch["old-copy"] = at("old-copy")
+		repo = "scratch-copy"
+	case "notes":
+		f.write("notes/todo.txt", "keep me\n")
+		watch["notes"] = at("notes")
+		repo = "notes"
+	case "cache":
+		f.write(".gitignore", ".kogen/local/\n*.log\n")
+		f.git("add", ".gitignore")
+		f.write("cache/run.log", "ignored but kept\n")
+		watch["cache"] = at("cache")
+		repo = "cache"
+	case "spare":
+		must(os.Mkdir(at("spare"), 0o755))
+		watch["spare"] = at("spare")
+		repo = "spare"
+	case "symlink":
+		outside := t.TempDir()
+		must(os.MkdirAll(filepath.Join(outside, "sub"), 0o755))
+		must(os.WriteFile(filepath.Join(outside, "top.txt"), []byte("outside\n"), 0o644))
+		must(os.WriteFile(filepath.Join(outside, "sub", "deep.txt"), []byte("deeper\n"), 0o644))
+		watch["outside"] = outside
+		repo = "scratch-copy"
+		fill = func() { must(os.Symlink(outside, at("scratch-copy/outside-link"))) }
+	case "locked":
+		repo = "scratch-copy"
+		fill = func() {
+			f.write("scratch-copy/locked/file.txt", "held\n")
+			must(os.Chmod(at("scratch-copy/locked"), 0o500))
+			t.Cleanup(func() { os.Chmod(at("scratch-copy/locked"), 0o700) })
+		}
+	default:
+		t.Fatalf("unknown case %q", mode)
+	}
+	f.useExternalShape()
+
+	o := srilObs{Present: map[string]bool{}, Before: map[string]map[string]string{}, After: map[string]map[string]string{}}
+	for name, dir := range watch {
+		o.Before[name] = srilFiles(t, dir)
+	}
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		func(n int, root string) (executor.RoundResult, error) {
+			f.git("init", "-q", repo)
+			if fill != nil {
+				fill()
+			}
+			o.Made = f.exists(repo + "/.git")
+			return result(shpFiles())(n, root)
+		}, result(shpFiles())}}
+	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+	o.Exit = exit
+	if err != nil {
+		o.Error = err.Error()
+		if se, ok := sys.AsError(err); ok {
+			o.Reason, o.Error = se.Reason, se.Render()
+		}
+	}
+	for name, dir := range watch {
+		o.After[name] = srilFiles(t, dir)
+	}
+	for _, p := range []string{".kogen/intents/is-even/intent.md", ".kogen/intents/is-even/acceptance.feature", "features/steps/is-even__steps.js", ".kogen/local/provenance/is-even/current.json", ".kogen/local/readiness/is-even.json"} {
+		if f.exists(p) {
+			o.Published = append(o.Published, p)
+		}
+	}
+	for _, ev := range shpNamed(f.events(), "shape_untracked_removed") {
+		paths, _ := ev["paths"].([]any)
+		for _, p := range paths {
+			s, _ := p.(string)
+			o.Removed = append(o.Removed, s)
+		}
+	}
+	o.Present[repo] = f.exists(repo)
+	data, err := json.Marshal(o)
+	must(err)
+	must(os.WriteFile(os.Getenv("SRIL_OUT"), data, 0o600))
+}

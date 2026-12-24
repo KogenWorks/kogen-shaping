@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -211,10 +213,14 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 		}
 	}()
 	var before identity
+	var folders checkoutFolders
 	var err error
 	checking(func() {
 		if err = x.comparePin(); err == nil {
 			before, err = checkoutIdentity(x.repo, x.root)
+		}
+		if err == nil {
+			folders, err = readFolders(x.root)
 		}
 		if err == nil && x.evidence != nil {
 			err = x.evidence.reverify()
@@ -246,7 +252,7 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 				return
 			}
 		}
-		err = x.afterRound(before, res)
+		err = x.afterRound(before, folders, res)
 	})
 	// Retain measured work even when the protocol or checkout check
 	// rejects this round. Neither a failed claim nor its output is accepted.
@@ -277,8 +283,8 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 }
 
 // afterRound compares the Git execution state, then the checkout, raw index and HEAD, with what
-// they were before the round, removing the untracked files the round created.
-func (x *extSession) afterRound(before identity, res executor.RoundResult) error {
+// they were before the round, removing the untracked files and new repositories the round created.
+func (x *extSession) afterRound(before identity, folders checkoutFolders, res executor.RoundResult) error {
 	// Before any Git command that could obey a newly selected hook, filter or monitor.
 	if err := x.comparePin(); err != nil {
 		return err
@@ -298,8 +304,14 @@ func (x *extSession) afterRound(before identity, res executor.RoundResult) error
 	sort.Strings(created)
 	var failed []string
 	for _, p := range created {
-		if err := os.Remove(filepath.Join(x.root, p)); err != nil {
-			failed = append(failed, p)
+		full, remove := filepath.Join(x.root, p), os.Remove
+		// Git lists an untracked repository as its folder with a trailing slash. Only a folder
+		// that was not there before the round is removed with its contents.
+		if strings.HasSuffix(p, "/") && folders.isNew(full, p) {
+			remove = os.RemoveAll
+		}
+		if err := remove(full); err != nil {
+			failed = append(failed, p+" ("+err.Error()+")")
 		}
 		delete(after.files, p)
 	}
@@ -421,6 +433,84 @@ func blocksText(blocks []any) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// ---- the folders before a round ----
+
+// checkoutFolders is every folder of the checkout before a round, ignored and empty ones
+// included.
+type checkoutFolders struct {
+	seen     []seenFolder
+	unlisted []string // slash-separated paths of the folders that could not be listed
+}
+
+type seenFolder struct {
+	info    fs.FileInfo
+	path    string   // slash-separated, in the checkout
+	holds   []string // names of its entries
+	partial bool     // it could not be listed, so holds is incomplete
+}
+
+// readFolders reads them from the file system, following root if it is a symlink and no symlink
+// below it. A folder that cannot be listed is not an error.
+func readFolders(root string) (checkoutFolders, error) {
+	var f checkoutFolders
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return f, err
+	}
+	index := map[string]int{} // path to position in seen
+	err = filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+		if d == nil {
+			return err
+		}
+		rel, rerr := filepath.Rel(base, p)
+		if rerr != nil {
+			return rerr
+		}
+		rel = filepath.ToSlash(rel)
+		if err != nil {
+			f.unlisted = append(f.unlisted, rel)
+			if i, ok := index[rel]; ok {
+				f.seen[i].partial = true
+			}
+			return nil
+		}
+		if i, ok := index[path.Dir(rel)]; ok && rel != "." {
+			f.seen[i].holds = append(f.seen[i].holds, d.Name())
+		}
+		if d.IsDir() {
+			if info, ierr := d.Info(); ierr == nil {
+				index[rel] = len(f.seen)
+				f.seen = append(f.seen, seenFolder{info: info, path: rel})
+			} else {
+				f.unlisted = append(f.unlisted, path.Dir(rel))
+			}
+		}
+		return nil
+	})
+	return f, err
+}
+
+// isNew reports whether the folder at full, rel in the checkout, was not there before the round
+// and is not below a folder that could not be listed. It was there if a folder seen then has its
+// file identity and either its path or, when renamed, still one of its entries: a file system may
+// give a removed folder's identity to the next new one.
+func (f checkoutFolders) isNew(full, rel string) bool {
+	rel = strings.TrimSuffix(rel, "/")
+	for _, u := range f.unlisted {
+		if u == "." || strings.HasPrefix(rel, u+"/") {
+			return false
+		}
+	}
+	now, err := os.Lstat(full)
+	holds := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(full, name))
+		return err == nil
+	}
+	return err == nil && !slices.ContainsFunc(f.seen, func(old seenFolder) bool {
+		return os.SameFile(old.info, now) && (old.path == rel || old.partial || slices.ContainsFunc(old.holds, holds))
+	})
 }
 
 // ---- the checkout identity ----

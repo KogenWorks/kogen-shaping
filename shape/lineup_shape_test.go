@@ -617,6 +617,159 @@ func TestClaudeLineupShapeCheckoutGuard(t *testing.T) {
 		shapeAbsent(t, f)
 	})
 
+	// A round may leave a Git repository behind, which Git lists as one folder.
+	gitInit := func(f *shpFx, dir string) { f.git("init", "-q", dir) }
+	for _, tc := range []struct {
+		name    string
+		before  func(t *testing.T, f *shpFx) // the checkout before the round
+		round   func(t *testing.T, f *shpFx) // what the round leaves
+		removed string                       // the event paths; empty when the round stops
+		gone    []string
+		kept    []string
+		stop    []string // what the stop shows
+	}{
+		{name: "new repositories at the root and two folders down are removed with their files",
+			round: func(t *testing.T, f *shpFx) {
+				gitInit(f, "scratch-copy")
+				gitInit(f, "tmp/try/repo")
+				f.write("tmp/try/repo/note.txt", "note\n")
+			},
+			removed: "[scratch-copy/ tmp/try/repo/]", gone: []string{"scratch-copy", "tmp/try/repo"}, kept: []string{"tmp/try"}},
+		{name: "a new repository is removed beside an older one",
+			before: func(t *testing.T, f *shpFx) {
+				gitInit(f, "old-copy")
+				f.write("old-copy/kept.txt", "kept\n")
+				f.git("-C", "old-copy", "add", "-A")
+				f.git("-C", "old-copy", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "nested")
+			},
+			round:   func(t *testing.T, f *shpFx) { gitInit(f, "scratch-copy") },
+			removed: "[scratch-copy/]", gone: []string{"scratch-copy"}, kept: []string{"old-copy/.git", "old-copy/kept.txt"}},
+		{name: "a symlink in a new repository is removed as a link",
+			before: func(t *testing.T, f *shpFx) {
+				f.write(".gitignore", ".kogen/local/\ntarget/\n")
+				f.git("add", ".gitignore")
+				f.write("target/kept.txt", "kept\n")
+			},
+			round: func(t *testing.T, f *shpFx) {
+				gitInit(f, "scratch-copy")
+				if err := os.Symlink(filepath.Join(f.Root, "target"), filepath.Join(f.Root, "scratch-copy/link")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			removed: "[scratch-copy/]", gone: []string{"scratch-copy"}, kept: []string{"target/kept.txt"}},
+		// ext4 gives a removed folder's inode number to the next folder made.
+		{name: "a new repository is removed after the round removed an older folder",
+			before: func(t *testing.T, f *shpFx) {
+				f.write(".gitignore", ".kogen/local/\n*.log\n")
+				f.git("add", ".gitignore")
+				f.write("cache/run.log", "ignored\n")
+			},
+			round: func(t *testing.T, f *shpFx) {
+				if err := os.RemoveAll(filepath.Join(f.Root, "cache")); err != nil {
+					t.Fatal(err)
+				}
+				gitInit(f, "scratch-copy")
+			},
+			removed: "[scratch-copy/]", gone: []string{"scratch-copy"}},
+		{name: "an older folder with an untracked file keeps it",
+			before: func(t *testing.T, f *shpFx) { f.write("notes/todo.txt", "keep me\n") },
+			round:  func(t *testing.T, f *shpFx) { gitInit(f, "notes") },
+			kept:   []string{"notes/todo.txt", "notes/.git"}, stop: []string{"notes/"}},
+		{name: "an older folder with only an ignored file keeps it",
+			before: func(t *testing.T, f *shpFx) {
+				f.write(".gitignore", ".kogen/local/\n*.log\n")
+				f.git("add", ".gitignore")
+				f.write("cache/run.log", "ignored\n")
+			},
+			round: func(t *testing.T, f *shpFx) { gitInit(f, "cache") },
+			kept:  []string{"cache/run.log", "cache/.git"}, stop: []string{"cache/"}},
+		{name: "an older empty folder stays",
+			before: func(t *testing.T, f *shpFx) {
+				if err := os.Mkdir(filepath.Join(f.Root, "spare"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			round: func(t *testing.T, f *shpFx) { gitInit(f, "spare") },
+			kept:  []string{"spare/.git"}, stop: []string{"spare/"}},
+		{name: "a renamed older folder keeps what it held",
+			before: func(t *testing.T, f *shpFx) {
+				f.write(".gitignore", ".kogen/local/\n*.log\n")
+				f.git("add", ".gitignore")
+				f.write("cache/run.log", "ignored\n")
+			},
+			round: func(t *testing.T, f *shpFx) {
+				if err := os.Rename(filepath.Join(f.Root, "cache"), filepath.Join(f.Root, "moved")); err != nil {
+					t.Fatal(err)
+				}
+				gitInit(f, "moved")
+			},
+			kept: []string{"moved/run.log"}, stop: []string{"moved/"}},
+		{name: "a folder below one that could not be listed is not new",
+			before: func(t *testing.T, f *shpFx) {
+				f.write("closed/inner/todo.txt", "keep me\n")
+				dir := filepath.Join(f.Root, "closed")
+				os.Chmod(dir, 0o100)
+				t.Cleanup(func() { os.Chmod(dir, 0o700) })
+			},
+			round: func(t *testing.T, f *shpFx) {
+				os.Chmod(filepath.Join(f.Root, "closed"), 0o700)
+				gitInit(f, "closed/inner")
+			},
+			kept: []string{"closed/inner/todo.txt"}, stop: []string{"closed/inner/"}},
+		{name: "a new repository that cannot be removed shows the system's error",
+			round: func(t *testing.T, f *shpFx) {
+				gitInit(f, "scratch-copy")
+				f.write("scratch-copy/locked/file.txt", "held\n")
+				dir := filepath.Join(f.Root, "scratch-copy/locked")
+				os.Chmod(dir, 0o500)
+				t.Cleanup(func() { os.Chmod(dir, 0o700) })
+			},
+			kept: []string{"scratch-copy/locked/file.txt"}, stop: []string{"scratch-copy/", "permission denied"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parallel(t)
+			f := newShpFx(t)
+			if tc.before != nil {
+				tc.before(t, f)
+			}
+			f.useExternalShape()
+			x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+				func(n int, root string) (executor.RoundResult, error) {
+					tc.round(t, f)
+					return result(shpFiles())(n, root)
+				}, result(shpFiles())}}
+			exit, err := f.shapeWith(x, "Add calc.is_even(n).")
+			if tc.removed != "" {
+				if err != nil || exit != 0 {
+					t.Fatalf("got exit %d err %v, want exit 0", exit, err)
+				}
+				ev := shpNamed(f.events(), "shape_untracked_removed")
+				if len(ev) != 1 || fmt.Sprint(ev[0]["paths"]) != tc.removed {
+					t.Fatalf("got removal events %v, want paths %s", ev, tc.removed)
+				}
+			} else {
+				se, ok := sys.AsError(err)
+				if !ok || se.Class != "candidate" || se.Reason != "shape_untracked_remove_failed" {
+					t.Fatalf("got error %v, want shape_untracked_remove_failed", err)
+				}
+				for _, want := range tc.stop {
+					shpContains(t, "stop", se.Render(), want)
+				}
+				shapeAbsent(t, f)
+			}
+			for _, p := range tc.gone {
+				if f.exists(p) {
+					t.Fatalf("got %s still there, want it removed", p)
+				}
+			}
+			for _, p := range tc.kept {
+				if !f.exists(p) {
+					t.Fatalf("got %s removed, want it kept", p)
+				}
+			}
+		})
+	}
+
 	t.Run("kogen's own run evidence is not a checkout edit", func(t *testing.T) {
 		parallel(t)
 		f := newShpFx(t)
