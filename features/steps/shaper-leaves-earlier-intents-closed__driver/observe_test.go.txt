@@ -1,0 +1,149 @@
+package shape
+
+import (
+	"encoding/json"
+	"errors"
+	"math/big"
+	"os"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+)
+
+const (
+	sleicIntent  = ".kogen/intents/print-greeting/intent.md"
+	sleicFeature = ".kogen/intents/print-greeting/acceptance.feature"
+	sleicStep    = "features/steps/print-greeting__steps.js"
+)
+
+type sleicObs struct {
+	Prefix             string `json:"prefix"`
+	ExternalPrompt     string `json:"external_prompt"`
+	ShaperInstructions string `json:"shaper_instructions"`
+	NativeInstructions string `json:"native_instructions"`
+	NativeBody         string `json:"native_body"`
+	RefinePrompt       string `json:"refine_prompt"`
+	ByFolder           string `json:"by_folder"`
+	ByFile             string `json:"by_file"`
+	ByStep             string `json:"by_step"`
+	ByPartial          string `json:"by_partial"`
+	AnswerNamed        string `json:"answer_named"`
+	AnswerUnnamed      string `json:"answer_unnamed"`
+}
+
+func sleicProject(t *testing.T) *shpFx {
+	t.Helper()
+	f := newShpFx(t)
+	f.write(sleicIntent, "# Print greeting\n\nSlug: print-greeting\nModel: not applicable — test\nAcceptance:\n- "+sleicFeature+"\n- "+sleicStep+"\n\nPrint hello.\n\n## Decisions\n- Print hello. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Prints hello: scenario (scenario)\n\n## Feasibility\n- none\n")
+	f.write(sleicFeature, "Feature: Print greeting\n  Scenario: Prints hello\n    Then print-greeting: the program prints \"hello\"\n")
+	f.write(sleicStep, "const { Then } = require('@cucumber/cucumber');\nThen('print-greeting: the program prints {string}', function () {});\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier Intent print-greeting")
+	return f
+}
+
+func sleicExternalPrompt(t *testing.T, req string) string {
+	t.Helper()
+	f := sleicProject(t)
+	f.useExternalShape()
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		func(int, string) (executor.RoundResult, error) {
+			return executor.RoundResult{}, errors.New("prompt observed")
+		},
+	}}
+	f.shapeWith(x, req)
+	if len(x.starts) == 0 {
+		t.Fatalf("external shape for %q: got no session; stderr: %s", req, f.Stderr)
+	}
+	return x.starts[0].Brief.Stable
+}
+
+func sleicAfterAnswer(t *testing.T, answer string) string {
+	t.Helper()
+	f := sleicProject(t)
+	f.useExternalShape()
+	const (
+		lineA = "Print goodbye instead of hello."
+		lineB = "Keep the greeting unchanged."
+		req   = lineA + "\n" + lineB
+	)
+	conflicts := map[string]any{
+		"request_conflicts": []any{
+			map[string]any{
+				"request_quotes": []any{lineA, lineB},
+				"why":            "cannot both change and keep the greeting",
+				"question":       "Which greeting should the program print?",
+				"options":        []any{"Print goodbye", "Keep hello"},
+			},
+		},
+	}
+	stop := func(int, string) (executor.RoundResult, error) {
+		return executor.RoundResult{}, errors.New("prompt observed")
+	}
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(conflicts), stop}}
+	exit, err := f.shapeWith(x, req)
+	if err != nil || exit != 5 {
+		t.Fatalf("question round: got exit %d, err %v, want exit 5", exit, err)
+	}
+	f.shapeWith(x, answer)
+	if len(x.starts) < 2 {
+		t.Fatalf("after answer %q: got %d sessions, want 2; stderr: %s", answer, len(x.starts), f.Stderr)
+	}
+	return x.starts[1].Brief.Stable
+}
+
+func TestSLEICObserve(t *testing.T) {
+	o := sleicObs{
+		Prefix: ShaperInstructions() + "\n\n" + externalBriefMinutes(big.NewInt(15)) + "\n\n",
+	}
+	switch mode := os.Getenv("SLEIC_MODE"); mode {
+	case "default":
+		const req = "Print goodbye instead of hello."
+		o.ExternalPrompt = sleicExternalPrompt(t, req)
+		o.ShaperInstructions = ShaperInstructions()
+
+		nf := sleicProject(t)
+		nf.shape(req)
+		reqs := nf.Prov.requests()
+		if len(reqs) == 0 {
+			t.Fatalf("native shape: got no request; stderr: %s", nf.Stderr)
+		}
+		o.NativeInstructions, _ = reqs[0]["instructions"].(string)
+		input, _ := reqs[0]["input"].([]any)
+		if len(input) == 0 {
+			t.Fatalf("native shape: got empty input")
+		}
+		first, _ := input[0].(map[string]any)
+		blocks, _ := first["content"].([]any)
+		o.NativeBody = blocksText(blocks)
+
+		rf := newRefFx(t, refOpts{approved: true, external: true})
+		rx := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+			func(int, string) (executor.RoundResult, error) {
+				return executor.RoundResult{}, errors.New("refine prompt observed")
+			},
+		}}
+		rf.refineWith(rx, rf.hash0)
+		if len(rx.starts) == 0 {
+			t.Fatalf("external refine: got no session; stderr: %s", rf.Stderr)
+		}
+		o.RefinePrompt = rx.starts[0].Brief.Stable
+	case "named-request":
+		o.ByFolder = sleicExternalPrompt(t, "Print goodbye instead of hello and update print-greeting.")
+		o.ByFile = sleicExternalPrompt(t, "Print goodbye instead of hello and update "+sleicFeature+".")
+		o.ByStep = sleicExternalPrompt(t, "Print goodbye instead of hello and update "+sleicStep+".")
+		o.ByPartial = sleicExternalPrompt(t, "Print goodbye instead of hello for print-greeting-v2.")
+	case "answers":
+		o.AnswerNamed = sleicAfterAnswer(t, "1: Update print-greeting")
+		o.AnswerUnnamed = sleicAfterAnswer(t, "1: Print goodbye")
+	default:
+		t.Fatalf("unknown SLEIC_MODE %q", mode)
+	}
+	data, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SLEIC_OUT"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

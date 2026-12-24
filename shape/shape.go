@@ -1184,7 +1184,16 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		capture = &pinned
 	}
 	var knowledgeDigest string
-	blocks, err := contextBlocks(promptInput{knowledgeDigest: &knowledgeDigest, root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence,
+	// Only an external session leaves earlier Intents closed.
+	closeEarlier := false
+	if sh.ext != nil {
+		named, err := namesEarlierIntent(sh.root, sh.slug, st.Request, st.Rounds)
+		if err != nil {
+			return 0, err
+		}
+		closeEarlier = !named
+	}
+	blocks, err := contextBlocks(promptInput{closeEarlier: closeEarlier, knowledgeDigest: &knowledgeDigest, root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence,
 		head: nav["revision"].(map[string]any)["head"].(string), inputs: capture})
 	if err != nil {
 		return 0, err
@@ -1224,7 +1233,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	var usageLine string
 	if sh.ext != nil {
 		var x *extSession
-		res, x, err = sh.converseExternal(ctx, blocks, st, knowledgeDigest)
+		res, x, err = sh.converseExternal(ctx, blocks, st, knowledgeDigest, closeEarlier)
 		if x != nil {
 			usageLine = sh.externalUsageLine(x.rounds, time.Since(t0))
 		}
@@ -1673,9 +1682,13 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 // final structured result is the existing `submit` payload, routed through the same submission
 // rules, and Kogen's actual feedback returns to the same session, previewed on stderr before
 // the next round is announced. Invalid submissions in a row end it like the native shaper.
-func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state, knowledgeDigest string) (outcome, *extSession, error) {
+func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state, knowledgeDigest string, closeEarlier bool) (outcome, *extSession, error) {
 	sh.externalReads = make(map[string]bool)
-	stable := sh.withRules(ShaperInstructions()) + "\n\n" + externalBriefMinutes(sh.budgetValue()) + "\n\n" + blocksText(blocks)
+	instructions := ShaperInstructions()
+	if closeEarlier {
+		instructions = closedShaperInstructions()
+	}
+	stable := sh.withRules(instructions) + "\n\n" + externalBriefMinutes(sh.budgetValue()) + "\n\n" + blocksText(blocks)
 	guidance := ContentHash([]byte(sh.withRules(ShaperInstructions()) + "\x00" + knowledgeDigest))
 	ex := sh.ext
 	// Without a saved conversation, which only a restartable question reaches, the brief carries
