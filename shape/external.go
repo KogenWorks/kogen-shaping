@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -91,8 +92,10 @@ type extSession struct {
 	ackGranted bool
 	// apiTotal is the last cumulative model time the session reported: Claude Code counts a
 	// resumed session's API time from its first round, so a round's own time is the difference.
-	apiTotal    int64
-	lastModelMS int64
+	apiTotal int64
+	// lastModelMS is the last round's model time, or its measured span when lastModelUnknown.
+	lastModelMS      int64
+	lastModelUnknown bool
 	// evidence is the verified evidence manifest bound to the run; nil without one. The bundle
 	// is verified again around every round, before that round's result is used.
 	evidence *evidenceAttachment
@@ -225,6 +228,13 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 		if err == nil && x.evidence != nil {
 			err = x.evidence.reverify()
 		}
+		// The session directory is kept per slug, so an earlier session may have left this
+		// round's stream. Without it, only what this round writes is read.
+		if err == nil {
+			if err = os.Remove(roundStream(x.dir, x.rounds+1)); errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+		}
 	})
 	if err != nil {
 		return executor.RoundResult{}, err
@@ -242,6 +252,7 @@ func (x *extSession) round(ctx context.Context, feedback string) (executor.Round
 	} else {
 		x.lastModelMS = ended - started
 	}
+	x.lastModelUnknown = model == nil
 	if main {
 		x.ev.ShaperRound(started, ended, model)
 	}
@@ -343,11 +354,16 @@ func (x *extSession) ownModelMS(total *int64) *int64 {
 	return &own
 }
 
+// roundStream is the raw stream of round n of the session in dir.
+func roundStream(dir string, n int) string {
+	return filepath.Join(dir, fmt.Sprintf("round-%d.jsonl", n))
+}
+
 // roundModelMS is the model time Claude Code reports for round n of the session in dir: the
-// duration_api_ms of the last result line of the retained raw stream round-<n>.jsonl. It is nil
+// duration_api_ms of the last result line of the round's retained raw stream. It is nil
 // when the file is missing or unreadable or has no such line; it is never estimated.
 func roundModelMS(dir string, n int) *int64 {
-	data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("round-%d.jsonl", n)))
+	data, err := os.ReadFile(roundStream(dir, n))
 	if err != nil {
 		return nil
 	}

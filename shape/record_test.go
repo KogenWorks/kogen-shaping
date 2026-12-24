@@ -240,7 +240,7 @@ func TestRecordRegressions(t *testing.T) {
 			t.Fatal(err)
 		}
 		ev.AttachRecord(w, "shape")
-		emitRound(ev, 1, 10, 4, 6, []map[string]any{{"name": "static", "result": "passed", "wall_ms": 6}}, "")
+		emitRound(ev, 1, 4, 6, false, []map[string]any{{"name": "static", "result": "passed", "wall_ms": 6}}, "")
 		if err := w.Close(record.Outcome{Outcome: "ready"}); err != nil {
 			t.Fatal(err)
 		}

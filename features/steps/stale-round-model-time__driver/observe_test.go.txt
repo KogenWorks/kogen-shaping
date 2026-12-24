@@ -1,0 +1,62 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+)
+
+// TestStaleRoundModelTimeObservation shapes once with a scripted executor over a main session
+// directory that already holds an earlier session's raw stream, and writes what was recorded to
+// SRMT_OUT. With SRMT_OWN_MS set the round writes that stream itself; otherwise it writes none.
+func TestStaleRoundModelTimeObservation(t *testing.T) {
+	f := newShpFx(t)
+	f.useExternalShape()
+	dir := filepath.Join(f.Root, ".kogen/local/shaping", shpSlug, "executor-shape")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := os.Getenv("SRMT_NAME")
+	write := func(ms string) error {
+		return os.WriteFile(filepath.Join(dir, name), []byte(`{"type":"result","duration_api_ms":`+ms+"}\n"), 0o600)
+	}
+	if err := write(os.Getenv("SRMT_STALE_MS")); err != nil {
+		t.Fatal(err)
+	}
+	shaper := func(n int, root string) (executor.RoundResult, error) {
+		if own := os.Getenv("SRMT_OWN_MS"); own != "" {
+			if err := write(own); err != nil {
+				return executor.RoundResult{}, err
+			}
+		}
+		return result(map[string]any{"questions": []any{shpQuestion("What should is_even do with a non-integer?", "raise TypeError", "return False")}})(n, root)
+	}
+	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){
+		shaper,
+		result(map[string]any{"items": []any{map[string]any{"number": 1, "class": "ui_ux", "why": "a choice of behavior"}}}),
+	}}
+	if exit, err := f.shapeWith(x, "Add calc.is_even(n)."); err != nil || exit != 5 {
+		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+	}
+	events := f.events()
+	mainRounds := []map[string]any{}
+	for _, e := range shpNamed(events, "executor_round") {
+		if e["session"] == "executor-shape" {
+			mainRounds = append(mainRounds, e)
+		}
+	}
+	recorded := []map[string]any{}
+	for _, rec := range readAllRunRecords(t, f.Root) {
+		recorded = append(recorded, recordEventsOf(rec, "round")...)
+	}
+	b, err := json.Marshal(map[string]any{"executor_round": mainRounds, "round": recorded, "shape_time": shpNamed(events, "shape_time")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SRMT_OUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

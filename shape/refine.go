@@ -976,10 +976,9 @@ func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks
 		tChecks := r.ev.Millis()
 		text, out, err := r.submit(ctx, args)
 		checksMS := r.ev.Millis() - tChecks
-		modelMS := x.lastModelMS
 		r.lastModelMS = 0
 		if err == nil {
-			emitRound(r.ev, x.rounds, modelMS+checksMS, modelMS, checksMS, refineRoundGates(out), text)
+			emitRound(r.ev, x.rounds, x.lastModelMS, checksMS, x.lastModelUnknown, refineRoundGates(out), text)
 		}
 		if err != nil {
 			return "", err
@@ -1131,7 +1130,7 @@ func (r *refine) converse(ctx context.Context, role project.Role, defs []any, in
 				if err == nil {
 					modelMS := r.lastModelMS
 					r.lastModelMS = 0
-					emitRound(r.ev, r.ev.attemptNow(), modelMS+checksMS, modelMS, checksMS, refineRoundGates(out), text)
+					emitRound(r.ev, r.ev.attemptNow(), modelMS, checksMS, false, refineRoundGates(out), text)
 				}
 				if err != nil {
 					return "", err

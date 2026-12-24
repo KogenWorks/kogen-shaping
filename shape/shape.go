@@ -1034,6 +1034,7 @@ type shaping struct {
 	lastFresh            bool // the last certify ran readiness
 	roundGates           *roundGateTracker
 	lastModelMS          int64
+	lastModelUnknown     bool // lastModelMS is an external round's span, not a model time
 	// readinessObserver is a test seam: when set, it is called instead of certify for every
 	// readiness observation of a package.
 	readinessObserver func(ctx context.Context, files []string) (certification, error)
@@ -1739,7 +1740,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 			return "", err
 		}
 		sh.priorInvalid = sh.retry.consecutive
-		sh.lastModelMS = x.lastModelMS
+		sh.lastModelMS, sh.lastModelUnknown = x.lastModelMS, x.lastModelUnknown
 		text, out, err := sh.submit(ctx, args)
 		if err != nil {
 			return "", err
@@ -2128,9 +2129,9 @@ func (sh *shaping) submit(ctx context.Context, args map[string]any) (string, out
 		sh.rememberPassed()
 	}
 	checksMS := sh.ev.Millis() - t
-	modelMS := sh.lastModelMS
-	sh.lastModelMS = 0
-	emitRound(sh.ev, sh.submissions, modelMS+checksMS, modelMS, checksMS, sh.roundGates.build(out), text)
+	turnMS, unknown := sh.lastModelMS, sh.lastModelUnknown
+	sh.lastModelMS, sh.lastModelUnknown = 0, false
+	emitRound(sh.ev, sh.submissions, turnMS, checksMS, unknown, sh.roundGates.build(out), text)
 	sh.roundGates = nil
 	return text, out, err
 }

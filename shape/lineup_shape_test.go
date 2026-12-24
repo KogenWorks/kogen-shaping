@@ -841,6 +841,14 @@ func TestClaudeLineupRefinePreservation(t *testing.T) {
 		if len(sum) != 1 || sum[0]["rounds"].(float64) != 1 || sum[0]["executor"] != "claude-code" {
 			t.Fatalf("summary %v", sum)
 		}
+		// The round wrote no raw stream, so its model time is unknown.
+		var recorded []map[string]any
+		for _, rec := range readAllRunRecords(t, f.Root) {
+			recorded = append(recorded, recordEventsOf(rec, "round")...)
+		}
+		if len(recorded) != 1 || recorded[0]["model_ms"] != nil {
+			t.Fatalf("round record events: got %v, want one with a null model_ms", recorded)
+		}
 		noNativeRequests(t, f.shpFx)
 	})
 

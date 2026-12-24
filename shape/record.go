@@ -217,7 +217,9 @@ func emitToolUse(ev *Evidence, role string, round int, name, status string, elap
 	})
 }
 
-func emitRound(ev *Evidence, n int, wallMS, modelMS, checksMS int64, gates []map[string]any, feedback string) {
+// emitRound records one round. turnMS is its model time, or its measured span when modelUnknown:
+// that span counts in wall_ms and is never reported as model_ms.
+func emitRound(ev *Evidence, n int, turnMS, checksMS int64, modelUnknown bool, gates []map[string]any, feedback string) {
 	if ev == nil {
 		return
 	}
@@ -225,19 +227,15 @@ func emitRound(ev *Evidence, n int, wallMS, modelMS, checksMS int64, gates []map
 	if w == nil {
 		return
 	}
-	if wallMS < 0 {
-		wallMS = 0
-	}
-	if modelMS < 0 {
-		modelMS = 0
-	}
-	if checksMS < 0 {
-		checksMS = 0
+	turnMS, checksMS = max(0, turnMS), max(0, checksMS)
+	var model *int64
+	if !modelUnknown {
+		model = &turnMS
 	}
 	fields := map[string]any{
 		"n":         n,
-		"wall_ms":   wallMS,
-		"model_ms":  modelMS,
+		"wall_ms":   turnMS + checksMS,
+		"model_ms":  nullable(model),
 		"checks_ms": checksMS,
 		"gates":     gates,
 		"feedback":  nil,
