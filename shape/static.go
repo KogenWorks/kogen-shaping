@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/KogenAI/kogen-coordinator/git"
@@ -766,6 +767,16 @@ func blobObjectID(format string, content []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// staticStarted is what one started command of a check gave.
+type staticStarted struct {
+	res    sys.Result
+	err    error
+	wallMS int64
+	// timedOutAfter is the shaping time from the start of the check's block to the end of a
+	// timed-out command; 0 for any other.
+	timedOutAfter time.Duration
+}
+
 // run checks the candidate tree: sha is the hash of the package it holds.
 func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*staticRun, error) {
 	run := &staticRun{Head: head, Tree: tree, SHA256: sha, Files: []staticFile{}, Checks: []staticCheck{}}
@@ -973,13 +984,54 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		return nil
 	}
 
-	for i := range run.Checks {
-		c := &run.Checks[i]
-		if c.Reused {
-			continue
+	// A block is the adjacent checks of one parallel_group, or one check with no group. Its due
+	// checks start together; once all have ended they are judged one by one in configured order,
+	// so a base run never changes the copy under a running command.
+	for first, next := 0, 0; first < len(run.Checks); first = next {
+		group := g.cfg.Checks[first].ParallelGroup
+		for next = first + 1; group != "" && next < len(run.Checks) && g.cfg.Checks[next].ParallelGroup == group; next++ {
 		}
-		if g.timeouts != nil {
-			if prev, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; skipped {
+		started := make([]*staticStarted, next-first) // nil: reused or skipped
+		var wg sync.WaitGroup
+		shapingStart := g.shapingNow()
+		for i := first; i < next; i++ {
+			c := run.Checks[i]
+			if _, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; c.Reused || skipped {
+				continue
+			}
+			run.executed = true
+			r := &staticStarted{}
+			started[i-first] = r
+			wg.Go(func() {
+				checkStart := time.Now()
+				r.res, r.err = staticRunCommand(ctx, g.s, c.Run, dir, opts)
+				r.wallMS = time.Since(checkStart).Milliseconds()
+				if r.res.TimedOut {
+					r.timedOutAfter = g.shapingNow().Sub(shapingStart)
+				}
+			})
+		}
+		wg.Wait()
+
+		// The timed-out commands of a block overlapped, so their time counts once.
+		var timedOutAfter time.Duration
+		for _, r := range started {
+			if r != nil {
+				timedOutAfter = max(timedOutAfter, r.timedOutAfter)
+			}
+		}
+		if timedOutAfter > 0 && g.uncharged != nil {
+			g.uncharged(min(timedOutAfter, staticCheckTimeout))
+		}
+
+		for i := first; i < next; i++ {
+			c := &run.Checks[i]
+			if c.Reused {
+				continue
+			}
+			r := started[i-first]
+			if r == nil {
+				prev := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]
 				c.Reason = fmt.Sprintf("timed out after %d s in round %d; not run again in this session", int(staticCheckTimeout.Seconds()), prev.round)
 				if prev.preexisting {
 					c.Status = staticPreexisting
@@ -991,26 +1043,19 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 				}
 				continue
 			}
-		}
-		run.executed = true
-		checkStart := time.Now()
-		shapingStart := g.shapingNow()
-		res, err := staticRunCommand(ctx, g.s, c.Run, dir, opts)
-		if err != nil {
-			return nil, err
-		}
-		c.WallMS = time.Since(checkStart).Milliseconds()
-		if res.TimedOut && g.timeouts == nil && g.timedOut != nil {
-			g.timedOut(c.Name)
-		}
-		if res.TimedOut && g.uncharged != nil {
-			g.uncharged(min(g.shapingNow().Sub(shapingStart), staticCheckTimeout))
-		}
-		if err := evaluateResult(i, c, res, true); err != nil {
-			return nil, err
-		}
-		if res.TimedOut && g.timeouts != nil {
-			toRepeat = append(toRepeat, i)
+			if r.err != nil {
+				return nil, r.err
+			}
+			c.WallMS = r.wallMS
+			if r.res.TimedOut && g.timeouts == nil && g.timedOut != nil {
+				g.timedOut(c.Name)
+			}
+			if err := evaluateResult(i, c, r.res, true); err != nil {
+				return nil, err
+			}
+			if r.res.TimedOut && g.timeouts != nil {
+				toRepeat = append(toRepeat, i)
+			}
 		}
 	}
 

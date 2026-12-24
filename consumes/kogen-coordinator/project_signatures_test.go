@@ -66,6 +66,7 @@ func TestProjectSignatures(t *testing.T) {
 		_ string                  = project.Approval{}.ProtectedDiffSHA256
 		_ string                  = project.Check{}.Name
 		_ string                  = project.Check{}.Run
+		_ string                  = project.Check{}.ParallelGroup
 		_ *project.Acceptance     = (&project.Config{}).Acceptance
 		_ []project.Check         = (&project.Config{}).Checks
 		_ []string                = (&project.Config{}).Fix

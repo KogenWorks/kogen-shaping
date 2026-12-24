@@ -95,6 +95,7 @@ Without `-list` the same program prints `ok` when the suite names every use and 
 | `project.CaptureOrigin` | TestProjectSignatures, TestCaptureOrigin |
 | `project.CaptureSource` | TestProjectSignatures, TestCaptureSource |
 | `project.Check.Name` | TestProjectSignatures, TestLoadConfig |
+| `project.Check.ParallelGroup` | TestProjectSignatures, TestLoadConfig |
 | `project.Check.Run` | TestProjectSignatures, TestLoadConfig |
 | `project.CheckIntent` | TestProjectSignatures, TestCheckIntent, TestCheckIntentStops |
 | `project.Checkout` | TestProjectSignatures, TestCheckoutAndPackageFacts |

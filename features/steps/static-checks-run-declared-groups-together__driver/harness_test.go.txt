@@ -1,0 +1,260 @@
+package shape
+
+// Acceptance harness of static-checks-run-declared-groups-together. The steps file copies it into
+// the shape package's tests through a Go overlay as shape/grptogether_acceptance_test.go (a path
+// that never exists in the repository). Every test shapes a made-up project through the real Shape
+// entry point with the scripted shaper and writes its JSON observation to GRPT_OUT.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+type grptRun struct {
+	Name   string   `json:"name"`
+	Beside []string `json:"beside"`
+}
+
+type grptObs struct {
+	Event     map[string]any `json:"event"`
+	Progress  []string       `json:"progress"`
+	SawShape  bool           `json:"slow_saw_shaped"`
+	Runs      []*grptRun     `json:"runs"`
+	Uncharged any            `json:"uncharged"`
+	Stderr    string         `json:"stderr"`
+}
+
+const grptSlug = "greet"
+
+const grptStepFile = "features/steps/greet__steps.js"
+
+const grptFeature = "Feature: Greet\n  Scenario: A greeting\n    Given greet: a name\n    Then greet: the greeting is shown\n"
+
+const grptSteps = "const { Given, Then } = require('@cucumber/cucumber');\nGiven('greet: a name', function () {});\nThen('greet: the greeting is shown', function () {});\n"
+
+const grptIntent = "# Add a greeting\n\nSlug: greet\nModel: not applicable — a pure function without state\nAcceptance:\n- .kogen/intents/greet/acceptance.feature\n- features/steps/greet__steps.js\n\ncalc.greet(name) returns a greeting.\n\n## Decisions\n- The greeting names the caller. (source: request)\n\n## Source comparison\n- The request asks for a greeting; the feature covers it.\n\n## Tests\n- greet returns a greeting: add test_greet in tests/test_calc.py (unit)\n\n## Feasibility\n- none\n"
+
+// grptPackage is the scripted shaper's submission: the step file is features/steps/greet__steps.js.
+func grptPackage() map[string]any {
+	return map[string]any{"files": []any{
+		map[string]any{"path": ".kogen/intents/greet/intent.md", "content": grptIntent},
+		map[string]any{"path": ".kogen/intents/greet/acceptance.feature", "content": grptFeature},
+		map[string]any{"path": grptStepFile, "content": grptSteps},
+	}}
+}
+
+// grptProject is a made-up project with these commands.checks entries and files. Its scripted
+// shaper submits once: the session ends on the request that carries the submission's result.
+func grptProject(t *testing.T, checks string, files map[string]string) *shpFx {
+	t.Helper()
+	f := newShpFx(t, shpSubmit("c1", grptPackage()))
+	f.Prov.route = func(req map[string]any) *shpStep {
+		items, _ := req["input"].([]any)
+		for _, raw := range items {
+			if m, ok := raw.(map[string]any); ok && m["type"] == "function_call_output" && m["call_id"] == "c1" {
+				return &shpStep{status: 400, code: "invalid_request_error"}
+			}
+		}
+		return nil
+	}
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks:\n"+checks+"  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+	for path, content := range files {
+		f.write(path, content)
+	}
+	f.git("add", "-A")
+	f.git("commit", "-qm", "grouped checks")
+	return f
+}
+
+func grptCheck(name, group, run string) string {
+	entry := "    - name: " + name + "\n      run: '" + run + "'\n"
+	if group != "" {
+		entry += "      parallel_group: " + group + "\n"
+	}
+	return entry
+}
+
+// grptShape shapes once and observes the first static_checks event, the static check progress
+// lines and the time not charged.
+func grptShape(t *testing.T, f *shpFx) grptObs {
+	t.Helper()
+	f.newSession()
+	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: grptSlug, Request: "Add calc.greet(name).", Client: f.Client, Now: f.Now})
+	obs := grptObs{Stderr: f.Stderr.String()}
+	b, readErr := os.ReadFile(filepath.Join(f.Root, ".kogen/local/shaping", grptSlug, "events.ndjson"))
+	if readErr != nil {
+		t.Fatalf("no shaping events (exit %d, err %v): %v\n%s", exit, err, readErr, f.Stderr.String())
+	}
+	var events []map[string]any
+	for _, line := range strings.Split(string(b), "\n") {
+		if line == "" {
+			continue
+		}
+		var ev map[string]any
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatalf("event %q: %v", line, err)
+		}
+		events = append(events, ev)
+	}
+	static := shpNamed(events, "static_checks")
+	if len(static) == 0 {
+		t.Fatalf("no static_checks event (exit %d, err %v)\n%s\n%v", exit, err, f.Stderr.String(), shpNamed(events, "submission_refused"))
+	}
+	obs.Event = static[0]
+	for _, line := range strings.Split(f.Stderr.String(), "\n") {
+		if strings.HasPrefix(line, "kogen: static check ") {
+			obs.Progress = append(obs.Progress, line)
+		}
+	}
+	if times := shpNamed(events, "shape_time"); len(times) > 0 {
+		obs.Uncharged = times[len(times)-1]["static_uncharged_ms"]
+	}
+	return obs
+}
+
+func grptWrite(t *testing.T, obs grptObs) {
+	t.Helper()
+	out := os.Getenv("GRPT_OUT")
+	if out == "" {
+		t.Fatal("static-checks-run-declared-groups-together: GRPT_OUT must be set")
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(out, b, 0o644)
+	}
+	if err != nil {
+		t.Fatalf("static-checks-run-declared-groups-together: writing observation: %v", err)
+	}
+}
+
+func TestGRPTPaired(t *testing.T) {
+	f := grptProject(t,
+		grptCheck("first", "pair", "sh first.sh")+grptCheck("second", "pair", "sh second.sh"),
+		map[string]string{
+			"first.sh": `: > first.started
+i=0
+while [ ! -f second.started ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+seen=1
+[ -f second.started ] && seen=0
+sleep 1
+exit "$seen"
+`,
+			"second.sh": `: > second.started
+i=0
+while [ ! -f first.started ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+[ -f first.started ]
+`,
+		})
+	grptWrite(t, grptShape(t, f))
+}
+
+func TestGRPTBaseRun(t *testing.T) {
+	marks := t.TempDir()
+	f := grptProject(t,
+		grptCheck("bad", "pair", "sh bad.sh")+grptCheck("slow", "pair", `sh slow.sh "`+marks+`"`),
+		map[string]string{
+			// The run without the step file lasts longer than slow's wait, so a run of it that
+			// starts while slow is still running takes the step file away under slow's look.
+			"bad.sh": `: > bad.started
+i=0
+while [ ! -f slow.started ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+if [ -f ` + grptStepFile + ` ]; then
+  [ -f slow.started ] && exit 1
+  exit 0
+fi
+sleep 5
+exit 0
+`,
+			"slow.sh": `: > slow.started
+sleep 3
+if [ -f ` + grptStepFile + ` ]; then : > "$1/slow.saw-shaped"; fi
+exit 0
+`,
+		})
+	obs := grptShape(t, f)
+	_, err := os.Stat(filepath.Join(marks, "slow.saw-shaped"))
+	obs.SawShape = err == nil
+	grptWrite(t, obs)
+}
+
+// TestGRPTOverlappedTimeouts stands fake checks on a fake shaping clock: one and two time out on
+// their first run, each taking the same 120 s; run beside each other they take them once.
+func TestGRPTOverlappedTimeouts(t *testing.T) {
+	clock := newBudgetClock()
+	var mu sync.Mutex
+	var runs []*grptRun
+	inflight := map[*grptRun]bool{}
+	attempts := map[string]int{}
+	arrived, both := 0, make(chan struct{})
+	enter := func(name string) (*grptRun, int) {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts[name]++
+		r := &grptRun{Name: name, Beside: []string{}}
+		for other := range inflight {
+			r.Beside = append(r.Beside, other.Name)
+			other.Beside = append(other.Beside, name)
+		}
+		inflight[r] = true
+		runs = append(runs, r)
+		return r, attempts[name]
+	}
+	fake := func(name string) sys.Result {
+		r, n := enter(name)
+		defer func() {
+			mu.Lock()
+			delete(inflight, r)
+			mu.Unlock()
+		}()
+		if name == "solo" {
+			time.Sleep(300 * time.Millisecond)
+			return sys.Result{}
+		}
+		if n > 1 {
+			return sys.Result{}
+		}
+		mu.Lock()
+		arrived++
+		if arrived == 2 {
+			clock.Advance(120 * time.Second)
+			close(both)
+		}
+		mu.Unlock()
+		select {
+		case <-both:
+		case <-time.After(10 * time.Second):
+			clock.Advance(120 * time.Second)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return sys.Result{Status: 137, TimedOut: true}
+	}
+	f := grptProject(t,
+		grptCheck("one", "pair", "true grpt-one")+grptCheck("two", "pair", "true grpt-two")+grptCheck("solo", "", "true grpt-solo"),
+		map[string]string{"mix.lock": "%{}\n"})
+	f.Now = clock.Now
+	real := staticRunCommand
+	t.Cleanup(func() { staticRunCommand = real })
+	staticRunCommand = func(ctx context.Context, s *sys.Session, command, dir string, opts sys.Options) (sys.Result, error) {
+		if _, name, ok := strings.Cut(command, "true grpt-"); ok {
+			return fake(name), nil
+		}
+		return real(ctx, s, command, dir, opts)
+	}
+	obs := grptShape(t, f)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, r := range runs {
+		slices.Sort(r.Beside)
+	}
+	obs.Runs = runs
+	grptWrite(t, obs)
+}

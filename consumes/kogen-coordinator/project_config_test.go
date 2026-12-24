@@ -43,6 +43,9 @@ func TestLoadConfig(t *testing.T) {
 	if len(checks) != 2 || checks[0].Name != "format" || checks[0].Run != `test -z "$(gofmt -l .)"` || checks[1].Name != "go-test" || checks[1].Run != "go test ./..." {
 		t.Errorf("project.Config.Checks = %+v, want format and go-test in file order with their commands (project.Check.Name, project.Check.Run)", checks)
 	}
+	if len(checks) != 2 || checks[0].ParallelGroup != "quick" || checks[1].ParallelGroup != "quick" {
+		t.Errorf("project.Config.Checks = %+v, want both in the parallel group quick (project.Check.ParallelGroup)", checks)
+	}
 	if cfg.Acceptance == nil || cfg.Acceptance.Run != "cucumber-js" || cfg.Acceptance.StepsDir != "features/steps" {
 		t.Errorf("project.Config.Acceptance = %+v, want run cucumber-js and steps_dir features/steps (project.Acceptance.Run, project.Acceptance.StepsDir; trailing slash dropped)", cfg.Acceptance)
 	}

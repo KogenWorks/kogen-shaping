@@ -18,8 +18,10 @@ commands:
   checks:
     - name: format
       run: 'test -z "$(gofmt -l .)"'
+      parallel_group: quick
     - name: go-test
       run: 'go test ./...'
+      parallel_group: quick
   acceptance:
     run: 'cucumber-js'
     steps_dir: 'features/steps/'
