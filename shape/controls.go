@@ -1708,6 +1708,70 @@ type controlsEvidence struct {
 	// Check and Property are set for a wrong implementation that a configured check witnesses.
 	Check    string `json:"check,omitempty"`
 	Property string `json:"property,omitempty"`
+	// Batch is the evidence of the run made beside other runs, when the implementation was run
+	// again alone; the other fields are then those of the solo run.
+	Batch *controlsEvidence `json:"batch,omitempty"`
+}
+
+// controlsStarved reports whether a run of w that had company failed with its target step never
+// run: no witness scenario of it failed at that step, and in at least one the first step that did
+// not pass is a failed hook or step before it. A configured check's run has no witness scenario.
+func controlsStarved(w controlsImpl, scenarios []project.Scenario, feature []string, run controlsRunResult) bool {
+	starved := false
+	for _, k := range controlsWitness(scenarios, w, feature) {
+		c := run.cases[scenarios[k].Line]
+		first := c.firstUnpassed()
+		if first == nil || first.status != "FAILED" {
+			continue
+		}
+		lines := controlsStepLines(scenarios[k], w.step, feature)
+		if slices.Contains(lines, first.line) {
+			return false
+		}
+		target := slices.IndexFunc(c.steps, func(s controlsStep) bool { return slices.Contains(lines, s.line) })
+		at := slices.IndexFunc(c.steps, func(s controlsStep) bool { return s.status != "PASSED" })
+		starved = starved || at < target
+	}
+	return starved
+}
+
+// controlsQualifies reports whether the run of w qualifies it as a required executable control:
+// it failed a witness scenario at its declared assertion.
+func controlsQualifies(w controlsImpl, scenarios []project.Scenario, feature []string, run controlsRunResult, stepFiles []string) bool {
+	return run.complete && slices.ContainsFunc(controlsWitness(scenarios, w, feature), func(k int) bool {
+		rule, _ := controlsJudge(w, scenarios[k], run.cases[scenarios[k].Line], controlsStepLines(scenarios[k], w.step, feature), feature, run, stepFiles)
+		return rule == 0
+	})
+}
+
+// controlsPutsLine reports whether the starved run of the wrong implementation at wi puts a line
+// into the refusal given the results runs holds: it witnesses a checked property that no run
+// covers, or a required executable control asks for it, which no starved run satisfies.
+func (sh *shaping) controlsPutsLine(wi int, props []controlsProp, cf *controlsFile, scenarios []project.Scenario, feature []string, runs []controlsRunResult, stepFiles []string) bool {
+	witness := controlsWitness(scenarios, cf.wrong[wi], feature)
+	for _, p := range props {
+		if slices.ContainsFunc(p.scenarios, func(k int) bool { return slices.Contains(witness, k) }) &&
+			len(controlsJudgeAll([]controlsProp{p}, cf, scenarios, feature, runs, stepFiles)) > 0 {
+			return true
+		}
+	}
+	for _, req := range sh.requiredControls {
+		if slices.Contains(req.names, cf.wrong[wi].name) {
+			return true
+		}
+		// A requirement without names is met by any qualifying control.
+		if len(req.names) > 0 {
+			continue
+		}
+		met := false
+		for i, w := range cf.wrong {
+			met = met || controlsQualifies(w, scenarios, feature, runs[i+1], stepFiles)
+		}
+		if !met {
+			return true
+		}
+	}
+	return false
 }
 
 // controlsEvidenceOf is the evidence of a wrong implementation from its witness run: the first
@@ -2262,6 +2326,15 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		result  controlsRunResult
 		err     error
 	}
+	// starved are the runs to consider repeating alone, in controls.json order: each with the
+	// index of its wrong implementation.
+	type starvedRun struct {
+		arm
+		wi int
+	}
+	var starved []starvedRun
+	// batched is the time the batches of wrong implementations used.
+	var batched time.Duration
 	// extra counts the completed runs of the configured checks with the correct implementation.
 	extra, checksRan := 0, false
 	for i := 0; i < 1+len(cf.wrong); {
@@ -2343,6 +2416,10 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			}
 			a.result, a.err = sh.controlsRun(ctx, a.expected, i > 0, deadline, a.overlays...)
 		}
+		var batchBegin time.Time
+		if i > 0 {
+			batchBegin = sh.ev.clock()
+		}
 		if width == 1 {
 			run(&arms[0])
 		} else {
@@ -2353,6 +2430,9 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 				wg.Go(func() { run(&arms[j]) })
 			}
 			wg.Wait()
+		}
+		if i > 0 {
+			batched += sh.ev.clock().Sub(batchBegin)
 		}
 		completed := i + extra
 		var missing, patchLines []string
@@ -2407,6 +2487,9 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			runs = append(runs, result)
 			if index > 0 {
 				evidence = append(evidence, controlsEvidenceOf(cf.wrong[index-1], scenarios, feature, result, stepFiles))
+				if width > 1 && controlsStarved(cf.wrong[index-1], scenarios, feature, result) {
+					starved = append(starved, starvedRun{arm: *a, wi: index - 1})
+				}
 				continue
 			}
 			correctTook = sh.ev.clock().Sub(begin)
@@ -2441,6 +2524,54 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		}
 		i += width
 	}
+	// A starved run that would put a line into the refusal is repeated alone, one at a time, and
+	// only the solo result counts. The time the batches used does not count against a repeat.
+	soloDeadline := deadline.Add(batched)
+	for j, r := range starved {
+		if !sh.controlsPutsLine(r.wi, props, cf, scenarios, feature, runs, stepFiles) {
+			continue
+		}
+		var result controlsRunResult
+		var err error
+		if soloDeadline.Sub(sh.ev.clock()) <= 0 {
+			result.cutOff = true
+		} else {
+			sh.progress(fmt.Sprintf("kogen: wrong-implementation check: repeating %s alone", r.impl))
+			*started++
+			result, err = sh.controlsRun(ctx, r.expected, true, soloDeadline, r.overlays...)
+		}
+		var setup *controlsSetupError
+		if err != nil && !errors.As(err, &setup) {
+			return nil, nil, plan, err
+		}
+		if err == nil && !result.cutOff {
+			runs[r.wi+1] = result
+			name := cf.wrong[r.wi].name
+			at := slices.IndexFunc(evidence, func(e controlsEvidence) bool { return e.Name == name })
+			batch := evidence[at]
+			evidence[at] = controlsEvidenceOf(cf.wrong[r.wi], scenarios, feature, result, stepFiles)
+			evidence[at].Batch = &batch
+			continue
+		}
+		// The check ends here. This run and those still awaiting their repeat have no solo
+		// result, so their batch results count for nothing.
+		awaiting := []starvedRun{r}
+		for _, next := range starved[j+1:] {
+			if sh.controlsPutsLine(next.wi, props, cf, scenarios, feature, runs, stepFiles) {
+				awaiting = append(awaiting, next)
+			}
+		}
+		var missing []string
+		for _, a := range awaiting {
+			runs[a.wi+1] = controlsRunResult{}
+			evidence = slices.DeleteFunc(evidence, func(e controlsEvidence) bool { return e.Name == cf.wrong[a.wi].name })
+			missing = append(missing, fmt.Sprintf("- %s: no completed result before the deadline", a.impl))
+		}
+		if err != nil {
+			return []string{controlsSetupLine(r.impl, setup)}, evidence, plan, nil
+		}
+		return append(timeLine(n-len(awaiting)), missing...), evidence, plan, nil
+	}
 	lines = controlsJudgeAll(props, cf, scenarios, feature, runs, stepFiles)
 	for _, req := range sh.requiredControls {
 		qualified := false
@@ -2448,18 +2579,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			if len(req.names) > 0 && !slices.Contains(req.names, w.name) {
 				continue
 			}
-			run := runs[wi+1]
-			passed := false
-			if run.complete {
-				for _, k := range controlsWitness(scenarios, w, feature) {
-					rule, _ := controlsJudge(w, scenarios[k], run.cases[scenarios[k].Line], controlsStepLines(scenarios[k], w.step, feature), feature, run, stepFiles)
-					if rule == 0 {
-						passed = true
-						break
-					}
-				}
-			}
-			if passed {
+			if controlsQualifies(w, scenarios, feature, runs[wi+1], stepFiles) {
 				qualified = true
 			} else if len(req.names) > 0 {
 				lines = append(lines, fmt.Sprintf("- required executable control %q was not preflighted successfully against its declared assertion", w.name))

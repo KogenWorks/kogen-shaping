@@ -1,0 +1,242 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-verification/verify"
+)
+
+// The fixture parcel-label. Its steps take a lock file kept outside the run's copy, and marker
+// files beside it order the runs: drops-postcode keeps the lock until every run listed in
+// "waiters" has given up, and a waiter asks for the lock only once drops-postcode holds it.
+const scrSteps = `const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {Given, When, Then, Before, After} = require('@cucumber/cucumber');
+const at = name => path.join(AUX, name);
+const printer = () => require('../../label');
+const waiters = () => fs.readFileSync(at('waiters'), 'utf8').split(',').filter(Boolean);
+async function until(ok, ms) {
+  const end = Date.now() + ms;
+  while (!ok()) {
+    if (Date.now() > end) return false;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  return true;
+}
+function take() {
+  try { fs.writeFileSync(at('printer.lock'), printer().variant, {flag: 'wx'}); return true; } catch (e) { if (e.code !== 'EEXIST') throw e; return false; }
+}
+Before(function () { if (printer().boot) printer().boot(); });
+After(function () { if (this.holds) fs.rmSync(at('printer.lock')); });
+Given('parcel-label: the label printer is free', {timeout: 90000}, async function () {
+  const variant = printer().variant;
+  if (waiters().includes(variant)) assert.ok(await until(() => fs.existsSync(at('held')), 30000), 'fixture: drops-postcode never took the lock');
+  if (!await until(() => (this.holds = take()), 1000)) {
+    fs.writeFileSync(at('gave-up-' + variant), '');
+    throw new Error('Timed out waiting for the label printer lock');
+  }
+  if (variant === 'drops-postcode') {
+    fs.writeFileSync(at('held'), '');
+    assert.ok(await until(() => waiters().every(w => fs.existsSync(at('gave-up-' + w))), 30000), 'fixture: a waiting run never gave up');
+  }
+});
+When('parcel-label: a parcel for Ada Lovelace in 10115 Berlin is labelled', function () {
+  this.label = printer().label({name: 'Ada Lovelace', postcode: '10115', town: 'Berlin'});
+});
+Then('parcel-label: the label shows the postcode 10115', function () { assert.match(this.label, /10115/); });
+Then('parcel-label: the label names Ada Lovelace', function () { assert.match(this.label, /Ada Lovelace/); });
+Then('parcel-label: the label shows the town Berlin', function () { assert.match(this.label, /Berlin/); });
+`
+
+func scrLabel(variant string) string {
+	body := "`${p.name}, ${p.postcode} ${p.town}`"
+	extra := ""
+	switch variant {
+	case "drops-postcode":
+		body = "`${p.name}, ${p.town}`"
+	case "swaps-name":
+		body = "`${p.town}, ${p.postcode} ${p.town}`"
+	case "never-boots":
+		extra = "exports.boot = () => { throw new Error('label printer firmware missing'); };\n"
+	}
+	return "// variant: " + variant + "\nexports.variant = '" + variant + "';\nexports.label = p => " + body + ";\n" + extra
+}
+
+func scrScenario(name, then string) string {
+	return "  Scenario: " + name + "\n    Given parcel-label: the label printer is free\n    When parcel-label: a parcel for Ada Lovelace in 10115 Berlin is labelled\n    " + then + "\n"
+}
+
+// TestStarvedControlRepeatAcceptance runs one wrong-implementation check of the fixture. SCR_*
+// are test inputs, never product configuration.
+func TestStarvedControlRepeatAcceptance(t *testing.T) {
+	const slug = "parcel-label"
+	const postcode = "Then parcel-label: the label shows the postcode 10115"
+	const name = "Then parcel-label: the label names Ada Lovelace"
+	const town = "Then parcel-label: the label shows the town Berlin"
+	modules, node := os.Getenv("KOGEN_CUCUMBER"), os.Getenv("KOGEN_NODE")
+	if modules == "" {
+		t.Fatal("KOGEN_CUCUMBER is unset")
+	}
+	if node == "" {
+		node = "node"
+	}
+	names := strings.Split(os.Getenv("SCR_WRONGS"), ",")
+	cpus, err := strconv.Atoi(os.Getenv("SCR_CPUS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newShpFx(t)
+	runtime.GOMAXPROCS(cpus)
+	aux, err := json.Marshal(f.Aux)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var waiters []string
+	for _, n := range names {
+		if cpus > 1 && n != "drops-postcode" && n != "never-boots" {
+			waiters = append(waiters, n)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(f.Aux, "waiters"), []byte(strings.Join(waiters, ",")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.write("label.js", scrLabel("correct"))
+	f.write("features/steps/calc_steps.js", "// existing steps\n")
+	f.write("accept.sh", "#!/bin/sh\nv=$(sed -n 's/^\\/\\/ variant: //p' label.js)\necho \"start $v\" >> "+ShellQuote(filepath.Join(f.Aux, "trace"))+
+		"\nNODE_PATH="+ShellQuote(modules)+" "+ShellQuote(node)+" "+ShellQuote(filepath.Join(modules, "@cucumber/cucumber/bin/cucumber.js"))+
+		" --strict --require 'features/steps/*.js' --format \"message:$KOGEN_ACCEPTANCE_REPORT\" \"$KOGEN_ACCEPTANCE_FEATURES\"\ns=$?\necho \"end $v\" >> "+ShellQuote(filepath.Join(f.Aux, "trace"))+"\nexit $s\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "label printer")
+
+	feature := "Feature: Parcel label\n" + scrScenario("Label shows the postcode", postcode) + scrScenario("Label shows the recipient name", name)
+	if slices.Contains(names, "never-boots") {
+		feature += scrScenario("Label shows the town", town)
+	}
+	type wrong struct {
+		Name     string            `json:"name"`
+		Scenario string            `json:"scenario"`
+		Step     string            `json:"step"`
+		Files    map[string]string `json:"files"`
+	}
+	targets := map[string][2]string{
+		"drops-postcode": {"Label shows the postcode", postcode},
+		"drops-country":  {"Label shows the postcode", postcode},
+		"swaps-name":     {"Label shows the recipient name", name},
+		"late-label":     {"Label shows the recipient name", name},
+		"never-boots":    {"Label shows the town", town},
+	}
+	var wrongs []wrong
+	for _, n := range names {
+		target, ok := targets[n]
+		if !ok {
+			t.Fatalf("unknown wrong implementation %q", n)
+		}
+		wrongs = append(wrongs, wrong{n, target[0], target[1], map[string]string{"label.js": scrLabel(n)}})
+	}
+	raw, err := json.Marshal(map[string]any{"correct": map[string]any{"files": map[string]string{"label.js": scrLabel("correct")}}, "wrong": wrongs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(project.IntentMDPath(slug), "# Print a parcel label\n\nSlug: parcel-label\nModel: not applicable — a synthetic change without state\nAcceptance:\n- .kogen/intents/parcel-label/acceptance.feature\n- features/steps/parcel-label__steps.js\n\n"+
+		"A synthetic change.\n\n## Decisions\n- The label is one line. (source: request)\n\n## Source comparison\n- The request is covered by the feature.\n\n## Tests\n- The requested behaviour: the acceptance scenarios (scenario)\n\n## Feasibility\n- none\n")
+	f.write(project.FeaturePath(slug), feature)
+	f.write("features/steps/parcel-label__steps.js", "const AUX = "+string(aux)+";\n"+scrSteps)
+	f.write(project.IntentDir(slug)+"/controls.json", string(raw))
+	intent, _, err := project.CheckIntent(f.Root, slug, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := f.Repo.Tree(f.Repo.Head(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh := f.shaping()
+	sh.slug = slug
+	sh.rd = &verify.Readiness{}
+	sh.ready = &verify.Ready{Intent: intent, CandidateTree: tree}
+	sh.request = "Keep the postcode, the recipient name and the town on the label."
+	prop := func(property, request, scenario string) propertyReport {
+		return propertyReport{property: property, request: request, kind: "kept", observable: true, scenarios: []string{scenario}}
+	}
+	sh.reviewProps = []propertyReport{
+		prop("postcode stays on the label", "postcode", "Label shows the postcode"),
+		prop("name stays on the label", "recipient name", "Label shows the recipient name"),
+		prop("town stays on the label", "town", "Label shows the town"),
+	}
+	sh.s.Stderr = os.Stderr
+
+	// The faked clock: the correct run takes 50 s, the batch SCR_BATCH seconds and each second
+	// run of an implementation SCR_REPEAT seconds.
+	clock := time.Now
+	if os.Getenv("SCR_BATCH") != "" {
+		batch, err := strconv.Atoi(os.Getenv("SCR_BATCH"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		repeat, err := strconv.Atoi(os.Getenv("SCR_REPEAT"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := time.Unix(1_800_000_000, 0)
+		clock = func() time.Time {
+			trace, _ := os.ReadFile(filepath.Join(f.Aux, "trace"))
+			ends := map[string]int{}
+			for _, l := range strings.Split(string(trace), "\n") {
+				if v, ok := strings.CutPrefix(l, "end "); ok {
+					ends[v]++
+				}
+			}
+			seconds, batched := 0, false
+			for v, n := range ends {
+				if v == "correct" {
+					seconds += 50
+					continue
+				}
+				batched = true
+				seconds += repeat * (n - 1)
+			}
+			if batched {
+				seconds += batch
+			}
+			return base.Add(time.Duration(seconds) * time.Second)
+		}
+	}
+	dir := filepath.Join(f.Root, ".kogen/local/shaping", slug)
+	sh.ev, err = NewEvidenceWithClock(dir, slug, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := sh.wrongImplementationCheck(context.Background(), "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event map[string]any
+	for _, e := range readEvents(t, dir) {
+		if e["event"] == "wrong_implementation_check" {
+			event = e
+		}
+	}
+	trace, err := os.ReadFile(filepath.Join(f.Aux, "trace"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(map[string]any{"refusal": append([]string{}, confirmed.wrong...), "event": event,
+		"trace": strings.Split(strings.TrimSpace(string(trace)), "\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SCR_OUT"), out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
