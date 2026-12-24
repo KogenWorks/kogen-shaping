@@ -94,6 +94,10 @@ type promptInput struct {
 	knowledgeDigest *string
 	// closeEarlier leaves earlier Intents closed in the protection contract.
 	closeEarlier bool
+	// screen is whether the checkout holds a screen script and a cited picture; sentences are
+	// then the project's step sentences that carry no Intent name.
+	screen    bool
+	sentences []string
 }
 
 // roundsText is the shaper's earlier questions and the caller's answers, one `Round <k>:` block
@@ -213,6 +217,9 @@ func contextBlocks(p promptInput) ([]any, error) {
 	}
 	if err := appendDesignReferenceSection(&b, p.root); err != nil {
 		return nil, err
+	}
+	if p.screen {
+		b.WriteString(pictureSection(p.sentences))
 	}
 	readme, available := readmeBody(p.root)
 	testing := agent.Prompt(agent.TestingRules)

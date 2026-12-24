@@ -246,7 +246,9 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 			}
 		}
 		out.add("decision_check", sh.lintAssumptions(text)...)
-		sh.lintControls(out, merged, nil)
+		if err := sh.lintControls(out, merged, nil); err != nil {
+			return nil, err
+		}
 		if checkLiterals {
 			literals, _ := args["literals"].([]any)
 			out.add("literal_check", sh.lintLiterals(literals, merged, nil)...)
@@ -296,7 +298,9 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 		out.add("decision_evidence", problems...)
 	}
 
-	sh.lintControls(out, merged, intent)
+	if err := sh.lintControls(out, merged, intent); err != nil {
+		return nil, err
+	}
 	if checkLiterals {
 		literals, _ := args["literals"].([]any)
 		out.add("literal_check", sh.lintLiterals(literals, merged, intent)...)
@@ -391,21 +395,25 @@ func (sh *shaping) lintScope(merged map[string]string, intent *project.Intent, s
 
 // lintControls checks controls.json, when the candidate or the checkout has one, against the
 // schema parseControls enforces at the contract review. A missing file is only a note: the
-// review requires it when the request asks for properties a step can observe.
-func (sh *shaping) lintControls(out *packageLint, merged map[string]string, intent *project.Intent) {
+// review requires it when the request asks for properties a step can observe. A picture package
+// has no contract review: nothing is noted or judged.
+func (sh *shaping) lintControls(out *packageLint, merged map[string]string, intent *project.Intent) error {
+	if picture, err := picturePackage(sh.root, sh.root, sh.slug, sh.cfg, overlayOf(merged), nil); err != nil || picture {
+		return err
+	}
 	rel := project.IntentDir(sh.slug) + "/controls.json"
 	raw, ok := sh.lintText(merged, rel)
 	if !ok {
 		out.notes = append(out.notes, "controls.json is not proposed: the contract review refuses with \"controls.json does not exist\" when the request asks for properties a step can observe (or write "+controlsDeferredForm+")")
-		return
+		return nil
 	}
 	feature, ok := sh.lintText(merged, project.FeaturePath(sh.slug))
 	if !ok {
-		return
+		return nil
 	}
 	scenarios, err := project.ParseGherkin(feature)
 	if err != nil {
-		return
+		return nil // the Intent lint reports the feature
 	}
 	rules := controlsRules{
 		protect:   sh.cfg.Protect,
@@ -421,6 +429,7 @@ func (sh *shaping) lintControls(out *packageLint, merged map[string]string, inte
 	}
 	_, problems := parseControls([]byte(raw), scenarios, strings.Split(feature, "\n"), rules)
 	out.add("contract_review", problems...)
+	return nil
 }
 
 // lintLiterals compares the request's explicit literals and the literals the shaper names with

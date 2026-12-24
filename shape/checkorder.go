@@ -307,13 +307,20 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 // problems, in that order, for the combined refusal.
 func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash string) error {
 	sh.progress("kogen: checking step code")
-	feedback, err := sh.stepSelfcheck(ctx)
-	if err != nil {
-		return err
-	}
-	if feedback != "" {
-		sh.refused("step_selfcheck", strings.Split(feedback, "\n")[1:])
-		sh.holdText(feedback)
+	// A picture package has no step code of its own: its steps are only matched.
+	if sh.picture {
+		if err := sh.matchPictureSteps(ctx); err != nil {
+			return err
+		}
+	} else {
+		feedback, err := sh.stepSelfcheck(ctx)
+		if err != nil {
+			return err
+		}
+		if feedback != "" {
+			sh.refused("step_selfcheck", strings.Split(feedback, "\n")[1:])
+			sh.holdText(feedback)
+		}
 	}
 	loadFeedback, err := sh.replacementLoadCheck(ctx)
 	if err != nil {
@@ -364,11 +371,14 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 	var staticText string
 	var staticOut outcome
 	tStatic := sh.ev.Millis()
-	staticErr := sh.ev.Timed("static", func() (err error) {
-		staticText, staticOut, err = sh.staticChecks(ctx, hash)
-		return err
-	})
-	sh.roundGates.setTime(staticGate, sh.ev.Millis()-tStatic)
+	var staticErr error
+	if !sh.picture {
+		staticErr = sh.ev.Timed("static", func() (err error) {
+			staticText, staticOut, err = sh.staticChecks(ctx, hash)
+			return err
+		})
+		sh.roundGates.setTime(staticGate, sh.ev.Millis()-tStatic)
+	}
 	wg.Wait()
 	if modelErr != nil {
 		return modelErr

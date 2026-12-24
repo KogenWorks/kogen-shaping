@@ -233,9 +233,17 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	cache := verify.NewBuildCache() // build outputs for the static checks' fresh copy; removed with the run
 	defer cache.Close()
 	rd.Cache = cache
+	picture, err := picturePackage(root, root, slug, cfg, nil, nil)
+	if err != nil {
+		return 0, err
+	}
 	oneTimeIntent, _, oneTimeOnly := isOneTimeOnlyIntent(root, slug, nil)
 	var ready *verify.Ready
-	if oneTimeOnly {
+	if picture {
+		if ready, err = pictureApproval(ctx, s, in, repo, cfg); err != nil {
+			return 0, err
+		}
+	} else if oneTimeOnly {
 		if _, _, _, err := checkIntentPackage(root, slug, nil); err != nil {
 			return 0, err
 		}
@@ -260,7 +268,12 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		}
 		return 0, sys.Fail("intent", "not_ready", "candidate changed during readiness; review again", 1)
 	}
-	if oneTimeOnly {
+	if picture {
+		// The record of the exact package, HEAD and tree holds no scenario result.
+		if err := rd.RecordPass(s, slug, ready); err != nil {
+			return 0, err
+		}
+	} else if oneTimeOnly {
 		if !oneTimeReadyCurrent(root, slug, repo, cfg, ready) {
 			return 0, sys.Fail("intent", "not_ready", "readiness inputs changed; review again", 1)
 		}
@@ -324,10 +337,12 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 				passing++
 			}
 		}
-		s.Puts(fmt.Sprintf("Scenarios: %d (%d fail now, %d pass now)", len(ready.Scenarios), failing, passing))
+		if !picture { // the card says that no scenario ran
+			s.Puts(fmt.Sprintf("Scenarios: %d (%d fail now, %d pass now)", len(ready.Scenarios), failing, passing))
+		}
 	}
-	if moved && !oneTimeOnly && ready.AcceptanceExit == 0 {
-		approveCard(s, slug, sha, approver, ready, baseline, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
+	if moved && !oneTimeOnly && !picture && ready.AcceptanceExit == 0 {
+		approveCard(s, slug, sha, approver, ready, false, baseline, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
 		return 0, sys.Fail("intent", "not_ready", "scenarios already pass on the new base; correct the obsolete contract with kogen intent shape "+slug+" <correction-file> --revise "+sha+"", 1)
 	}
 	if prefix == "" {
@@ -345,7 +360,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 			return 0, err
 		}
 		s.Puts(card)
-		approveCard(s, slug, sha, approver, ready, baseline, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
+		approveCard(s, slug, sha, approver, ready, picture, baseline, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
 		return 5, nil
 	}
 
@@ -646,13 +661,17 @@ func approveQuestionsPending(root, slug string) error {
 }
 
 // approveCard prints the review card (AUT-1): each Scenario Outline once with its number of
-// examples and `fails now` if any row fails, each ordinary Scenario once.
-func approveCard(s *sys.Session, slug, sha, approver string, ready *verify.Ready, baseline []string, assumptions []string, dropped []string, protected []string, unresolved ...string) {
+// examples and `fails now` if any row fails, each ordinary Scenario once. The card of a picture
+// package says in their place that no scenario ran.
+func approveCard(s *sys.Session, slug, sha, approver string, ready *verify.Ready, picture bool, baseline []string, assumptions []string, dropped []string, protected []string, unresolved ...string) {
 	s.Puts("Intent: " + slug + " — " + ready.Intent.Title)
 	s.Puts("SHA-256: " + sha)
 	s.Puts("Approver: " + approver)
 	s.Puts("")
 	s.Puts("Acceptance")
+	if picture {
+		s.Puts("  " + noScenarioRan)
+	}
 	for i := 0; i < len(ready.Scenarios); {
 		first := ready.Scenarios[i]
 		j := i + 1

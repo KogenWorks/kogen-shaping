@@ -92,6 +92,7 @@ type refine struct {
 	allowed     []string
 	revision    *shapeRevision
 	observation string // the original's observations text
+	unrun       bool   // the original is a picture package: no readiness run observed it
 	measure     ContextMeasure
 	attempts    int
 
@@ -681,6 +682,10 @@ func refineIsRegular(path string) bool {
 // for the exact baseline, declarations, HEAD and tree, or a check of the original in the
 // scratch checkout. `original-readiness.json` records which and what ran.
 func (r *refine) originalReadiness(ctx context.Context) (err error) {
+	// A picture package has no readiness run.
+	if r.unrun, err = picturePackage(r.root, r.root, r.slug, r.cfg, nil, nil); err != nil || r.unrun {
+		return err
+	}
 	cached := r.rd.Cached(r.s, r.slug)
 	if cached != nil {
 		b, err := os.ReadFile(filepath.Join(r.root, ".kogen/local/readiness", r.slug+".json"))
@@ -891,9 +896,11 @@ func (r *refine) context(inputs *[]inputEntry) ([]any, error) {
 			documentInput("docs/testing-rules.md", "", testing, true))
 	}
 
-	dynamic := "# Original baseline observations\n" +
-		"Exact retained readiness result: " + filepath.Join(r.evidence, "original-readiness-observations.json") + "\n" +
-		r.observation + "\n" + selected + "\n"
+	observed := "Exact retained readiness result: " + filepath.Join(r.evidence, "original-readiness-observations.json") + "\n" + r.observation
+	if r.unrun {
+		observed = noScenarioRan
+	}
+	dynamic := "# Original baseline observations\n" + observed + "\n" + selected + "\n"
 	return provider.ContractBlocks(b.String(), dynamic), nil
 }
 
@@ -1531,12 +1538,25 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 		}
 	}
 
+	var removed []string
+	if r.revision != nil {
+		removed = sortedKeys(r.revision.removed)
+	}
+	picture, err := picturePackage(r.root, r.scratch, r.slug, r.cfg, overlayOf(r.proposed), removed)
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
 	checks := r.acceptanceChecks()
 	if r.revision != nil {
 		checks.proposed, checks.submissions, checks.request = r.proposed, attempt, r.in.Request
 		if text, _, tooLarge := checks.scopeRefusal(); tooLarge {
 			return r.refused(attempt, scopeGate, text)
 		}
+	}
+	if picture {
+		return r.checkPicture(ctx, attempt, paths, tree)
+	}
+	if r.revision != nil {
 		if text, err := checks.stepSelfcheck(ctx); err != nil {
 			return "", refineOutcome{}, err
 		} else if text != "" {
@@ -1602,26 +1622,8 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 		return "", refineOutcome{}, refineConstraint("Readiness changed candidate files; a stable ready correction is required.")
 	}
 
-	changes := map[string]string{}
-	for _, p := range paths {
-		if r.revision != nil {
-			f, err := readRevisionFile(r.scratch, p)
-			if err != nil || !f.present {
-				return "", refineOutcome{}, refineConstraint("A fixer removed or changed the file type of " + p)
-			}
-			if before := r.revision.owned[p]; before.present && before.mode != f.mode {
-				return "", refineOutcome{}, refineConstraint("A fixer changed permissions on " + p)
-			}
-			changes[p] = string(f.data)
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(r.scratch, p))
-		if err != nil {
-			return "", refineOutcome{}, err
-		}
-		changes[p] = string(b)
-	}
-	if err := r.saveText(fmt.Sprintf("candidate-%d", attempt), changes); err != nil {
+	changes, err := r.candidateChanges(attempt, paths)
+	if err != nil {
 		return "", refineOutcome{}, err
 	}
 
@@ -1661,6 +1663,74 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 		reference := filepath.Join(r.evidence, fmt.Sprintf("observations-%d.txt", attempt))
 		r.observed = ready
 		return verify.Acknowledgment(r.slug, ready, reference), refineOutcome{kind: refineObservations}, nil
+	}
+	return "accepted: complete accumulated draft is ready", refineOutcome{kind: refineReady, files: changes, ready: ready}, nil
+}
+
+// candidateChanges reads the checked candidate's files from the scratch checkout and saves them.
+func (r *refine) candidateChanges(attempt int, paths []string) (map[string]string, error) {
+	changes := map[string]string{}
+	for _, p := range paths {
+		if r.revision != nil {
+			f, err := readRevisionFile(r.scratch, p)
+			if err != nil || !f.present {
+				return nil, refineConstraint("A fixer removed or changed the file type of " + p)
+			}
+			if before := r.revision.owned[p]; before.present && before.mode != f.mode {
+				return nil, refineConstraint("A fixer changed permissions on " + p)
+			}
+			changes[p] = string(f.data)
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(r.scratch, p))
+		if err != nil {
+			return nil, err
+		}
+		changes[p] = string(b)
+	}
+	return changes, r.saveText(fmt.Sprintf("candidate-%d", attempt), changes)
+}
+
+// checkPicture checks a picture candidate: its steps are matched and a declared model is checked,
+// and no readiness run, configured check or contract review is made. tree is the candidate tree.
+func (r *refine) checkPicture(ctx context.Context, attempt int, paths []string, tree string) (string, refineOutcome, error) {
+	intent, scenarios, _, err := checkIntentPackage(r.scratch, r.slug, nil)
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	problems := feasibilityUnproven(r.scratch, intent)
+	if len(scenarios) > 0 {
+		checks := r.acceptanceChecks()
+		node, cucumber := checks.stepTool(r.tools.Node, "KOGEN_NODE"), checks.stepTool(r.tools.Cucumber, "KOGEN_CUCUMBER")
+		feedback, err := stepMatch(ctx, node, cucumber, r.scratch, configuredStepsDir(r.cfg), r.s.Env, r.slug, scenarios)
+		if err != nil {
+			return "", refineOutcome{}, err
+		}
+		if feedback != "" {
+			problems = append(problems, strings.Split(feedback, "\n")...)
+		}
+	}
+	modelProblems, err := pictureModelCheck(ctx, r.s, r.scratchR, r.tools, intent, r.ev, nil)
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	if problems = append(problems, modelProblems...); len(problems) > 0 {
+		return r.refused(attempt, "readiness", "not ready:\n"+strings.Join(problems, "\n"))
+	}
+	after, err := r.scratchR.Tree(r.head, nil)
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	if after != tree {
+		return "", refineOutcome{}, refineConstraint("The step match or the model check changed candidate files; a stable ready correction is required.")
+	}
+	changes, err := r.candidateChanges(attempt, paths)
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	ready, err := oneTimeReady(r.scratch, r.slug, r.scratchR, r.cfg, intent)
+	if err != nil {
+		return "", refineOutcome{}, err
 	}
 	return "accepted: complete accumulated draft is ready", refineOutcome{kind: refineReady, files: changes, ready: ready}, nil
 }

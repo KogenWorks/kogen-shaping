@@ -1,0 +1,341 @@
+package shape
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	sswoIntent   = ".kogen/intents/is-even/intent.md"
+	sswoFeature  = ".kogen/intents/is-even/acceptance.feature"
+	sswoSteps    = "features/steps/is-even__steps.js"
+	sswoModel    = ".kogen/intents/is-even/model.qnt"
+	sswoShared   = "features/steps/screen_steps.js"
+	sswoRequest  = "The task screen shows the title of each task."
+	sswoPNG      = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	sswoPassing  = "Feature: Task screen\n  Scenario: The title is shown\n    Given the task screen is open\n    Then the task list shows \"Buy milk\"\n"
+	sswoModelQnt = "module model {\n  var count: int\n  action init = count' = 0\n  action step = count' = count + 1\n  val staysZero = count == 0\n}\n"
+)
+
+// sswoRun is what one command left behind: its exit, its output and what the stand-ins logged.
+type sswoRun struct {
+	Exit        int    `json:"exit"`
+	Error       string `json:"error"`
+	Stdout      string `json:"stdout"`
+	Stderr      string `json:"stderr"`
+	FeatureRuns int    `json:"feature_runs"`
+	CheckRuns   int    `json:"check_runs"`
+	Reviews     int    `json:"reviews"`
+}
+
+type sswoObs struct {
+	Submit    sswoRun            `json:"submit"`
+	Published bool               `json:"published"`
+	Controls  bool               `json:"controls"`
+	Revision  sswoRun            `json:"revision"`
+	Revised   string             `json:"revised"`
+	Others    map[string]sswoRun `json:"others"`
+
+	Card      sswoRun `json:"card"`
+	Approve   sswoRun `json:"approve"`
+	Approval  string  `json:"approval_sha256"`
+	Readiness string  `json:"readiness_sha256"`
+	Scenarios int     `json:"readiness_scenarios"`
+	Moved     sswoRun `json:"moved"`
+	Removed   sswoRun `json:"removed"`
+
+	Feedback   string  `json:"feedback"`
+	Model      sswoRun `json:"model"`
+	ModelNotes string  `json:"model_feedback"`
+	StepBodies bool    `json:"step_bodies_ran"`
+
+	Prompt      string `json:"prompt"`
+	PlainPrompt string `json:"plain_prompt"`
+}
+
+type sswoProject struct {
+	*shpFx
+	x *shapeExec
+}
+
+// sswoNew is a committed project with scripts/screen, a cited picture, two shared step
+// definitions and stand-in acceptance and check commands that log their calls.
+func sswoNew(t *testing.T, screenMode os.FileMode, picture bool) *sswoProject {
+	t.Helper()
+	f := newShpFx(t)
+	f.useExternalShape()
+	f.writeLineup("version: 1\ncommands:\n  checks: [{name: unit, run: 'sh check.sh'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n",
+		"shape: {executor: claude-code, model: claude-opus-5-5, effort: xhigh}\n")
+	f.write("check.sh", "echo check >> '"+f.Aux+"/checks'\n")
+	f.write("accept.sh", "echo \"$KOGEN_ACCEPTANCE_FEATURES\" >> '"+f.Aux+"/features'\n"+
+		"case \"$KOGEN_ACCEPTANCE_FEATURES\" in */check.feature) : > \"$KOGEN_ACCEPTANCE_REPORT\"; exit 0;; esac\n"+
+		"cp '"+f.Aux+"/report' \"$KOGEN_ACCEPTANCE_REPORT\"\nexit $(cat '"+f.Aux+"/exit')\n")
+	f.write("scripts/screen", "#!/bin/sh\nexit 0\n")
+	if err := os.Chmod(filepath.Join(f.Root, "scripts/screen"), screenMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.Root, "features/steps/calc_steps.js")); err != nil {
+		t.Fatal(err)
+	}
+	f.write(sswoShared, sswoSharedSteps(f.Aux, true, false))
+	if picture {
+		f.write(".kogen/local/knowledge/cited/tasks.png", string(sswoPicture(t)))
+	}
+	f.git("add", "-A")
+	f.git("commit", "-qm", "screen project")
+	return &sswoProject{shpFx: f}
+}
+
+func sswoSharedSteps(aux string, list, ambiguous bool) string {
+	mark := "function () { require('node:fs').appendFileSync(" + sswoQuote(aux+"/bodies") + ", 'ran\\n'); }"
+	text := "const {Given, Then} = require('@cucumber/cucumber');\nGiven('the task screen is open', " + mark + ");\n"
+	if list {
+		text += "Then('the task list shows {string}', " + strings.Replace(mark, "function ()", "function (title)", 1) + ");\n"
+	}
+	if ambiguous {
+		text += "Then(/^the task list shows \"Done\"$/, " + mark + ");\n"
+	}
+	return text
+}
+
+func sswoQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func sswoPicture(t *testing.T) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(sswoPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func sswoIntentText(t *testing.T, model string, step bool) string {
+	t.Helper()
+	sum := sha256.Sum256(sswoPicture(t))
+	acceptance := "- " + sswoFeature + "\n"
+	if step {
+		acceptance += "- " + sswoSteps + "\n"
+	}
+	return "# Show the task screen\n\nSlug: is-even\nModel: " + model + "\nAcceptance:\n" + acceptance +
+		"\nThe task screen shows the title of each task.\n\n" +
+		"An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions.\n\n" +
+		"```kogen-design-reference\n[{\"file\":\"tasks.png\",\"sha256\":\"" + hex.EncodeToString(sum[:]) + "\",\"governs\":\"The whole task screen.\",\"capture\":\"tasks.png\"," +
+		"\"shows\":[{\"part\":\"Title\",\"now\":\"missing\",\"words\":\"The task screen shows the title of each task.\"}],\"removes\":[]}]\n```\n\n" +
+		"## Decisions\n- The task screen shows the title of each task. (source: request)\n\n## Source comparison\n- Addressed: the title of each task.\n\n" +
+		"## Tests\n- The task screen shows the title of each task: the scenario (scenario)\n\n## Feasibility\n- none\n"
+}
+
+func sswoFiles(pairs ...string) map[string]any {
+	var files []any
+	for i := 0; i < len(pairs); i += 2 {
+		files = append(files, map[string]any{"path": pairs[i], "content": pairs[i+1]})
+	}
+	return map[string]any{"files": files}
+}
+
+func sswoPackage(t *testing.T, feature string) map[string]any {
+	return sswoFiles(sswoIntent, sswoIntentText(t, "not applicable — one static screen", false), sswoFeature, feature)
+}
+
+func sswoStop(int, string) (executor.RoundResult, error) {
+	return executor.RoundResult{}, errors.New("observed: no further round")
+}
+
+func (p *sswoProject) count(name, contains string) int {
+	b, _ := os.ReadFile(filepath.Join(p.Aux, name))
+	n := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		if line != "" && strings.Contains(line, contains) {
+			n++
+		}
+	}
+	return n
+}
+
+// observe runs one command with fresh logs and reports what it left.
+func (p *sswoProject) observe(reviews func() int, command func() (int, error)) sswoRun {
+	p.t.Helper()
+	for _, name := range []string{"features", "checks"} {
+		if err := os.Remove(filepath.Join(p.Aux, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			p.t.Fatal(err)
+		}
+	}
+	exit, err := command()
+	run := sswoRun{Exit: exit, Stdout: p.Stdout.String(), Stderr: p.Stderr.String(),
+		FeatureRuns: p.count("features", "is-even/acceptance.feature"), CheckRuns: p.count("checks", "check")}
+	if err != nil {
+		run.Error = err.Error()
+		if e, ok := sys.AsError(err); ok {
+			run.Error = e.Render()
+		}
+	}
+	if reviews != nil {
+		run.Reviews = reviews()
+	}
+	return run
+}
+
+func (p *sswoProject) submit(files map[string]any) sswoRun {
+	p.t.Helper()
+	p.x = &shapeExec{t: p.t, images: true, rounds: []func(int, string) (executor.RoundResult, error){result(files), sswoStop}}
+	return p.observe(func() int { return len(p.x.contractStarts) }, func() (int, error) { return p.shapeWith(p.x, sswoRequest) })
+}
+
+func (p *sswoProject) approve(hash string) sswoRun {
+	p.t.Helper()
+	return p.observe(nil, func() (int, error) { return p.approveAs(hash) })
+}
+
+func (p *sswoProject) feedback() string {
+	if p.x == nil || len(p.x.inputs) < 2 {
+		return ""
+	}
+	return p.x.inputs[1].Feedback
+}
+
+func (p *sswoProject) accepted(files map[string]any) {
+	p.t.Helper()
+	if run := p.submit(files); run.Exit != 0 || run.Error != "" {
+		p.t.Fatalf("setup: shaping the picture package: got exit %d %q, want accepted\n%s\n%s", run.Exit, run.Error, run.Stderr, p.feedback())
+	}
+}
+
+func TestSSWOObserve(t *testing.T) {
+	var o sswoObs
+	switch mode := os.Getenv("SSWO_MODE"); mode {
+	case "submit":
+		p := sswoNew(t, 0o755, true)
+		p.setFeatureReport("report", sswoPassing, "PASSED", 0)
+		o.Submit = p.submit(sswoPackage(t, sswoPassing))
+		o.Published = p.exists(sswoIntent) && p.exists(sswoFeature) && p.exists(".kogen/local/readiness/is-even.json")
+		o.Controls = p.exists(".kogen/intents/is-even/controls.json")
+		if o.Published {
+			revised := strings.Replace(sswoPassing, "Buy milk", "Buy bread", 1)
+			p.setFeatureReport("report", revised, "PASSED", 0)
+			hash := p.packageHash()
+			x := &shapeExec{t: t, images: true, rounds: []func(int, string) (executor.RoundResult, error){result(sswoFiles(sswoFeature, revised)), sswoStop}}
+			o.Revision = p.observe(func() int { return len(x.contractStarts) }, func() (int, error) {
+				p.newSession()
+				return Shape(context.Background(), p.S, ShapeInput{Project: p.Root, Tools: fixtureTools(p.S), Slug: shpSlug, Revise: hash,
+					Request: "Correct the scenario: the list shows Buy bread.", RequestPath: filepath.Join(p.Aux, "correction.txt"),
+					Client: p.Client, External: x.external()})
+			})
+			o.Revised = p.read(sswoFeature)
+		}
+		own := "Feature: Task screen\n  Scenario: The title is shown\n    Given is-even: the screen is open\n    Then is-even: the list shows the title\n"
+		ownSteps := "const {Given, Then} = require('@cucumber/cucumber');\nGiven('is-even: the screen is open', function () {});\nThen('is-even: the list shows the title', function () {});\n"
+		o.Others = map[string]sswoRun{}
+		for _, other := range []string{"step file", "script not executable", "no cited picture"} {
+			mode, picture, feature := os.FileMode(0o755), true, sswoPassing
+			files := sswoPackage(t, sswoPassing)
+			switch other {
+			case "step file":
+				feature = own
+				files = sswoFiles(sswoIntent, sswoIntentText(t, "not applicable — one static screen", true), sswoFeature, own, sswoSteps, ownSteps)
+			case "script not executable":
+				mode = 0o644
+			case "no cited picture":
+				picture = false
+			}
+			q := sswoNew(t, mode, picture)
+			q.setFeatureReport("report", feature, "FAILED", 1)
+			o.Others[other] = q.submit(files)
+		}
+	case "approve":
+		p := sswoNew(t, 0o755, true)
+		p.setFeatureReport("report", sswoPassing, "PASSED", 0)
+		p.accepted(sswoPackage(t, sswoPassing))
+		hash := p.packageHash()
+		o.Card = p.approve("")
+		o.Approve = p.approve(hash)
+		var approval struct{ SHA256 string }
+		if b, err := os.ReadFile(filepath.Join(p.Root, ".kogen/local/approvals/is-even.json")); err == nil {
+			if err := json.Unmarshal(b, &approval); err != nil {
+				t.Fatal(err)
+			}
+		}
+		o.Approval = approval.SHA256
+		var ready struct {
+			SHA256    string
+			Scenarios []any
+		}
+		o.Scenarios = -1
+		if b, err := os.ReadFile(filepath.Join(p.Root, ".kogen/local/readiness/is-even.json")); err == nil {
+			if err := json.Unmarshal(b, &ready); err != nil {
+				t.Fatal(err)
+			}
+			o.Readiness, o.Scenarios = ready.SHA256, len(ready.Scenarios)
+		}
+		p.write("app.txt", "moved\n")
+		p.git("add", "app.txt")
+		p.git("commit", "-qm", "unrelated change")
+		o.Moved = p.approve("")
+		p.write(sswoShared, sswoSharedSteps(p.Aux, false, false))
+		p.git("add", sswoShared)
+		p.git("commit", "-qm", "remove a shared sentence")
+		o.Removed = p.approve("")
+	case "match":
+		p := sswoNew(t, 0o755, true)
+		p.write(sswoShared, sswoSharedSteps(p.Aux, true, true))
+		p.git("add", sswoShared)
+		p.git("commit", "-qm", "an overlapping sentence")
+		bad := "Feature: Task screen\n  Scenario: The title is shown\n    Given the task screen is open\n    Then the task list shows \"Done\"\n    And the task counter shows 3\n"
+		p.setFeatureReport("report", bad, "PASSED", 0)
+		o.Submit = p.submit(sswoPackage(t, bad))
+		o.Feedback = p.feedback()
+		o.StepBodies = p.count("bodies", "ran") > 0
+		m := sswoNew(t, 0o755, true)
+		m.setFeatureReport("report", sswoPassing, "PASSED", 0)
+		o.Model = m.submit(sswoFiles(sswoIntent, sswoIntentText(t, sswoModel+" invariants=staysZero seed=1 samples=10 steps=5", false),
+			sswoFeature, sswoPassing, sswoModel, sswoModelQnt))
+		o.ModelNotes = m.feedback()
+	case "prompt":
+		for _, screen := range []bool{true, false} {
+			p := sswoNew(t, 0o755, true)
+			p.write(".kogen/intents/print-greeting/intent.md", "# Print greeting\n\nSlug: print-greeting\nModel: not applicable — test\nAcceptance:\n- .kogen/intents/print-greeting/acceptance.feature\n- features/steps/print-greeting__steps.js\n\nPrint hello.\n\n## Decisions\n- Print hello. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Prints hello: scenario (scenario)\n\n## Feasibility\n- none\n")
+			p.write(".kogen/intents/print-greeting/acceptance.feature", "Feature: Print greeting\n  Scenario: Prints hello\n    Then print-greeting: the program prints \"hello\"\n")
+			p.write("features/steps/print-greeting__steps.js", "const {Then} = require('@cucumber/cucumber');\nThen('print-greeting: the program prints {string}', function () {});\n")
+			if !screen {
+				if err := os.Remove(filepath.Join(p.Root, "scripts/screen")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.git("add", "-A")
+			p.git("commit", "-qm", "earlier Intent")
+			x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){sswoStop}}
+			p.shapeWith(x, sswoRequest)
+			if len(x.starts) == 0 {
+				t.Fatalf("shaping started no session: %s", p.Stderr)
+			}
+			text := x.starts[0].Brief.Stable + x.starts[0].Brief.Dynamic
+			if screen {
+				o.Prompt = text
+			} else {
+				o.PlainPrompt = text
+			}
+		}
+	default:
+		t.Fatalf("unknown SSWO_MODE %q", mode)
+	}
+	data, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SSWO_OUT"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

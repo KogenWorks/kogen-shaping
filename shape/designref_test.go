@@ -210,7 +210,7 @@ func TestDesignReferenceCardAndHash(t *testing.T) {
 		s.Stdout = &out
 		approveCard(s, "demo", strings.Repeat("a", 64), "Me", &verify.Ready{
 			Intent: &project.Intent{Title: "Demo", Text: text},
-		}, []string{".kogen/intents/demo/intent.md"}, nil, nil, nil)
+		}, false, []string{".kogen/intents/demo/intent.md"}, nil, nil, nil)
 		return out.String()
 	}
 	t.Run("card lists files", func(t *testing.T) {

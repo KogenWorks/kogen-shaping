@@ -869,7 +869,8 @@ func (sh *shaping) handOver(stop outcome) (outcome, error) {
 			return outcome{}, err
 		}
 	}
-	sh.ready = p.ready
+	// A package is remembered only after a readiness run, so never a picture package.
+	sh.ready, sh.picture = p.ready, false
 	return outcome{kind: outReady}, sh.recordReadyRun()
 }
 
@@ -1032,6 +1033,7 @@ type shaping struct {
 	// lastObservationsPath is the observations file of the last readiness check, relative to the root.
 	lastObservationsPath string
 	lastFresh            bool // the last certify ran readiness
+	picture              bool // the current submission is a picture package
 	roundGates           *roundGateTracker
 	lastModelMS          int64
 	lastModelUnknown     bool // lastModelMS is an external round's span, not a model time
@@ -1193,7 +1195,18 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		}
 		closeEarlier = !named
 	}
-	blocks, err := contextBlocks(promptInput{closeEarlier: closeEarlier, knowledgeDigest: &knowledgeDigest, root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence,
+	screen, err := screenProject(sh.root)
+	if err != nil {
+		return 0, err
+	}
+	var sentences []string
+	if screen {
+		node, cucumber := sh.stepTool(sh.rd.Tools.Node, "KOGEN_NODE"), sh.stepTool(sh.rd.Tools.Cucumber, "KOGEN_CUCUMBER")
+		if sentences, err = sharedSentences(ctx, node, cucumber, sh.root, sh.stepsDir(), sh.s.Env); err != nil {
+			return 0, err
+		}
+	}
+	blocks, err := contextBlocks(promptInput{screen: screen, sentences: sentences, closeEarlier: closeEarlier, knowledgeDigest: &knowledgeDigest, root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence,
 		head: nav["revision"].(map[string]any)["head"].(string), inputs: capture})
 	if err != nil {
 		return 0, err
@@ -2525,7 +2538,10 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 		sh.refused(contractGate, problems)
 		return "invalid submission:\n" + strings.Join(problems, "\n"), outcome{kind: outInvalid, problems: problems}, nil
 	}
-	if lines := sh.submissionControlsRunCap(); len(lines) > 0 {
+	if sh.picture, err = picturePackage(sh.root, sh.root, sh.slug, sh.cfg, overlayOf(sh.proposed), nil); err != nil {
+		return "", outcome{}, err
+	}
+	if lines := sh.submissionControlsRunCap(); !sh.picture && len(lines) > 0 {
 		confirmed := contractConfirmed{wrong: lines, wrongHeadline: wrongHeadline(countProblemLines(lines), sh.slug, int(controlsTimeCap/time.Second))}
 		sh.contractLines = lines
 		sh.refused(contractGate, lines)
@@ -2543,6 +2559,16 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	evidenceHash := cheap.evidenceHash
 	if hash, err = sh.packageHash(); err != nil {
 		return "", outcome{}, err
+	}
+	if sh.picture {
+		if len(cheap.held) > 0 {
+			text, out, _ := sh.settleHeld(cheap.held)
+			return text, out, nil
+		}
+		if err := sh.acceptPicture(); err != nil {
+			return "", outcome{}, err
+		}
+		return "accepted: the Intent is ready", outcome{kind: outReady}, nil
 	}
 	sh.progress("kogen: checking readiness")
 	if len(cheap.held) > 0 {
@@ -2820,7 +2846,11 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 	// Readiness observes its own working copy, so it runs together with the other checks. A
 	// package the contract review already refused was ready and is not observed again.
 	var run *readinessRun
-	if !slices.ContainsFunc(sh.batch, func(h heldRefusal) bool { return h.gate == contractGate }) {
+	if sh.picture {
+		for _, gate := range []string{staticGate, "readiness", contractGate, "wrong_implementation"} {
+			sh.roundGates.set(gate, "skipped", 0)
+		}
+	} else if !slices.ContainsFunc(sh.batch, func(h heldRefusal) bool { return h.gate == contractGate }) {
 		run = sh.startReadiness(ctx, files, hash)
 	}
 	defer func() {
@@ -2841,6 +2871,11 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 	}
 	if err = sh.postSubmitChecks(ctx, string(written), evidence, hash); err != nil {
 		return cheapResult{}, err
+	}
+	if sh.picture {
+		if err = sh.pictureGates(ctx, files); err != nil {
+			return cheapResult{}, err
+		}
 	}
 	if run != nil {
 		// A static result reused without running ran no process beside the observation.
@@ -3774,7 +3809,11 @@ func (sh *shaping) printReady(added []string, usageLine string) int {
 	}
 	sh.s.Puts("Step files: " + stepText)
 	sh.s.Puts("Model: " + sh.ready.Intent.ModelLine)
-	sh.s.Puts(fmt.Sprintf("Scenarios: %d (%d fail now, %d pass now)", len(sh.ready.Scenarios), failing, passing))
+	if sh.picture {
+		sh.s.Puts(noScenarioRan)
+	} else {
+		sh.s.Puts(fmt.Sprintf("Scenarios: %d (%d fail now, %d pass now)", len(sh.ready.Scenarios), failing, passing))
+	}
 	if sh.deferredSummary != nil {
 		for _, line := range sh.deferredSummary.lines() {
 			sh.s.Puts(line)

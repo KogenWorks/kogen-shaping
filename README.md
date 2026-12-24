@@ -97,6 +97,33 @@ ids and revisions) to `.kogen/local/shaping/<slug>/events.ndjson`. A refused or 
 before any model call with `rules/refused: <reason>` or `rules/unavailable: <reason>` and a `studio_rules_refused`
 event. Without the file nothing changes. Rules never override approval, checks or protected paths.
 
+## Pictured screens
+
+A picture package is a package for which all three hold: a cited picture exists under
+`.kogen/local/knowledge/cited/`, the checkout holds an executable file `scripts/screen`, and the
+package writes, changes or removes no file under the steps folder (its proposals and its
+`Acceptance:` list hold none, its protected replacements replace none and it retires none). Its
+screen is judged in Build, so Shape submission, `--revise` (the check of the original package
+included) and approval skip:
+
+- `controls.json`, and with it every reference and wrong-implementation run;
+- the readiness run, so no scenario runs and no declared Feasibility evidence can be proven
+  (write `- none`);
+- the configured checks (`commands.checks`);
+- the contract review.
+
+In their place every step of `acceptance.feature` must match exactly one definition among the
+`.js` files directly in the steps folder. They are loaded with Cucumber and matched; no scenario,
+hook or step body runs. A declared `model.qnt` is checked on its own, outside the checkout. Intent
+lint, the design reference block, the decision, literal and example checks and questions stay, as
+do the setup, the runner check and the fixers. The recorded readiness holds no scenario result and
+the approval card says `No scenario ran before Build.` Nothing shows before Build that a scenario
+fails on the unchanged tree or rejects wrong code; correct a wrong scenario by revising the Intent.
+
+In a project with `scripts/screen` and a cited picture, the shaper's task text lists the project's
+step sentences that carry no Intent name. A package that needs a step file of its own is checked as
+every other package is.
+
 ## Reading Shape controls
 
 The summary line `Wrong-implementation control` reports the optional stand-in
