@@ -1929,7 +1929,7 @@ func (sh *shaping) candidateBlobs() map[string]int {
 // (from overlay if non-nil, else from disk).
 func controlsProtectedPaths(root, slug string, overlay map[string][]byte) map[string]bool {
 	out := map[string]bool{}
-	diff, err := (&project.Intent{Root: root, Slug: slug, Overlay: overlay}).ProtectedDiff()
+	diff, err := protectedDiff(root, slug, overlay)
 	if err != nil || diff == nil {
 		return out
 	}

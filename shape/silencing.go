@@ -176,7 +176,7 @@ func checkPackageSilencing(repo *git.Repo, root, head, slug, intentText string, 
 			content[p] = body
 		}
 	}
-	if diff, err := (&project.Intent{Root: root, Slug: slug, Overlay: ov}).ProtectedDiff(); err == nil && diff != nil {
+	if diff, err := protectedDiff(root, slug, ov); err == nil && diff != nil {
 		if rows, err := replacementRows(diff); err == nil {
 			for _, row := range rows {
 				if after, err := base64.StdEncoding.DecodeString(row.After); err == nil {

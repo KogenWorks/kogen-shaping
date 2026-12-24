@@ -1,0 +1,174 @@
+package shape
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+)
+
+const (
+	swprListSteps = "features/steps/list-items__steps.js"
+	swprAddSteps  = "features/steps/add-item__steps.js"
+	swprSidecar   = ".kogen/intents/is-even/protected-changes.json"
+)
+
+type swprRow struct {
+	Path   string `json:"path"`
+	Before string `json:"before"`
+	After  string `json:"after"`
+}
+
+type swprObs struct {
+	Exit    int      `json:"exit"`
+	Err     string   `json:"err"`
+	Outputs []string `json:"outputs"`
+
+	IntentWritten bool `json:"intent_written"`
+	// Published and Kept are the replacement file of the published Intent and of the retained
+	// proposal's kept copy at the end; "" when there is none.
+	Published string `json:"published"`
+	Kept      string `json:"kept"`
+	// KeptRound1 and KeptRound2 are the kept copy right after the first and second call.
+	KeptRound1 string `json:"kept_round1"`
+	KeptRound2 string `json:"kept_round2"`
+
+	PublishedRows []swprRow `json:"published_rows"`
+	Round1Rows    []swprRow `json:"round1_rows"`
+
+	ListBefore string `json:"list_before"`
+	ListNew    string `json:"list_new"`
+	AddBefore  string `json:"add_before"`
+	AddNew     string `json:"add_new"`
+}
+
+func swprSteps(slug, value string) string {
+	return "const { Then } = require('@cucumber/cucumber');\nThen('" + slug + ": done', function () { return '" + value + "'; });\n"
+}
+
+func swprEarlier(f *shpFx, slug string) {
+	dir := ".kogen/intents/" + slug
+	steps := "features/steps/" + slug + "__steps.js"
+	f.write(dir+"/intent.md", "# Old\n\nSlug: "+slug+"\nModel: not applicable — test\nAcceptance:\n- "+dir+"/acceptance.feature\n- "+steps+"\n\nOld.\n\n## Decisions\n- Keep. (source: request)\n\n## Source comparison\n- Done.\n\n## Tests\n- Old: test (scenario)\n\n## Feasibility\n- none\n")
+	f.write(dir+"/acceptance.feature", "Feature: Old\n  Scenario: Done\n    Then "+slug+": done\n")
+	f.write(steps, swprSteps(slug, "old"))
+}
+
+func swprRows(t *testing.T, text string) []swprRow {
+	t.Helper()
+	if text == "" {
+		return nil
+	}
+	var rows []swprRow
+	if err := json.Unmarshal([]byte(text), &rows); err != nil {
+		return nil
+	}
+	for i := range rows {
+		before, err1 := base64.StdEncoding.DecodeString(rows[i].Before)
+		after, err2 := base64.StdEncoding.DecodeString(rows[i].After)
+		if err1 != nil || err2 != nil {
+			t.Fatalf("undecodable replacement row %q", rows[i].Path)
+		}
+		rows[i].Before, rows[i].After = string(before), string(after)
+	}
+	return rows
+}
+
+func TestShapeWithdrawsAProposedReplacementObservation(t *testing.T) {
+	which := os.Getenv("SWPR_CASE")
+	obs := swprObs{
+		ListBefore: swprSteps("list-items", "old"), ListNew: swprSteps("list-items", "new"),
+		AddBefore: swprSteps("add-item", "old"), AddNew: swprSteps("add-item", "new"),
+	}
+
+	file := func(path, content string) map[string]any { return map[string]any{"path": path, "content": content} }
+	// The first package is refused because its acceptance preparation fails on the unchanged
+	// tree; the corrected feature is the repair.
+	corrected := strings.Replace(shpFeature, "Given is-even: the number 4", "Given is-even: the number 6", 1)
+	repair := file(".kogen/intents/is-even/acceptance.feature", corrected)
+	call := func(id string, files ...any) shpStep { return shpSubmit(id, map[string]any{"files": files}) }
+	first := func(extra ...any) shpStep {
+		files := shpFiles()
+		files["files"] = append(files["files"].([]any), extra...)
+		return shpSubmit("c1", files)
+	}
+	newList := file(swprListSteps, obs.ListNew)
+
+	var steps []shpStep
+	second := "c2"
+	switch which {
+	case "original-content":
+		steps = []shpStep{first(newList), call("c2", repair, file(swprListSteps, obs.ListBefore))}
+	case "one-of-two":
+		steps = []shpStep{first(newList, file(swprAddSteps, obs.AddNew)), call("c2", repair, file(swprListSteps, obs.ListBefore))}
+	case "empty-array":
+		steps = []shpStep{first(newList), call("c2", repair, file(swprSidecar, "[]"))}
+	case "empty-content":
+		steps = []shpStep{first(newList), call("c2", repair, file(swprSidecar, ""))}
+	case "later-proposal":
+		second = "p2"
+		steps = []shpStep{first(newList), pfPropose("p2", pfFile(swprSidecar, "")), call("c2", repair, file(swprAddSteps, obs.AddNew))}
+	default:
+		t.Fatalf("unknown SWPR_CASE %q", which)
+	}
+	// Acknowledgments of the accounted red, then a question that ends a Shape that did not publish.
+	steps = append(steps, call("a1", repair), call("a2", repair),
+		shpSubmit("stop", map[string]any{"questions": []any{shpQuestion("Stop?")}}), shpUI(1))
+
+	f := newShpFx(t, steps...)
+	f.setReport("PREPARATION_FAILED", 1)
+	f.setFeatureReport("corrected-report", corrected, "FAILED", 1)
+	swprEarlier(f, "list-items")
+	swprEarlier(f, "add-item")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier Intents")
+
+	// kept is the kept copy of the replacement file; an empty one is still there.
+	kept := func() string {
+		if _, err := os.Lstat(f.Root + "/" + pfCustody + swprSidecar); err != nil {
+			return ""
+		}
+		if text := f.custody(swprSidecar); text != "" {
+			return text
+		}
+		return "(empty file)"
+	}
+	seen := map[string]bool{}
+	f.Prov.route = func(req map[string]any) *shpStep {
+		out := shpOutputs(req)
+		if _, ok := out["c1"]; ok && !seen["c1"] {
+			seen["c1"] = true
+			obs.KeptRound1 = kept()
+		}
+		if _, ok := out[second]; ok && !seen[second] {
+			seen[second] = true
+			obs.KeptRound2 = kept()
+		}
+		return nil
+	}
+
+	exit, err := f.shape("Add calc.is_even(n).")
+	obs.Exit, obs.Outputs = exit, f.allToolOutputs()
+	if err != nil {
+		obs.Err = err.Error()
+	}
+	obs.IntentWritten = f.exists(".kogen/intents/is-even/intent.md")
+	if f.exists(swprSidecar) {
+		obs.Published = f.read(swprSidecar)
+		if obs.Published == "" {
+			obs.Published = "(empty file)"
+		}
+	}
+	obs.Kept = kept()
+	obs.PublishedRows = swprRows(t, obs.Published)
+	obs.Round1Rows = swprRows(t, obs.KeptRound1)
+
+	b, err := json.Marshal(obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SWPR_OUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

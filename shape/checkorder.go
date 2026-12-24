@@ -266,6 +266,15 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 		if err := sh.keepProposals(); err != nil {
 			return "", outcome{}, false, err
 		}
+		// That includes a withdrawal: the replacement file an earlier round wrote goes back.
+		sidecar := protectedChangesPath(sh.slug)
+		if rows, ok := before[sidecar]; ok {
+			if _, written := sh.originals[sidecar]; written {
+				if err := os.WriteFile(filepath.Join(sh.root, sidecar), []byte(rows), 0o666); err != nil {
+					return "", outcome{}, false, err
+				}
+			}
+		}
 	}
 	// A refused decision must not be written back. This follows the publication reset, so that the
 	// restored earlier proposals lose its line too.

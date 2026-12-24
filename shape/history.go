@@ -144,7 +144,7 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]
 // declaration.
 func protectedHistory(root, slug, intentText string, overlay map[string][]byte) (problems, undeclared []string, err error) {
 	replaced := map[string]bool{}
-	diff, err := (&project.Intent{Root: root, Slug: slug, Overlay: overlay}).ProtectedDiff()
+	diff, err := protectedDiff(root, slug, overlay)
 	if err != nil {
 		problems = append(problems, err.Error())
 	} else if diff != nil {
@@ -479,6 +479,16 @@ func namesPath(line, p string) bool {
 
 func protectedChangesPath(slug string) string {
 	return project.IntentDir(slug) + "/protected-changes.json"
+}
+
+// protectedDiff is the ProtectedDiff of a proposed package. An empty replacement file in the
+// overlay is a withdrawal that check_package does not retain: the copy still in the checkout
+// does not count.
+func protectedDiff(root, slug string, overlay map[string][]byte) ([]byte, error) {
+	if b, ok := overlay[protectedChangesPath(slug)]; ok && len(b) == 0 {
+		return nil, nil
+	}
+	return (&project.Intent{Root: root, Slug: slug, Overlay: overlay}).ProtectedDiff()
 }
 
 type replacementRow struct {

@@ -323,3 +323,40 @@ func TestShapePatchRejectsSymlinkReplacementAndRetainsNothing(t *testing.T) {
 		t.Fatalf("expected no retained feature, got %q", got)
 	}
 }
+
+// The original content of a file withdraws the replacement an earlier call kept, with the copy
+// that call wrote into the checkout; a check_package call only views the withdrawal.
+func TestShapeWithdrawsAKeptReplacement(t *testing.T) {
+	parallel(t)
+	const newSteps = "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\n"
+	const original = "const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\nThen('old-calc: merge', function () {});\n"
+	const sidecar = ".kogen/intents/is-even/protected-changes.json"
+
+	first := isEvenWith("Update the calculator.")
+	first["files"] = append(first["files"].([]any), pfFile(oldCalcSteps, newSteps))
+	f := newShpFx(t,
+		shpSubmit("c1", first),
+		cpCheck("k1", map[string]any{"files": []any{pfFile(sidecar, "[]")}}),
+		shpSubmit("c2", replacementOf(oldCalcSteps, original)),
+		shpAck("c3"))
+	f.withOldCalc()
+	written := map[string]bool{}
+	f.Prov.route = func(req map[string]any) *shpStep {
+		for id := range shpOutputs(req) {
+			if _, seen := written[id]; !seen {
+				written[id] = f.exists(sidecar)
+			}
+		}
+		return nil
+	}
+	if exit, err := f.shape("Add calc.is_even(n)."); err != nil || exit != 0 {
+		t.Fatalf("exit %d, err %v\n%s", exit, err, f.Stderr)
+	}
+	if !written["c1"] || !written["k1"] {
+		t.Fatalf("got replacement file after the first submit %t and after check_package %t, want both", written["c1"], written["k1"])
+	}
+	if f.exists(sidecar) || f.custody(sidecar) != "" {
+		t.Fatalf("got a replacement file after the withdrawal, want none: %q", f.allToolOutputs())
+	}
+	shpEq(t, "earlier file", f.read(oldCalcSteps), original)
+}

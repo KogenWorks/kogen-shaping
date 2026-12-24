@@ -1868,10 +1868,9 @@ func (sh *shaping) proposeFiles(args map[string]any) (string, error) {
 	}
 	if problems != nil {
 		if len(sub.files) > 0 {
-			paths := make([]string, len(sub.files))
-			for i, f := range sub.files {
-				sh.proposed[f.path] = f.content
-				paths[i] = f.path
+			paths, err := sh.retain(sub.files)
+			if err != nil {
+				return "", err
 			}
 			if err := sh.keepProposals(); err != nil {
 				return "", err
@@ -1885,10 +1884,9 @@ func (sh *shaping) proposeFiles(args map[string]any) (string, error) {
 		return "invalid proposal:\n" + strings.Join(problems, "\n") +
 			"\nNo files from this call were retained; earlier proposals are unchanged.", nil
 	}
-	paths := make([]string, len(sub.files))
-	for i, f := range sub.files {
-		sh.proposed[f.path] = f.content
-		paths[i] = f.path
+	paths, err := sh.retain(sub.files)
+	if err != nil {
+		return "", err
 	}
 	if err := sh.keepProposals(); err != nil {
 		return "", err
@@ -2307,7 +2305,9 @@ func (sh *shaping) precheck(args map[string]any) (string, bool, error) {
 		}
 		if gaps = sh.declaredGaps(merged); len(gaps) > 0 {
 			files = true
-			sh.proposed = merged
+			if _, err := sh.retain(sub.files); err != nil {
+				return "", false, err
+			}
 			if err := sh.keepProposals(); err != nil {
 				return "", false, err
 			}
@@ -2340,10 +2340,9 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 			sh.refused("validation", problems)
 		}
 		if len(sub.files) > 0 {
-			paths := make([]string, len(sub.files))
-			for i, f := range sub.files {
-				sh.proposed[f.path] = f.content
-				paths[i] = f.path
+			paths, err := sh.retain(sub.files)
+			if err != nil {
+				return "", outcome{}, err
 			}
 			if err := sh.keepProposals(); err != nil {
 				return "", outcome{}, err
@@ -2432,8 +2431,8 @@ func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, 
 // complete candidate.
 func (sh *shaping) acceptFiles(ctx context.Context, submitted []proposedFile) (string, outcome, error) {
 	before := maps.Clone(sh.proposed)
-	for _, f := range submitted {
-		sh.proposed[f.path] = f.content
+	if _, err := sh.retain(submitted); err != nil {
+		return "", outcome{}, err
 	}
 	p := project.IntentMDPath(sh.slug)
 	if draft, ok := sh.proposed[p]; ok {
@@ -3431,6 +3430,10 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 	var patchProblems []string
 	var files []proposedFile
 	replacements := map[string]string{}
+	sidecar := protectedChangesPath(slug)
+	kept := sh.keptReplacements()
+	withdrawn := map[string]bool{} // paths whose kept row goes
+	withdrawAll := false
 	seen := map[string]bool{}
 	extra := map[string]bool{}
 	for p := range sh.proposed {
@@ -3486,6 +3489,13 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 				hardProblems = append(hardProblems, fmt.Sprintf("%s: a replacement of an earlier Intent's file may hold at most %d bytes", p, maxIntentFolderFileBytes))
 			}
 			replacements[p] = after
+		case p == sidecar && withdrawsEveryReplacement(c):
+			withdrawAll, seen[p] = true, true
+			delete(extra, p)
+			continue
+		case slices.Contains(earlier, p) && kept[p] && sh.unchangedFile(p, c):
+			withdrawn[p], seen[p] = true, true
+			continue
 		case slices.Contains(earlier, p):
 			if len(c) > maxIntentFolderFileBytes {
 				hardProblems = append(hardProblems, fmt.Sprintf("%s: a replacement of an earlier Intent's file may hold at most %d bytes", p, maxIntentFolderFileBytes))
@@ -3522,9 +3532,9 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 	if len(seen) != len(list) {
 		return submission{}, []string{"file paths must be unique; no proposals from this submission were retained"}, nil
 	}
-	if len(replacements) > 0 {
+	if len(replacements) > 0 || len(withdrawn) > 0 || withdrawAll {
 		var replaced []string
-		if files, replaced = sh.withReplacements(files, replacements); replaced != nil {
+		if files, replaced = sh.withReplacements(files, replacements, withdrawn, withdrawAll); replaced != nil {
 			return submission{}, append(replaced, patchProblems...), nil
 		}
 	}
@@ -3537,10 +3547,13 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 
 // withReplacements turns submitted new contents of earlier Intents' files into rows of the
 // Intent's protected-changes.json, which Kogen writes from the files as they are on disk; the
-// earlier files themselves are never written. Rows already proposed, or submitted in files, are kept.
-func (sh *shaping) withReplacements(files []proposedFile, replacements map[string]string) ([]proposedFile, []string) {
+// earlier files themselves are never written. Rows already proposed, or submitted in files, are
+// kept unless withdrawn. When no row remains, the replacement file is returned without content,
+// which retain reads as its removal.
+func (sh *shaping) withReplacements(files []proposedFile, replacements map[string]string, withdrawn map[string]bool, withdrawAll bool) ([]proposedFile, []string) {
 	sidecar := protectedChangesPath(sh.slug)
 	current, held := sh.proposed[sidecar]
+	held = held && !withdrawAll
 	if i := slices.IndexFunc(files, func(f proposedFile) bool { return f.path == sidecar }); i >= 0 {
 		current, held = files[i].content, true
 		files = slices.Delete(slices.Clone(files), i, i+1)
@@ -3552,6 +3565,7 @@ func (sh *shaping) withReplacements(files []proposedFile, replacements map[strin
 			return nil, []string{sidecar + ": not a JSON array of path, before and after rows; submit it again or remove it from this call: " + err.Error()}
 		}
 	}
+	rows = slices.DeleteFunc(rows, func(r replacementRow) bool { return withdrawn[r.Path] })
 	var problems []string
 	for _, p := range sortedKeys(replacements) {
 		before, err := os.ReadFile(filepath.Join(sh.root, p))
@@ -3573,12 +3587,67 @@ func (sh *shaping) withReplacements(files []proposedFile, replacements map[strin
 	if problems != nil {
 		return nil, problems
 	}
+	if len(rows) == 0 {
+		return append(files, proposedFile{sidecar, ""}), nil
+	}
 	slices.SortFunc(rows, func(a, b replacementRow) int { return strings.Compare(a.Path, b.Path) })
 	data, err := json.MarshalIndent(rows, "", "  ")
 	if err != nil {
 		return nil, []string{err.Error()}
 	}
 	return append(files, proposedFile{sidecar, string(data) + "\n"}), nil
+}
+
+// keptReplacements are the paths that have a row in the proposed replacement file. A file that
+// is not a list of rows has none: its own checks report it.
+func (sh *shaping) keptReplacements() map[string]bool {
+	kept := map[string]bool{}
+	rows, err := replacementRows([]byte(sh.proposed[protectedChangesPath(sh.slug)]))
+	if err != nil {
+		return kept
+	}
+	for _, r := range rows {
+		kept[r.Path] = true
+	}
+	return kept
+}
+
+// unchangedFile reports whether content is the file p as it is in the checkout.
+func (sh *shaping) unchangedFile(p, content string) bool {
+	b, err := os.ReadFile(filepath.Join(sh.root, p))
+	return err == nil && string(b) == content
+}
+
+// withdrawsEveryReplacement reports whether content, submitted as the replacement file, is empty
+// or an empty JSON array.
+func withdrawsEveryReplacement(content string) bool {
+	if strings.TrimSpace(content) == "" {
+		return true
+	}
+	rows, err := replacementRows([]byte(content))
+	return err == nil && rows != nil && len(rows) == 0
+}
+
+// retain joins the well-formed files of a call that retains them to the proposals and names what
+// it did. A replacement file without content is a withdrawal: it leaves no replacement file among
+// the proposals, in their kept copy or in the checkout, where an earlier round may have written it.
+func (sh *shaping) retain(files []proposedFile) ([]string, error) {
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.path
+		if f.path != protectedChangesPath(sh.slug) || f.content != "" {
+			sh.proposed[f.path] = f.content
+			continue
+		}
+		delete(sh.proposed, f.path)
+		for _, rel := range []string{proposedDir(sh.slug) + f.path, f.path} {
+			if err := os.Remove(filepath.Join(sh.root, rel)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+		}
+		paths[i] += " (withdrawn)"
+	}
+	return paths, nil
 }
 
 // The bounds of the extra files shaping may write under the Intent's own folder.

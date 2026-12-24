@@ -1,0 +1,84 @@
+{
+ "correct": {
+  "files": {
+   "shape/checkpackage.go": {
+    "patch": "--- a/shape/checkpackage.go\n+++ b/shape/checkpackage.go\n@@ -163,5 +163,5 @@\n \t\t\tdecisions = sub.decisions\n \t\t\tfor _, f := range sub.files {\n-\t\t\t\tmerged[f.path] = f.content\n+\t\t\t\tmergeProposal(sh.slug, merged, f)\n \t\t\t}\n \t\t}\n"
+   },
+   "shape/shape.go": {
+    "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1871,5 +1871,7 @@\n \t\t\tpaths := make([]string, len(sub.files))\n \t\t\tfor i, f := range sub.files {\n-\t\t\t\tsh.proposed[f.path] = f.content\n+\t\t\t\tif err := sh.accumulate(sh.proposed, f); err != nil {\n+\t\t\t\t\treturn \"\", err\n+\t\t\t\t}\n \t\t\t\tpaths[i] = f.path\n \t\t\t}\n@@ -1888,5 +1890,7 @@\n \tpaths := make([]string, len(sub.files))\n \tfor i, f := range sub.files {\n-\t\tsh.proposed[f.path] = f.content\n+\t\tif err := sh.accumulate(sh.proposed, f); err != nil {\n+\t\t\treturn \"\", err\n+\t\t}\n \t\tpaths[i] = f.path\n \t}\n@@ -2304,9 +2308,13 @@\n \t\tmerged := maps.Clone(sh.proposed)\n \t\tfor _, f := range sub.files {\n-\t\t\tmerged[f.path] = f.content\n+\t\t\tmergeProposal(sh.slug, merged, f)\n \t\t}\n \t\tif gaps = sh.declaredGaps(merged); len(gaps) > 0 {\n \t\t\tfiles = true\n-\t\t\tsh.proposed = merged\n+\t\t\tfor _, f := range sub.files {\n+\t\t\t\tif err := sh.accumulate(sh.proposed, f); err != nil {\n+\t\t\t\t\treturn \"\", false, err\n+\t\t\t\t}\n+\t\t\t}\n \t\t\tif err := sh.keepProposals(); err != nil {\n \t\t\t\treturn \"\", false, err\n@@ -2343,5 +2351,7 @@\n \t\t\tpaths := make([]string, len(sub.files))\n \t\t\tfor i, f := range sub.files {\n-\t\t\t\tsh.proposed[f.path] = f.content\n+\t\t\t\tif err := sh.accumulate(sh.proposed, f); err != nil {\n+\t\t\t\t\treturn \"\", outcome{}, err\n+\t\t\t\t}\n \t\t\t\tpaths[i] = f.path\n \t\t\t}\n@@ -2434,5 +2444,7 @@\n \tbefore := maps.Clone(sh.proposed)\n \tfor _, f := range submitted {\n-\t\tsh.proposed[f.path] = f.content\n+\t\tif err := sh.accumulate(sh.proposed, f); err != nil {\n+\t\t\treturn \"\", outcome{}, err\n+\t\t}\n \t}\n \tp := project.IntentMDPath(sh.slug)\n@@ -3523,5 +3535,6 @@\n \t\treturn submission{}, []string{\"file paths must be unique; no proposals from this submission were retained\"}, nil\n \t}\n-\tif len(replacements) > 0 {\n+\tsidecar := protectedChangesPath(slug)\n+\tif len(replacements) > 0 || slices.ContainsFunc(files, func(f proposedFile) bool { return f.path == sidecar && withdrawsReplacements(f.content) }) {\n \t\tvar replaced []string\n \t\tif files, replaced = sh.withReplacements(files, replacements); replaced != nil {\n@@ -3542,7 +3555,12 @@\n \tsidecar := protectedChangesPath(sh.slug)\n \tcurrent, held := sh.proposed[sidecar]\n+\tkept, _ := replacementRows([]byte(current))\n+\tall := false\n \tif i := slices.IndexFunc(files, func(f proposedFile) bool { return f.path == sidecar }); i >= 0 {\n \t\tcurrent, held = files[i].content, true\n \t\tfiles = slices.Delete(slices.Clone(files), i, i+1)\n+\t\tif withdrawsReplacements(current) {\n+\t\t\tall, current = true, \"[]\"\n+\t\t}\n \t}\n \tvar rows []replacementRow\n@@ -3560,10 +3578,17 @@\n \t\t\tcontinue\n \t\t}\n+\t\tsame := func(r replacementRow) bool { return r.Path == p }\n \t\tif string(before) == replacements[p] {\n-\t\t\tproblems = append(problems, p+\": the submitted content equals the file as it is; submit only files that change\")\n+\t\t\tswitch {\n+\t\t\tcase slices.ContainsFunc(rows, same):\n+\t\t\t\trows = slices.DeleteFunc(rows, same)\n+\t\t\tcase all && slices.ContainsFunc(kept, same):\n+\t\t\tdefault:\n+\t\t\t\tproblems = append(problems, p+\": the submitted content equals the file as it is; submit only files that change\")\n+\t\t\t}\n \t\t\tcontinue\n \t\t}\n \t\trow := replacementRow{p, base64.StdEncoding.EncodeToString(before), base64.StdEncoding.EncodeToString([]byte(replacements[p]))}\n-\t\tif i := slices.IndexFunc(rows, func(r replacementRow) bool { return r.Path == p }); i >= 0 {\n+\t\tif i := slices.IndexFunc(rows, same); i >= 0 {\n \t\t\trows[i] = row\n \t\t} else {\n@@ -3574,4 +3599,8 @@\n \t\treturn nil, problems\n \t}\n+\tif len(rows) == 0 {\n+\t\t// An empty content withdraws the replacement file from the proposals.\n+\t\treturn append(files, proposedFile{sidecar, \"\"}), nil\n+\t}\n \tslices.SortFunc(rows, func(a, b replacementRow) int { return strings.Compare(a.Path, b.Path) })\n \tdata, err := json.MarshalIndent(rows, \"\", \"  \")\n@@ -3582,4 +3611,38 @@\n }\n \n+// withdrawsReplacements reports whether a submitted protected-changes.json is empty content or [].\n+func withdrawsReplacements(content string) bool {\n+\ttext := strings.TrimSpace(content)\n+\tvar rows []json.RawMessage\n+\treturn text == \"\" || json.Unmarshal([]byte(text), &rows) == nil && rows != nil && len(rows) == 0\n+}\n+\n+// mergeProposal puts one validated file into proposals; an empty replacement file removes it.\n+func mergeProposal(slug string, proposals map[string]string, f proposedFile) {\n+\tif f.path == protectedChangesPath(slug) && f.content == \"\" {\n+\t\tdelete(proposals, f.path)\n+\t\treturn\n+\t}\n+\tproposals[f.path] = f.content\n+}\n+\n+// accumulate is mergeProposal for the run's proposals: a removal also drops the kept copy and\n+// the file this run wrote into the checkout.\n+func (sh *shaping) accumulate(proposals map[string]string, f proposedFile) error {\n+\tmergeProposal(sh.slug, proposals, f)\n+\tif _, held := proposals[f.path]; held {\n+\t\treturn nil\n+\t}\n+\tif err := os.Remove(filepath.Join(sh.root, \".kogen/local/shaping\", sh.slug, \"proposed\", f.path)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n+\t\treturn err\n+\t}\n+\tif _, written := sh.originals[f.path]; written {\n+\t\tif err := os.Remove(filepath.Join(sh.root, f.path)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n+\t\t\treturn err\n+\t\t}\n+\t}\n+\treturn nil\n+}\n+\n // The bounds of the extra files shaping may write under the Intent's own folder.\n const (\n"
+   }
+  }
+ },
+ "wrong": [
+  {
+   "name": "content",
+   "scenario": "The original content of a file withdraws its replacement",
+   "step": "And shape-withdraws-a-proposed-replacement: neither the published Intent nor the kept proposal has \"protected-changes.json\"",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -3581,6 +3581,4 @@\n \t\tif string(before) == replacements[p] {\n \t\t\tswitch {\n-\t\t\tcase slices.ContainsFunc(rows, same):\n-\t\t\t\trows = slices.DeleteFunc(rows, same)\n \t\t\tcase all && slices.ContainsFunc(kept, same):\n \t\t\tdefault:\n"
+    }
+   }
+  },
+  {
+   "name": "all",
+   "scenario": "Withdrawing one of two replacements keeps the other",
+   "step": "And shape-withdraws-a-proposed-replacement: the published \"protected-changes.json\" holds only the replacement of \"features/steps/add-item__steps.js\"",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -3582,5 +3582,5 @@\n \t\t\tswitch {\n \t\t\tcase slices.ContainsFunc(rows, same):\n-\t\t\t\trows = slices.DeleteFunc(rows, same)\n+\t\t\t\trows = nil\n \t\t\tcase all && slices.ContainsFunc(kept, same):\n \t\t\tdefault:\n"
+    }
+   }
+  },
+  {
+   "name": "kept-copy",
+   "scenario": "A replacement proposed after a withdrawal is the only one published",
+   "step": "And shape-withdraws-a-proposed-replacement: the kept proposal has no \"protected-changes.json\" after round 2",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -3634,7 +3634,4 @@\n \t\treturn nil\n \t}\n-\tif err := os.Remove(filepath.Join(sh.root, \".kogen/local/shaping\", sh.slug, \"proposed\", f.path)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n-\t\treturn err\n-\t}\n \tif _, written := sh.originals[f.path]; written {\n \t\tif err := os.Remove(filepath.Join(sh.root, f.path)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n"
+    }
+   }
+  },
+  {
+   "name": "checkout",
+   "scenario": "An empty array withdraws every replacement",
+   "step": "And shape-withdraws-a-proposed-replacement: neither the published Intent nor the kept proposal has \"protected-changes.json\"",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -3637,9 +3637,4 @@\n \t\treturn err\n \t}\n-\tif _, written := sh.originals[f.path]; written {\n-\t\tif err := os.Remove(filepath.Join(sh.root, f.path)); err != nil && !errors.Is(err, fs.ErrNotExist) {\n-\t\t\treturn err\n-\t\t}\n-\t}\n \treturn nil\n }\n"
+    }
+   }
+  },
+  {
+   "name": "empty-array",
+   "scenario": "An empty array withdraws every replacement",
+   "step": "And shape-withdraws-a-proposed-replacement: Shape publishes the Intent",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -3615,5 +3615,6 @@\n \ttext := strings.TrimSpace(content)\n \tvar rows []json.RawMessage\n-\treturn text == \"\" || json.Unmarshal([]byte(text), &rows) == nil && rows != nil && len(rows) == 0\n+\t_ = rows\n+\treturn text == \"\"\n }\n \n"
+    }
+   }
+  },
+  {
+   "name": "empty-content",
+   "scenario": "Empty content withdraws every replacement",
+   "step": "And shape-withdraws-a-proposed-replacement: neither the published Intent nor the kept proposal has \"protected-changes.json\"",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -3558,5 +3558,7 @@\n \tall := false\n \tif i := slices.IndexFunc(files, func(f proposedFile) bool { return f.path == sidecar }); i >= 0 {\n-\t\tcurrent, held = files[i].content, true\n+\t\tif files[i].content != \"\" {\n+\t\t\tcurrent, held = files[i].content, true\n+\t\t}\n \t\tfiles = slices.Delete(slices.Clone(files), i, i+1)\n \t\tif withdrawsReplacements(current) {\n"
+    }
+   }
+  },
+  {
+   "name": "propose",
+   "scenario": "A replacement proposed after a withdrawal is the only one published",
+   "step": "And shape-withdraws-a-proposed-replacement: the kept proposal has no \"protected-changes.json\" after round 2",
+   "files": {
+    "shape/shape.go": {
+     "patch": "--- a/shape/shape.go\n+++ b/shape/shape.go\n@@ -1890,7 +1890,5 @@\n \tpaths := make([]string, len(sub.files))\n \tfor i, f := range sub.files {\n-\t\tif err := sh.accumulate(sh.proposed, f); err != nil {\n-\t\t\treturn \"\", err\n-\t\t}\n+\t\tsh.proposed[f.path] = f.content\n \t\tpaths[i] = f.path\n \t}\n"
+    }
+   }
+  }
+ ]
+}
