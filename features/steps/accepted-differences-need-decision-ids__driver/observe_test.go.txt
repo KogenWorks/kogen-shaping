@@ -1,0 +1,183 @@
+package shape
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// adniCase is one judged design-reference block: Pictures cited pictures whose entries each
+// carry Differences, or no accepted_differences field when it is null.
+type adniCase struct {
+	Pictures    int             `json:"pictures"`
+	Differences json.RawMessage `json:"differences"`
+}
+
+// adniJudged is what designReferenceProblems did with one case. Reads says how the knowledge
+// file served once was used: "never", "once" or "again".
+type adniJudged struct {
+	Lines []string `json:"lines"`
+	Error string   `json:"error"`
+	Reads string   `json:"reads"`
+}
+
+type adniObs struct {
+	Judged    []adniJudged `json:"judged"`
+	Feedback  string       `json:"feedback"`
+	Published bool         `json:"published"`
+	Card      string       `json:"card"`
+	Section   string       `json:"section"`
+	Headline  string       `json:"headline"`
+}
+
+const adniKnowledge = ".kogen/local/knowledge/shape.md"
+
+func TestAcceptedDifferencesNeedDecisionIdsObservation(t *testing.T) {
+	var in struct {
+		Mode        string          `json:"mode"`
+		Knowledge   *string         `json:"knowledge"` // null: the project has no knowledge file
+		Request     string          `json:"request"`
+		Differences json.RawMessage `json:"differences"`
+		Cases       []adniCase      `json:"cases"`
+	}
+	if err := json.Unmarshal([]byte(os.Getenv("ADNI_IN")), &in); err != nil {
+		t.Fatalf("ADNI_IN: %v", err)
+	}
+	const picture = "PICTURE"
+	sum := sha256.Sum256([]byte(picture))
+	put := func(root, rel, content string) {
+		full := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	block := func(entries []map[string]any) string {
+		b, err := json.MarshalIndent(entries, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "```kogen-design-reference\n" + string(b) + "\n```\n"
+	}
+	entry := func(file string, differences json.RawMessage) map[string]any {
+		e := map[string]any{"file": file, "sha256": hex.EncodeToString(sum[:]), "governs": "The whole home screen.", "capture": "home.png"}
+		if string(differences) != "null" && len(differences) > 0 {
+			e["accepted_differences"] = differences
+		}
+		return e
+	}
+
+	var obs adniObs
+	switch in.Mode {
+	case "judge", "reads":
+		for _, c := range in.Cases {
+			root := t.TempDir()
+			var entries []map[string]any
+			for i := range c.Pictures {
+				name := string(rune('a'+i)) + ".png"
+				put(root, citedDir+"/"+name, picture)
+				entries = append(entries, entry(name, c.Differences))
+			}
+			served := make(chan struct{})
+			path := filepath.Join(root, adniKnowledge)
+			switch {
+			case in.Knowledge == nil:
+			case in.Mode == "reads":
+				// A pipe that is written once: a second read of it never returns.
+				if err := syscall.Mkfifo(path, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				go func(content string) {
+					f, err := os.OpenFile(path, os.O_WRONLY, 0)
+					if err != nil {
+						return
+					}
+					close(served)
+					_, _ = f.WriteString(content)
+					_ = f.Close()
+				}(*in.Knowledge)
+			default:
+				put(root, adniKnowledge, *in.Knowledge)
+			}
+			done := make(chan adniJudged, 1)
+			go func() {
+				lines, err := designReferenceProblems(root, "# Home\n\n"+block(entries))
+				j := adniJudged{Lines: lines}
+				if err != nil {
+					j.Error = err.Error()
+				}
+				done <- j
+			}()
+			var j adniJudged
+			select {
+			case j = <-done:
+				j.Reads = "never"
+				select {
+				case <-served:
+					j.Reads = "once"
+				default:
+				}
+			case <-time.After(10 * time.Second):
+				j.Reads = "again"
+			}
+			obs.Judged = append(obs.Judged, j)
+		}
+	case "texts":
+		root := t.TempDir()
+		put(root, citedDir+"/a.png", picture)
+		if in.Knowledge != nil {
+			put(root, adniKnowledge, *in.Knowledge)
+		}
+		var b strings.Builder
+		if err := appendDesignReferenceSection(&b, root); err != nil {
+			t.Fatal(err)
+		}
+		obs.Section = b.String()
+		obs.Headline = pictureHeadline(1)
+	case "shape":
+		// decides is the text that an Intent with a cited picture must have.
+		const decides = "An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions."
+		e := entry("a.png", in.Differences)
+		e["shows"] = []any{map[string]any{"part": "The home screen.", "now": "missing", "words": "calc.is_even(n) returns True for even integers."}}
+		e["removes"] = []any{}
+		text := strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n"+decides+"\n\n"+block([]map[string]any{e})+"\n## Decisions\n", 1)
+		files := shpFiles()
+		files["files"].([]any)[0].(map[string]any)["content"] = text
+		// The package's red acceptance is acknowledged once its checks pass.
+		f := newShpFx(t, shpSubmit("package", files), shpAck("ack"))
+		f.write(citedDir+"/a.png", picture)
+		if in.Knowledge != nil {
+			f.write(adniKnowledge, *in.Knowledge)
+		}
+		exit, err := f.shape(in.Request)
+		for _, req := range shpShaperRequests(f.Prov.requests()) {
+			if out, ok := shpOutputs(req)["package"]; ok {
+				obs.Feedback = out
+			}
+		}
+		obs.Published = exit == 0 && err == nil && f.exists(pfIntentPath)
+		if obs.Published {
+			if _, err := f.approveAs(""); err != nil {
+				t.Fatalf("approve: %v", err)
+			}
+			obs.Card = f.Stdout.String()
+		}
+	default:
+		t.Fatalf("unknown mode %q", in.Mode)
+	}
+	b, err := json.MarshalIndent(obs, "", "  ")
+	if err == nil {
+		err = os.WriteFile(os.Getenv("ADNI_OUT"), b, 0o644)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}

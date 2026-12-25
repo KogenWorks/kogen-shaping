@@ -249,7 +249,7 @@ func contractPictureFindingLine(n int, it contractPictureItem) string {
 
 func pictureHeadline(n int) string {
 	return fmt.Sprintf("Design picture check: %d conflict(s) between an approved design picture and the Intent; nothing was published. "+
-		"Make the Intent, its scenarios and its shows lines follow the picture, or list the difference in accepted_differences when the request asks for it. "+
+		"Make the Intent, its scenarios and its shows lines follow the picture, or list the difference in accepted_differences with an accepted decision ID from the omissions section of "+shapeKnowledgePath+". "+
 		"Resubmitting this candidate unchanged is refused again.", n)
 }
 

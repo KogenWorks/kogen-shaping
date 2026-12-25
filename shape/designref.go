@@ -19,11 +19,15 @@ const designReferenceInfo = "kogen-design-reference"
 
 const citedDir = ".kogen/local/knowledge/cited"
 
+const shapeKnowledgePath = ".kogen/local/knowledge/shape.md"
+
+var acceptedDecisionHeadingRe = regexp.MustCompile(`^### (.+?)\s+\((?:accepted|confirmed) decision ([A-Za-z0-9._-]+)(?:, revision [0-9]+)?\)$`)
+
 // designPictureDecides is the sentence an Intent with cited images must carry outside the
 // kogen-design-reference block.
 const designPictureDecides = "An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions."
 
-const designReferenceRule = "design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in " + citedDir + "/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as \"unchanged\" or \"as today\" about something visible is right only when now is same" + removesIdentifiersRuleSuffix
+const designReferenceRule = "design references: intent.md must carry one ```kogen-design-reference fenced block holding a JSON array with one object per image file in " + citedDir + "/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When an accepted Studio decision in the omissions section of " + shapeKnowledgePath + " waives something that the picture shows or authorizes something the picture does not show, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and decision (the exact accepted decision ID listed in that section whose recorded decision authorizes that specific visual difference). Prose in the request (such as \"leave everything else as it is today\") never authorizes an accepted difference: only an accepted decision ID listed in the omissions section of " + shapeKnowledgePath + " does. Never add a difference without a matching accepted decision ID; if the request asks to keep an existing difference or depart from the approved picture without a matching accepted decision ID in the omissions section of " + shapeKnowledgePath + ", do not list it in accepted_differences and do not silently drop what the request asked: submit questions asking the owner to record an accepted decision and name its ID in the request, or to confirm that the approved picture governs. Review refuses every difference that is not listed with a verified accepted decision ID. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something waived by an accepted Studio decision ID is an accepted difference, not a removal. A sentence such as \"unchanged\" or \"as today\" about something visible is right only when now is same" + removesIdentifiersRuleSuffix
 
 // removesIdentifiersRuleSuffix ends the rule line.
 const removesIdentifiersRuleSuffix = ". Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package"
@@ -119,49 +123,86 @@ func designRemovals(raw json.RawMessage) (items []designRemoval, malformed bool)
 	return items, malformed
 }
 
-// acceptedDifference is one item of an entry's accepted_differences: what the built screen
-// shows that the picture does not, and the words that ask for it.
 type acceptedDifference struct {
-	difference, request string
+	difference, decision string
 }
 
-// acceptedDifferences reads an entry's accepted_differences and reports whether it is
-// malformed. It returns the well-formed items also when others are not; an entry without the
-// field has none.
-func acceptedDifferences(raw json.RawMessage) (items []acceptedDifference, malformed bool) {
+func acceptedDifferences(raw json.RawMessage) (items []acceptedDifference, missingDecision []string, malformed bool) {
 	if raw == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	var list []any
 	if err := json.Unmarshal(raw, &list); err != nil || list == nil {
-		return nil, true
+		return nil, nil, true
 	}
 	for _, v := range list {
 		m, _ := v.(map[string]any)
 		difference, _ := m["difference"].(string)
-		request, _ := m["request"].(string)
-		if len(m) != 2 || strings.TrimSpace(difference) == "" || strings.TrimSpace(request) == "" {
+		decision, _ := m["decision"].(string)
+		diff := strings.TrimSpace(difference)
+		dec := strings.TrimSpace(decision)
+		if len(m) == 2 && diff != "" && dec != "" {
+			items = append(items, acceptedDifference{difference, dec})
+		} else if diff != "" && dec == "" {
+			missingDecision = append(missingDecision, oneLine(difference))
+		} else {
 			malformed = true
+		}
+	}
+	return items, missingDecision, malformed
+}
+
+func acceptedKnowledgeDecisions(root string) (map[string]string, error) {
+	data, err := os.ReadFile(filepath.Join(root, shapeKnowledgePath))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return parseAcceptedKnowledgeDecisions(string(data)), nil
+}
+
+func parseAcceptedKnowledgeDecisions(text string) map[string]string {
+	out := map[string]string{}
+	inSection := false
+	fence := ""
+	for _, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if fence != "" {
+			if strings.HasPrefix(trimmed, fence) && strings.Trim(trimmed, fence[:1]) == "" {
+				fence = ""
+			}
 			continue
 		}
-		items = append(items, acceptedDifference{difference, request})
-	}
-	return items, malformed
-}
-
-// oneLine is s with every run of white space as one space and none at either end.
-func oneLine(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
-// saidIn reports whether words occur in one of the texts, white space aside.
-func saidIn(words string, texts map[string]string) bool {
-	for _, t := range texts {
-		if strings.Contains(oneLine(t), oneLine(words)) {
-			return true
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			run := len(trimmed) - len(strings.TrimLeft(trimmed, trimmed[:1]))
+			fence = trimmed[:run]
+			continue
+		}
+		if strings.HasPrefix(trimmed, "## ") {
+			heading := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "## ")))
+			inSection = strings.Contains(heading, "omission") && !strings.Contains(heading, "retired") && !strings.Contains(heading, "superseded") && !strings.Contains(heading, "rejected")
+			continue
+		}
+		if strings.HasPrefix(trimmed, "# ") {
+			inSection = false
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		if m := acceptedDecisionHeadingRe.FindStringSubmatch(trimmed); m != nil {
+			if title := strings.TrimSpace(m[1]); title != "" {
+				out[m[2]] = title
+			}
 		}
 	}
-	return false
+	return out
+}
+
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // designReferenceBlocks returns the bodies of every kogen-design-reference fenced block
@@ -251,7 +292,7 @@ const designReferenceExample = "```" + designReferenceInfo + `
     "accepted_differences": [
       {
         "difference": "The built screen shows a Help link that the picture does not show.",
-        "request": "keep the Help link"
+        "decision": "example-keep-help"
       }
     ],
     "shows": [
@@ -281,26 +322,33 @@ func appendDesignReferenceSection(b *strings.Builder, root string) error {
 	}
 	b.WriteString("# Cited pictures\n\n")
 	b.WriteString(designReferenceRule + "\n")
-	b.WriteString("The field accepted_differences is optional: leave it out when the request asks for no difference.\n\n")
+	b.WriteString("The field accepted_differences is optional: leave it out when no accepted Studio decision authorizes a difference.\n\n")
 	b.WriteString("intent.md must state this sentence outside the kogen-design-reference block:\n" + designPictureDecides + "\n\n")
 	b.WriteString("Every `words` value is copied character by character from intent.md outside the block, code marks included, and runs of white space count as one space.\n\n")
 	b.WriteString("The cited image files in " + citedDir + "/:\n")
 	for _, name := range sortedKeys(cited) {
 		b.WriteString("- " + name + ": sha256 " + cited[name] + "\n")
 	}
+	decisions, err := acceptedKnowledgeDecisions(root)
+	if err != nil {
+		return err
+	}
+	if len(decisions) == 0 {
+		b.WriteString("\nAccepted Studio decision IDs in the omissions section of " + shapeKnowledgePath + ": none (accepted_differences must be omitted).\n")
+	} else {
+		b.WriteString("\nAccepted Studio decision IDs in the omissions section of " + shapeKnowledgePath + " (only these may appear in accepted_differences, and only for the specific visual difference each decision authorizes):\n")
+		for _, id := range sortedKeys(decisions) {
+			b.WriteString("- " + id + ": " + decisions[id] + "\n")
+		}
+	}
 	b.WriteString("\nAn example of the block with one entry. Its values are made up: take none of them.\n\n" + designReferenceExample + "\n")
 	return nil
 }
 
-// designReferenceProblems checks the kogen-design-reference block of an Intent against the
-// image files cited under the checkout. It returns nothing when there are no cited images.
-// It has no request, so it does not judge who asked for an accepted difference.
 func designReferenceProblems(root, intentText string) ([]string, error) {
 	return judgeDesignReferences(root, intentText, nil)
 }
 
-// judgeDesignReferences is designReferenceProblems that, given the texts of the request and
-// of the answers (literalSources), also refuses accepted request words found in none of them.
 func judgeDesignReferences(root, intentText string, sources map[string]string) ([]string, error) {
 	cited, err := citedImages(root)
 	if err != nil {
@@ -352,6 +400,8 @@ func judgeDesignReferences(root, intentText string, sources map[string]string) (
 		return append(lines, decidesLines...), nil
 	}
 	var lines []string
+	var decisions map[string]string
+	decisionsLoaded := false
 	seen := map[string]bool{}
 	for _, r := range refs {
 		want, known := cited[r.File]
@@ -376,17 +426,29 @@ func judgeDesignReferences(root, intentText string, sources map[string]string) (
 		if strings.TrimSpace(r.Capture) == "" || r.Capture != filepath.Base(r.Capture) || strings.ContainsAny(r.Capture, `/\`) || r.Capture == "." || r.Capture == ".." {
 			lines = append(lines, "- "+r.File+": capture must be a file name without a path")
 		}
-		differences, malformed := acceptedDifferences(r.AcceptedDifferences)
+		differences, missingDecision, malformed := acceptedDifferences(r.AcceptedDifferences)
 		if malformed {
-			lines = append(lines, "- "+r.File+": accepted_differences must be an array of objects with exactly two non-blank strings, difference and request")
+			lines = append(lines, "- "+r.File+": accepted_differences must be an array of objects with exactly two non-blank strings, difference and decision")
+		}
+		for _, diff := range missingDecision {
+			lines = append(lines, fmt.Sprintf("- %s: accepted_differences %q has no decision ID; record an accepted Studio decision that authorizes it and name its decision ID in the request so that the omissions section of %s lists it, or remove it and submit questions", r.File, diff, shapeKnowledgePath))
+		}
+		if len(differences) > 0 {
+			if !decisionsLoaded {
+				decisions, err = acceptedKnowledgeDecisions(root)
+				if err != nil {
+					return nil, err
+				}
+				decisionsLoaded = true
+			}
+			for _, d := range differences {
+				if _, ok := decisions[d.decision]; !ok {
+					lines = append(lines, fmt.Sprintf("- %s: accepted_differences %q cites decision %q, which is not an accepted decision ID in the omissions section of %s; record an accepted Studio decision that authorizes it and name its decision ID in the request so that it is listed there, or remove it and submit questions", r.File, oneLine(d.difference), d.decision, shapeKnowledgePath))
+				}
+			}
 		}
 		if sources == nil {
 			continue
-		}
-		for _, d := range differences {
-			if !saidIn(d.request, sources) {
-				lines = append(lines, fmt.Sprintf("- %s: accepted_differences request %q is not in the request or in an answer; copy the words that ask for the difference, or remove it", r.File, d.request))
-			}
 		}
 		shows, showsMalformed := designShows(r.Shows)
 		if showsMalformed {
@@ -442,7 +504,7 @@ func designReferenceCardLines(intentText string) []string {
 	for _, r := range refs {
 		if name := strings.TrimSpace(r.File); name != "" {
 			lines = append(lines, "  - "+name)
-			differences, _ := acceptedDifferences(r.AcceptedDifferences)
+			differences, _, _ := acceptedDifferences(r.AcceptedDifferences)
 			for _, d := range differences {
 				lines = append(lines, "      accepted difference: "+oneLine(d.difference))
 			}
