@@ -209,6 +209,29 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 	if err != nil {
 		return "", outcome{}, false, err
 	}
+	if len(l.silencingConfigPaths) > 0 {
+		protectedList, _ := project.Baseline(sh.root, sh.slug, sh.cfg)
+		recovery, _ := recoveryOwnedPaths(sh.root, sh.slug, sh.cfg)
+		protectedList = slices.DeleteFunc(protectedList, func(path string) bool { return recovery[path] })
+		var needed []string
+		for _, cp := range l.silencingConfigPaths {
+			if !slices.Contains(protectedList, cp) {
+				needed = append(needed, cp)
+			}
+		}
+		if len(needed) > 0 {
+			if len(sh.originals) > 0 {
+				if err := sh.leaveDraftProposed(); err != nil {
+					return "", outcome{}, false, err
+				}
+			}
+			lines := make([]string, len(needed))
+			for i, cp := range needed {
+				lines[i] = fmt.Sprintf("This change edits the lint configuration %s: explain why this lint configuration changes.", cp)
+			}
+			return "blocked: silencing permission required", outcome{kind: outBlocked, paths: needed, reason: strings.Join(lines, "\n")}, true, nil
+		}
+	}
 	// The lint only notes a missing intent.md, for check_package; a submission is refused for it.
 	if fileAbsent(sh.root, project.IntentMDPath(sh.slug), overlayOf(sh.proposed)) {
 		l.add("intent", "intent.md does not exist")

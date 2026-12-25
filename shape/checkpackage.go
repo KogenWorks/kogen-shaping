@@ -45,9 +45,10 @@ type lintGate struct {
 
 // packageLint is everything check_package found.
 type packageLint struct {
-	gates      []lintGate
-	notes      []string
-	undeclared []string // the paths protected_history refused as named without a declaration
+	gates                []lintGate
+	notes                []string
+	undeclared           []string // the paths protected_history refused as named without a declaration
+	silencingConfigPaths []string
 }
 
 func (l *packageLint) add(gate string, lines ...string) {
@@ -239,11 +240,22 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 			if sh.repo != nil {
 				head = sh.repo.Head()
 			}
-			if silProblems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, text, nil, merged, true, []string{sh.request}); err != nil {
+			silProblems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, text, nil, merged, true, []string{sh.request})
+			if err != nil {
 				return nil, err
-			} else {
-				out.add("silencing", silProblems...)
 			}
+			ctrlRises, ctrlConfigs, err := checkCorrectControlSilencing(sh.repo, sh.root, head, sh.slug, text, merged, true, []string{sh.request})
+			if err != nil {
+				return nil, err
+			}
+			silProblems = append(silProblems, ctrlRises...)
+			if checkLiterals {
+				for _, cp := range ctrlConfigs {
+					silProblems = append(silProblems, fmt.Sprintf("controls.json correct implementation: %s: lint configuration edited without permission in the request.", cp))
+				}
+			}
+			out.silencingConfigPaths = ctrlConfigs
+			out.add("silencing", silProblems...)
 		}
 		out.add("decision_check", sh.lintAssumptions(text)...)
 		if err := sh.lintControls(out, merged, nil); err != nil {
@@ -275,11 +287,22 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 	if sh.repo != nil {
 		head = sh.repo.Head()
 	}
-	if silProblems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, text, intent, merged, true, []string{sh.request}); err != nil {
+	silProblems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, text, intent, merged, true, []string{sh.request})
+	if err != nil {
 		return nil, err
-	} else {
-		out.add("silencing", silProblems...)
 	}
+	ctrlRises, ctrlConfigs, err := checkCorrectControlSilencing(sh.repo, sh.root, head, sh.slug, text, merged, true, []string{sh.request})
+	if err != nil {
+		return nil, err
+	}
+	silProblems = append(silProblems, ctrlRises...)
+	if checkLiterals {
+		for _, cp := range ctrlConfigs {
+			silProblems = append(silProblems, fmt.Sprintf("controls.json correct implementation: %s: lint configuration edited without permission in the request.", cp))
+		}
+	}
+	out.silencingConfigPaths = ctrlConfigs
+	out.add("silencing", silProblems...)
 	out.add("decision_check", sh.lintAssumptions(text)...)
 	if sh.ledger != nil {
 		g, err := gate()

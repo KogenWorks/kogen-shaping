@@ -2,6 +2,7 @@ package shape
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,5 +168,151 @@ func TestSilencingBlockedReportLintConfigAndExistingPermission(t *testing.T) {
 			t.Fatalf("round 1 feedback = %q, want unprotected path refusal", got)
 		}
 		_ = os.RemoveAll(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug))
+	})
+}
+
+func TestSilencingCorrectControlLintConfigAndCommentSplit(t *testing.T) {
+	const (
+		credoOrig  = "%{\n  configs: [\n    %{\n      name: \"default\",\n      strict: true,\n      checks: %{\n        enabled: [\n          {Credo.Check.Warning.BroadRescue, []}\n        ],\n        disabled: []\n      }\n    }\n  ]\n}\n"
+		credoNew   = "%{\n  configs: [\n    %{\n      name: \"default\",\n      strict: true,\n      checks: %{\n        enabled: [\n          {Credo.Check.Warning.BroadRescue, [report_kept_errors: true]},\n          {KogenCredo.Check.Warning.TableLockInAsync, [isolated_tags: [:private_schema]]}\n        ],\n        disabled: []\n      }\n    }\n  ]\n}\n"
+		credoPatch = "--- a/.credo.exs\n+++ b/.credo.exs\n@@ -6,7 +6,8 @@\n       checks: %{\n         enabled: [\n-          {Credo.Check.Warning.BroadRescue, []}\n+          {Credo.Check.Warning.BroadRescue, [report_kept_errors: true]},\n+          {KogenCredo.Check.Warning.TableLockInAsync, [isolated_tags: [:private_schema]]}\n         ],\n         disabled: []\n       }\n"
+		exOrig     = "defmodule Sample.Issue do\n  def run(x), do: x\nend\n"
+		exSil      = "defmodule Sample.Issue do\n  # credo:disable-for-next-line Credo.Check.Warning.UnusedEnumOperation\n  def run(x), do: x + 1\nend\n"
+		exClean    = "defmodule Sample.Issue do\n  def run(x), do: x + 1\nend\n"
+		permLine   = "This change edits the lint configuration .credo.exs: enable TableLockInAsync."
+	)
+
+	commitBase := func(t *testing.T, f *shpFx) {
+		t.Helper()
+		f.write(".credo.exs", credoOrig)
+		f.write("lib/sample/issue.ex", exOrig)
+		f.git("add", ".credo.exs", "lib/sample/issue.ex")
+		f.git("commit", "-qm", "add credo and elixir fixture")
+	}
+
+	makeIntent := func(extra string) string {
+		return "# Update check config\n\nSlug: is-even\nModel: not applicable — config\nAcceptance:\n- .kogen/intents/is-even/acceptance.feature\n- features/steps/is-even__steps.js\n\nUpdate Credo config and Sample.Issue.\n\n" + extra + "\n\n## Decisions\n- Update configuration and module. (source: request)\n\n## Source comparison\n- Addressed.\n\n## Tests\n- behaviour verified: unit test (unit)\n\n## Feasibility\n- none\n"
+	}
+
+	makeControls := func(correct map[string]any, wrong []any) string {
+		if wrong == nil {
+			wrong = []any{}
+		}
+		b, _ := json.Marshal(map[string]any{
+			"correct": map[string]any{"files": correct},
+			"wrong":   wrong,
+		})
+		return string(b)
+	}
+
+	makePkg := func(intent, ctrl string) map[string]any {
+		return map[string]any{"files": []any{
+			map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intent},
+			map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+			map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+			map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": ctrl},
+		}}
+	}
+
+	t.Run("unpermitted lint config patch in controls.correct stops Shape without publishing", func(t *testing.T) {
+		f := newShpFx(t, shpSubmit("c1", makePkg(makeIntent(""), makeControls(map[string]any{
+			".credo.exs": map[string]any{"patch": credoPatch},
+		}, nil))))
+		commitBase(t, f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Enable TableLockInAsync in .credo.exs.")
+		if err != nil || exit != 1 {
+			t.Fatalf("exit=%d err=%v, want exit 1", exit, err)
+		}
+		if f.exists(filepath.Join(".kogen/intents", shpSlug, "intent.md")) {
+			t.Fatal("expected nothing published")
+		}
+		out := f.Stdout.String()
+		if !strings.Contains(out, "shape/silencing_permission_required") || !strings.Contains(out, ".credo.exs") {
+			t.Fatalf("stdout = %q, want shape/silencing_permission_required naming .credo.exs", out)
+		}
+	})
+
+	t.Run("permitted lint config edit in controls.correct publishes", func(t *testing.T) {
+		f := newShpFx(t, shpSubmit("c1", makePkg(makeIntent(permLine), makeControls(map[string]any{
+			".credo.exs": credoNew,
+		}, nil))))
+		commitBase(t, f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Enable TableLockInAsync in .credo.exs.\n" + permLine + "\n")
+		if err != nil || exit != 0 {
+			t.Fatalf("exit=%d err=%v", exit, err)
+		}
+		if !f.exists(filepath.Join(".kogen/intents", shpSlug, "intent.md")) {
+			t.Fatal("expected published intent")
+		}
+	})
+
+	t.Run("stray comment silence in controls.correct refuses round 1 and publishes round 2", func(t *testing.T) {
+		f := newShpFx(t,
+			shpSubmit("c1", makePkg(makeIntent(""), makeControls(map[string]any{
+				"lib/sample/issue.ex": exSil,
+			}, nil))),
+			shpSubmit("c2", makePkg(makeIntent(""), makeControls(map[string]any{
+				"lib/sample/issue.ex": exClean,
+			}, nil))),
+		)
+		commitBase(t, f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update Sample.Issue.run/1.")
+		if err != nil || exit != 0 {
+			t.Fatalf("exit=%d err=%v", exit, err)
+		}
+		if strings.Contains(f.Stdout.String(), "shape/silencing_permission_required") {
+			t.Fatalf("unexpected abort: %q", f.Stdout.String())
+		}
+		refusals := shpNamed(f.events(), "submission_refused")
+		if len(refusals) != 1 || refusals[0]["gate"] != "silencing" {
+			t.Fatalf("refusals = %+v, want 1 refusal at gate silencing", refusals)
+		}
+		if len(f.Prov.requests()) != 2 {
+			t.Fatalf("requests = %d, want 2", len(f.Prov.requests()))
+		}
+		if !f.exists(filepath.Join(".kogen/intents", shpSlug, "intent.md")) {
+			t.Fatal("expected published intent on round 2")
+		}
+	})
+
+	t.Run("request permission missing from intent refuses round 1 instead of aborting", func(t *testing.T) {
+		f := newShpFx(t,
+			shpSubmit("c1", makePkg(makeIntent(""), makeControls(map[string]any{
+				".credo.exs": credoNew,
+			}, nil))),
+			shpSubmit("c2", makePkg(makeIntent(permLine), makeControls(map[string]any{
+				".credo.exs": credoNew,
+			}, nil))),
+		)
+		commitBase(t, f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Enable TableLockInAsync in .credo.exs.\n" + permLine + "\n")
+		if err != nil || exit != 0 {
+			t.Fatalf("exit=%d err=%v", exit, err)
+		}
+		if len(f.Prov.requests()) != 2 {
+			t.Fatalf("requests = %d, want 2", len(f.Prov.requests()))
+		}
+	})
+
+	t.Run("silencing in wrong implementation is not compared", func(t *testing.T) {
+		f := newShpFx(t, shpSubmit("c1", makePkg(makeIntent(""), makeControls(
+			map[string]any{"lib/sample/issue.ex": exClean},
+			[]any{map[string]any{
+				"name":     "silenced wrong",
+				"scenario": "Even numbers",
+				"step":     "Then is-even: it is even",
+				"files":    map[string]any{"lib/sample/issue.ex": exSil, ".credo.exs": credoNew},
+			}},
+		))))
+		commitBase(t, f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update Sample.Issue.run/1.")
+		if err != nil || exit != 0 {
+			t.Fatalf("exit=%d err=%v", exit, err)
+		}
 	})
 }

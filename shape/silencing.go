@@ -2,10 +2,12 @@ package shape
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/KogenAI/kogen-coordinator/git"
@@ -250,4 +252,152 @@ func silencingBlockLines(paths []string, reason, request string) []string {
 		}
 	}
 	return lines
+}
+
+func correctControlOverlay(root, slug string, merged map[string]string) (controlsOverlay, bool) {
+	rel := project.IntentDir(slug) + "/controls.json"
+	raw, ok := merged[rel]
+	if !ok {
+		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			return controlsOverlay{}, false
+		}
+		raw = string(b)
+	}
+	var top map[string]any
+	if err := json.Unmarshal([]byte(raw), &top); err != nil {
+		return controlsOverlay{}, false
+	}
+	correct, ok := top["correct"].(map[string]any)
+	if !ok {
+		return controlsOverlay{}, false
+	}
+	rawFiles, ok := correct["files"].(map[string]any)
+	if !ok || len(rawFiles) == 0 {
+		return controlsOverlay{}, false
+	}
+	files := map[string]string{}
+	patches := map[string]string{}
+	for p, v := range rawFiles {
+		if !normalPath(p) {
+			continue
+		}
+		switch val := v.(type) {
+		case string:
+			files[p] = val
+		case map[string]any:
+			if patch, ok := val["patch"].(string); ok && patch != "" {
+				patches[p] = patch
+			}
+		}
+	}
+	if len(files)+len(patches) == 0 {
+		return controlsOverlay{}, false
+	}
+	return controlsOverlay{files: files, patches: patches}, true
+}
+
+func materializeCorrectControl(repo *git.Repo, root, head string, ov controlsOverlay) map[string]string {
+	content := map[string]string{}
+	for p, body := range ov.files {
+		content[p] = body
+	}
+	if len(ov.patches) == 0 {
+		return content
+	}
+	tmp, err := os.MkdirTemp("", "kogen-control-silencing-")
+	if err != nil {
+		return content
+	}
+	defer os.RemoveAll(tmp)
+	for p := range ov.patches {
+		base, ok := repo.Show(head, p)
+		if !ok {
+			b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+			if err != nil {
+				continue
+			}
+			base = string(b)
+		}
+		target := filepath.Join(tmp, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			continue
+		}
+		_ = os.WriteFile(target, []byte(base), 0o644)
+	}
+	for p, patch := range ov.patches {
+		if err := writeOverlay(tmp, controlsOverlay{patches: map[string]string{p: patch}}); err != nil {
+			continue
+		}
+		if b, err := os.ReadFile(filepath.Join(tmp, filepath.FromSlash(p))); err == nil {
+			content[p] = string(b)
+		}
+	}
+	return content
+}
+
+func checkCorrectControlSilencing(repo *git.Repo, root, head, slug, intentText string, merged map[string]string, compareRequest bool, allowedTexts []string) ([]string, []string, error) {
+	if repo == nil || head == "" {
+		return nil, nil, nil
+	}
+	ov, ok := correctControlOverlay(root, slug, merged)
+	if !ok {
+		return nil, nil, nil
+	}
+	content := materializeCorrectControl(repo, root, head, ov)
+	if len(content) == 0 {
+		return nil, nil, nil
+	}
+	intentPerms, _ := parsePermissions(intentText)
+	var authorized []silencing.Permission
+	var allowedPerms []parsedPermission
+	if compareRequest {
+		allowedSet := map[string]bool{}
+		for _, src := range allowedTexts {
+			ps, _ := parsePermissions(src)
+			for _, p := range ps {
+				allowedSet[p.line] = true
+				allowedPerms = append(allowedPerms, p)
+			}
+		}
+		for _, p := range intentPerms {
+			if allowedSet[p.line] {
+				authorized = append(authorized, p.perm)
+			}
+		}
+	} else {
+		for _, p := range intentPerms {
+			authorized = append(authorized, p.perm)
+		}
+	}
+	res, err := silencing.Compare(repo, head, head, silencing.Options{
+		Content:     content,
+		Permissions: authorized,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	var riseProblems []string
+	for _, rise := range res.Rises {
+		for _, fr := range rise.Files {
+			if len(fr.Markers) == 0 {
+				riseProblems = append(riseProblems, fmt.Sprintf("controls.json correct implementation: %s: added %s silence for rule %s. Remove the silence from controls.json and repair the correct implementation instead.", fr.Path, rise.Tool, rise.Rule))
+				continue
+			}
+			for _, m := range fr.Markers {
+				riseProblems = append(riseProblems, fmt.Sprintf("controls.json correct implementation: %s:%d: added %s silence for rule %s (%s). Remove the silence from controls.json and repair the correct implementation instead.", fr.Path, m.Line, m.Tool, m.Rule, m.Text))
+			}
+		}
+	}
+	var configPaths []string
+	for _, cc := range res.Configs {
+		if compareRequest && requestHasPermission(allowedPerms, silencing.Permission{Path: cc.Path}) {
+			continue
+		}
+		if !slices.Contains(configPaths, cc.Path) {
+			configPaths = append(configPaths, cc.Path)
+		}
+	}
+	sort.Strings(configPaths)
+	return riseProblems, configPaths, nil
 }
