@@ -36,6 +36,9 @@ func TestDesignReferenceProblems(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(root, shapeKnowledgePath), []byte("# Knowledge\n\n## Accepted omissions\n\n### Keep add button (accepted decision dec-add-button)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	entry := func(f, h, g, c string) string {
 		return `{"file":"` + f + `","sha256":"` + h + `","governs":"` + g + `","capture":"` + c + `"}`
 	}
@@ -70,15 +73,17 @@ func TestDesignReferenceProblems(t *testing.T) {
 		{"capture blank", block(entry("a.png", sum("A"), "g", "  "), entry("b.png", sum("B"), "g", "b.png")), []string{"a.png: capture"}, []string{"b.png"}},
 		{"duplicate", block(entry("a.png", sum("A"), "g", "a.png"), entry("a.png", sum("A"), "g", "a.png"), entry("b.png", sum("B"), "g", "b.png")), []string{"a.png: more than one"}, []string{"b.png"}},
 		{"two blocks", good + good, []string{"2 kogen-design-reference"}, nil},
-		{"accepted difference", accepted(`[{"difference":"Shows a button.","request":"Add a button"}]`), nil, nil},
-		{"blank difference", accepted(`[{"difference":" ","request":"Add a button"}]`), malformed, notUnreadable},
-		{"blank request", accepted(`[{"difference":"Shows a button.","request":" "}]`), malformed, notUnreadable},
-		{"missing request", accepted(`[{"difference":"Shows a button."}]`), malformed, notUnreadable},
-		{"third field", accepted(`[{"difference":"Shows a button.","request":"Add a button","why":"x"}]`), malformed, notUnreadable},
+		{"accepted difference", accepted(`[{"difference":"Shows a button.","decision":"dec-add-button"}]`), nil, nil},
+		{"prose request field rejected", accepted(`[{"difference":"Shows a button.","request":"Add a button"}]`), malformed, notUnreadable},
+		{"unverified decision id", accepted(`[{"difference":"Shows a button.","decision":"dec-missing"}]`), malformed, notUnreadable},
+		{"blank difference", accepted(`[{"difference":" ","decision":"dec-add-button"}]`), malformed, notUnreadable},
+		{"blank decision", accepted(`[{"difference":"Shows a button.","decision":" "}]`), malformed, notUnreadable},
+		{"missing decision", accepted(`[{"difference":"Shows a button."}]`), malformed, notUnreadable},
+		{"third field", accepted(`[{"difference":"Shows a button.","decision":"dec-add-button","why":"x"}]`), malformed, notUnreadable},
 		{"item not an object", accepted(`["Shows a button."]`), malformed, notUnreadable},
 		{"differences not an array", accepted(`{}`), malformed, notUnreadable},
 		{"differences null", accepted(`null`), malformed, notUnreadable},
-		{"rule line", "x\n", []string{`. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same` + ". Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package\n- a.png"}, nil},
+		{"rule line", "x\n", []string{`. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something waived by an accepted Studio decision ID is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same` + ". Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package\n- a.png"}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,7 +113,7 @@ func TestDesignReferenceProblems(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []string{
-			`design references: intent.md must carry one ` + "`" + `` + "`" + `` + "`" + `kogen-design-reference fenced block holding a JSON array with one object per image file in .kogen/local/knowledge/cited/, each with file, sha256 (lowercase hex SHA-256 of the file bytes), governs (a non-blank sentence) and capture (the name of a PNG file, no path, that an acceptance scenario of this Intent leaves in the directory named by the environment variable KOGEN_CAPTURE_DIR during the acceptance run; Review compares that file with the picture). governs names the whole screen unless the request limits the picture to a part of it. The picture decides everything visible in that part, and the built screen adds nothing to it. When the request asks for something that the picture does not show or shows differently, add the optional field accepted_differences to the entry: an array of objects with difference (one sentence: what the built screen shows and what the picture shows) and request (the words of the request that ask for it, copied exactly). Never add a difference the request does not ask for. Review refuses every difference that is not listed. Open the picture and the current screen's code before you write the entry. In shows list every visible part of the picture inside governs: each element, icon, colour, text style, place and divider, with now (same, different or missing on the current screen) and the words of this Intent that require it. In removes list everything the current screen shows inside governs that the picture does not show, with the words of this Intent that remove it. Something the request asks to keep although the picture does not show it is an accepted difference, not a removal. A sentence such as "unchanged" or "as today" about something visible is right only when now is same. Each object in removes also has identifiers: the names of the removed part in the code, or its exact visible text. An earlier scenario that requires a removed part must be changed or retired by this package`,
+			designReferenceRule,
 			"- a.png: no entry (the block is missing)",
 			"- b.png: no entry (the block is missing)",
 			"- intent.md must state outside the kogen-design-reference block: An approved picture decides everything visible in the part it governs, above every other sentence of this Intent and above what the current screen does. Only its accepted differences are exceptions.",
@@ -152,33 +157,43 @@ func TestDesignReferenceProblems(t *testing.T) {
 func TestCheckPackageJudgesAcceptedDifferenceRequests(t *testing.T) {
 	f := newShpFx(t)
 	f.write(citedDir+"/a.png", "A")
+	f.write(shapeKnowledgePath, strings.Join([]string{
+		"# Knowledge for the Shape phase",
+		"## Brand",
+		"### Brand mark (accepted decision dec-in-brand)",
+		"## Accepted omissions",
+		"### Keep search button (accepted decision dec-keep-search)",
+		"### Single dot rule (confirmed decision dec-single-dot, revision 2)",
+		"### Draft idea (proposed decision dec-proposed)",
+		"```markdown",
+		"### Fenced fake (accepted decision dec-in-fence)",
+		"```",
+	}, "\n"))
 	sum := sha256.Sum256([]byte("A"))
-	intent := func(request string) string {
+	intent := func(decision string) string {
 		return strings.Replace(shpScopedIntentMD, "\n## Decisions\n", "\n```kogen-design-reference\n"+
 			`[{"file":"a.png","sha256":"`+hex.EncodeToString(sum[:])+`","governs":"g","capture":"a.png",`+
-			`"accepted_differences":[{"difference":"Shows a button.","request":"`+request+`"}]}]`+
+			`"accepted_differences":[{"difference":"Shows a button.","decision":"`+decision+`"}]}]`+
 			"\n```\n\n## Decisions\n", 1)
 	}
-	rounds := []map[string]any{{
-		"questions": []any{map[string]any{"question": "Q1"}},
-		"answers":   map[string]any{"1": "Show a status pill"},
-	}}
 	tests := []struct {
-		name, request string
-		refused       bool
+		name, decision string
+		refused        bool
 	}{
-		{"words of the request", "Keep the Search button", false},
-		{"line break for a space", `Keep the\nSearch button`, false},
-		{"words of an answer", "Show a status pill", false},
-		{"words nobody said", "Make the button green", true},
+		{"accepted decision id", "dec-keep-search", false},
+		{"confirmed decision id with revision", "dec-single-dot", false},
+		{"proposed decision id refused", "dec-proposed", true},
+		{"brand section decision id refused", "dec-in-brand", true},
+		{"fenced decision id refused", "dec-in-fence", true},
+		{"boilerplate prose refused", "leave everything else as it is today", true},
+		{"unknown decision id refused", "dec-unknown", true},
 	}
-	// The package check judges the block also when the Intent has another fault.
 	for _, slug := range []string{shpSlug, "wrong"} {
 		for _, tc := range tests {
 			t.Run(slug+"/"+tc.name, func(t *testing.T) {
 				sh := &shaping{root: f.Root, slug: shpSlug, repo: f.Repo, cfg: &project.Config{},
-					request: "Build it. Keep the Search\nbutton.", rounds: rounds, proposed: map[string]string{
-						pfIntentPath:  strings.Replace(intent(tc.request), "Slug: "+shpSlug, "Slug: "+slug, 1),
+					request: "Build it and leave everything else as it is today.", proposed: map[string]string{
+						pfIntentPath:  strings.Replace(intent(tc.decision), "Slug: "+shpSlug, "Slug: "+slug, 1),
 						pfFeaturePath: shpFeature,
 						pfStepsPath:   shpSteps,
 					}}
@@ -223,7 +238,7 @@ func TestDesignReferenceCardAndHash(t *testing.T) {
 	})
 	t.Run("card names accepted differences and removals below their file", func(t *testing.T) {
 		text := strings.Replace(block, `"capture":"a.png"}`, `"capture":"a.png","accepted_differences":[`+
-			`{"difference":"Shows a button.","request":"r"},{"difference":"Shows a pill.","request":"r"}],`+
+			`{"difference":"Shows a button.","decision":"d1"},{"difference":"Shows a pill.","decision":"d2"}],`+
 			`"removes":[{"part":"Search button","words":"w","identifiers":["a"]},{"part":"Old badge","words":"w","identifiers":["b"]}]}`, 1)
 		got := cardFor("# Demo\n\n" + text)
 		want := "Design references\n  - a.png\n      accepted difference: Shows a button.\n      accepted difference: Shows a pill.\n      removed from the screen: Search button\n      removed from the screen: Old badge\n  - b.png\n"
@@ -591,10 +606,10 @@ func TestShapeTaskTextExampleBlockPassesTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.write(shapeKnowledgePath, fmt.Sprintf("## Accepted omissions\n\n### Keep help (accepted decision %s)\n", first("accepted_differences", "decision")))
 	intent := fmt.Sprintf("# Home\n\n%s\n\n%s\n\n%s\n\n```%s\n%s\n```\n",
 		first("shows", "words"), first("removes", "words"), designPictureDecides, designReferenceInfo, fitted)
-	request := fmt.Sprintf("%s\n%s", designTaskRequest, first("accepted_differences", "request"))
-	problems, err := judgeDesignReferences(f.Root, intent, literalSources(request, nil))
+	problems, err := judgeDesignReferences(f.Root, intent, literalSources(designTaskRequest, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -676,4 +691,305 @@ func TestShapeTaskTextWithoutCitedImages(t *testing.T) {
 			}
 		})
 	}
+}
+
+const shapeOmissionsKnowledgeFixture = `# Knowledge for the Shape phase
+
+## Principles
+
+### Match screens (accepted decision dec-principle)
+
+## Owner decisions for this repository
+
+### Keep screen renderers deterministic (accepted decision dec-repo-rule)
+
+## Accepted decisions of product lumen
+
+### Return 404 on unknown item (accepted decision dec-product-api)
+### Keep compact alerts layout (proposed decision dec-draft-alerts)
+
+## Brand
+
+### Brand dark surface palette (accepted decision brand-dark-palette)
+
+## Retired omissions
+
+### Old waiver (accepted decision dec-retired-sec)
+
+## Superseded omissions
+
+### Replaced waiver (accepted decision dec-superseded-sec)
+
+## Rejected omissions
+
+### Denied waiver (accepted decision dec-rejected-sec)
+
+## Accepted omissions
+
+### Omit Activity history section on Account overview (accepted decision dec-omit-activity)
+The Activity history section is omitted until the server feed API ships.
+### Use outlined bookmark icon in Detail header (accepted decision dec-outlined-bookmark, revision 1)
+Use an outlined bookmark icon instead of filled.
+### One status dot per day on Week schedule (confirmed decision dec-single-dot)
+Show one green dot per day.
+### Draft idea (proposed decision dec-proposed)
+` + "```markdown\n### Fenced fake (accepted decision dec-in-fence)\n```\n" + `
+# Top heading
+
+### After top heading (accepted decision dec-after-h1)
+`
+
+func TestAcceptedKnowledgeDecisionsOmissionsOnly(t *testing.T) {
+	parallel(t)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, citedDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, citedDir, "a.png"), []byte("A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, shapeKnowledgePath), []byte(shapeOmissionsKnowledgeFixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("A"))
+	hash := hex.EncodeToString(sum[:])
+	intentFor := func(decision string) string {
+		return "x\n```kogen-design-reference\n" +
+			`[{"file":"a.png","sha256":"` + hash + `","governs":"Screen.","capture":"a.png",` +
+			`"accepted_differences":[{"difference":"Shows a difference.","decision":"` + decision + `"}]}]` +
+			"\n```\n"
+	}
+	for _, id := range []string{"dec-omit-activity", "dec-outlined-bookmark", "dec-single-dot"} {
+		t.Run("accepts/"+id, func(t *testing.T) {
+			problems, err := judgeDesignReferences(root, intentFor(id), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(problems) != 0 {
+				t.Fatalf("got %q, want no problems", problems)
+			}
+		})
+	}
+	for _, id := range []string{
+		"dec-principle",
+		"dec-repo-rule",
+		"dec-product-api",
+		"dec-draft-alerts",
+		"brand-dark-palette",
+		"dec-retired-sec",
+		"dec-superseded-sec",
+		"dec-rejected-sec",
+		"dec-proposed",
+		"dec-in-fence",
+		"dec-after-h1",
+		"dec-missing",
+		"Omit Activity history section on Account overview",
+	} {
+		t.Run("refuses/"+id, func(t *testing.T) {
+			problems, err := judgeDesignReferences(root, intentFor(id), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Join(problems, "\n")
+			if !strings.Contains(got, "\n- a.png: accepted_differences ") || !strings.Contains(got, id) {
+				t.Fatalf("got %q, want refusal naming %q", got, id)
+			}
+		})
+	}
+}
+
+func TestPictureHeadlineRequiresDecisionID(t *testing.T) {
+	parallel(t)
+	got := pictureHeadline(1)
+	for _, want := range []string{shapeKnowledgePath, "omissions section", "decision ID"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("pictureHeadline missing %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "when the request asks for it") {
+		t.Errorf("pictureHeadline still tells Shape to use request prose: %q", got)
+	}
+}
+
+func TestDesignReferenceRuleAndRefusalAvoidRequestConflicts(t *testing.T) {
+	parallel(t)
+	if strings.Contains(designReferenceRule, "request_conflicts") {
+		t.Errorf("designReferenceRule still mentions request_conflicts: %q", designReferenceRule)
+	}
+	if strings.Contains(designReferenceRule, "omissions or decisions") {
+		t.Errorf("designReferenceRule still mentions omissions or decisions: %q", designReferenceRule)
+	}
+	if !strings.Contains(designReferenceRule, "submit questions") {
+		t.Errorf("designReferenceRule missing submit questions: %q", designReferenceRule)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, citedDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, citedDir, "a.png"), []byte("A"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("A"))
+	intent := "x\n```kogen-design-reference\n" +
+		`[{"file":"a.png","sha256":"` + hex.EncodeToString(sum[:]) + `","governs":"Screen.","capture":"a.png",` +
+		`"accepted_differences":[{"difference":"Title is truncated.","decision":"dec-missing"}]}]` +
+		"\n```\n"
+	problems, err := judgeDesignReferences(root, intent, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(problems, "\n")
+	if strings.Contains(got, "request_conflicts") {
+		t.Errorf("refusal still mentions request_conflicts: %q", got)
+	}
+	for _, want := range []string{"Title is truncated.", "dec-missing", "omissions section of " + shapeKnowledgePath, "submit questions"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("refusal missing %q: %q", want, got)
+		}
+	}
+}
+
+func TestDesignReferenceActionableLegacyRefusalAndLazyRead(t *testing.T) {
+	parallel(t)
+	t.Run("legacy and missing decision refusals name difference and what to record", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, citedDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, citedDir, "a.png"), []byte("A"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte("A"))
+		hash := hex.EncodeToString(sum[:])
+		cases := []struct {
+			name, diff, raw string
+		}{
+			{"b1 legacy request field", "Title is truncated to one line.", `[{"difference":"Title is truncated to one line.","request":"leave everything else as it is today"}]`},
+			{"b2 missing decision field", "Bottom row is clipped.", `[{"difference":"Bottom row is clipped."}]`},
+			{"b3 blank decision field", "Control is shifted.", `[{"difference":"Control is shifted.","decision":" "}]`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				intent := "x\n```kogen-design-reference\n" +
+					`[{"file":"a.png","sha256":"` + hash + `","governs":"Screen.","capture":"a.png",` +
+					`"accepted_differences":` + tc.raw + `}]` +
+					"\n```\n"
+				problems, err := judgeDesignReferences(root, intent, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := strings.Join(problems, "\n")
+				for _, want := range []string{
+					"- a.png: accepted_differences",
+					tc.diff,
+					"decision ID",
+					"omissions section of " + shapeKnowledgePath,
+					"in the request",
+					"submit questions",
+				} {
+					if !strings.Contains(got, want) {
+						t.Errorf("refusal missing %q: %q", want, got)
+					}
+				}
+				if strings.Contains(got, "request_conflicts") {
+					t.Errorf("refusal unexpectedly mentions request_conflicts: %q", got)
+				}
+			})
+		}
+	})
+	t.Run("omitting accepted_differences does not read shape.md", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, citedDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, citedDir, "a.png"), []byte("A"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, shapeKnowledgePath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte("A"))
+		intent := "x\n```kogen-design-reference\n" +
+			`[{"file":"a.png","sha256":"` + hex.EncodeToString(sum[:]) + `","governs":"Screen.","capture":"a.png"}]` +
+			"\n```\n"
+		problems, err := judgeDesignReferences(root, intent, nil)
+		if err != nil {
+			t.Fatalf("unexpected error reading %s: %v", shapeKnowledgePath, err)
+		}
+		if len(problems) != 0 {
+			t.Fatalf("got %q, want no problems", problems)
+		}
+	})
+}
+
+func TestAppendDesignReferenceSectionDecisions(t *testing.T) {
+	parallel(t)
+	t.Run("lists verified omission decision IDs with titles only", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, citedDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, citedDir, "a.png"), []byte("A"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, shapeKnowledgePath), []byte(shapeOmissionsKnowledgeFixture), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		if err := appendDesignReferenceSection(&b, root); err != nil {
+			t.Fatal(err)
+		}
+		got := b.String()
+		for _, want := range []string{
+			"leave it out when no accepted Studio decision authorizes a difference.",
+			"omissions section of " + shapeKnowledgePath,
+			"in the request",
+			"- dec-omit-activity: Omit Activity history section on Account overview\n",
+			"- dec-outlined-bookmark: Use outlined bookmark icon in Detail header\n",
+			"- dec-single-dot: One status dot per day on Week schedule\n",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("section missing %q:\n%s", want, got)
+			}
+		}
+		for _, bad := range []string{
+			"dec-principle",
+			"dec-repo-rule",
+			"dec-product-api",
+			"dec-draft-alerts",
+			"brand-dark-palette",
+			"dec-retired-sec",
+			"dec-superseded-sec",
+			"dec-rejected-sec",
+			"dec-proposed",
+			"dec-in-fence",
+			"dec-after-h1",
+			"omissions/decisions",
+		} {
+			if strings.Contains(got, bad) {
+				t.Errorf("section unexpectedly contains %q:\n%s", bad, got)
+			}
+		}
+	})
+	t.Run("states none when no verified omission decision exists", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, citedDir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, citedDir, "a.png"), []byte("A"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		if err := appendDesignReferenceSection(&b, root); err != nil {
+			t.Fatal(err)
+		}
+		got := b.String()
+		for _, want := range []string{
+			"omissions section of " + shapeKnowledgePath + ": none (accepted_differences must be omitted).",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("section missing %q:\n%s", want, got)
+			}
+		}
+	})
 }
