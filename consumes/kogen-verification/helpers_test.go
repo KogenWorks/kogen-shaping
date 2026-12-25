@@ -207,7 +207,7 @@ func newProject(t *testing.T, feasibility string) *fixtureProject {
 	red := filepath.Join(p.Aux, "red.ndjson")
 	writeReport(t, green, project.FeaturePath(fixtureSlug), expected, nil)
 	writeReport(t, red, project.FeaturePath(fixtureSlug), expected, map[int][]outcome{
-		0: {{"FAILED", "AssertionError: must run exactly once\n$ go test -json -run '^TestFoo$' ./pkg"}, {"SKIPPED", ""}},
+		0: {{"FAILED", "AssertionError: must run exactly once\n$ go test -json -run '^TestFoo$' ./pkg\nok  \t./pkg\t0.002s"}, {"SKIPPED", ""}},
 		1: {{"FAILED", "Finished tests\n5 runs, 10 assertions, 0 failures, 0 errors, 0 skips\n"}},
 	})
 	run := `if grep -qx red app.txt; then cp '` + red + `' "$KOGEN_ACCEPTANCE_REPORT"; echo actual-case-red; exit 1; fi; cp '` + green + `' "$KOGEN_ACCEPTANCE_REPORT"`

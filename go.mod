@@ -7,7 +7,7 @@ require (
 	github.com/KogenAI/kogen-coordinator v0.0.0-20261223095019-c700159d74cd
 	github.com/KogenAI/kogen-executor v0.0.0-20261221174321-3559c334b6c8
 	github.com/KogenAI/kogen-loop v0.0.0-20261215182608-9cd7de2a8726
-	github.com/KogenAI/kogen-verification v0.0.0-20261213204150-199a422d1256
+	github.com/KogenAI/kogen-verification v0.0.0-20261225032939-1d975a634e6b
 )
 
 require (

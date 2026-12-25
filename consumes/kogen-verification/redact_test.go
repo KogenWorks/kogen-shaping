@@ -16,15 +16,16 @@ var (
 	_ func(*verify.Redactor, string) string   = (*verify.Redactor).Redact
 )
 
-// verify.NewRedactor masks the values of the caller's secret-named environment variables, so
-// kogen-shaping never shows or keeps them.
+// verify.NewRedactor masks the values of the caller's secret-named environment variables that
+// are at least 8 bytes long, so kogen-shaping never shows or keeps them and leaves shorter
+// values as written.
 func TestNewRedactorMasksEnvironmentSecrets(t *testing.T) {
-	env := []string{"PATH=/usr/bin", "API_TOKEN=tok-9f8e7d6c", "db_password=hunter2", "SECRET_X=tok-9f8e7d6c-and-more", "EMPTY_KEY=", "NAME=plain-value"}
+	env := []string{"PATH=/usr/bin", "API_TOKEN=tok-9f8e7d6c", "db_password=hunter22", "SECRET_X=tok-9f8e7d6c-and-more", "API_KEY=hunter7", "KEYTIMEOUT=1", "EMPTY_KEY=", "NAME=plain-value"}
 	r := verify.NewRedactor(env, "")
-	got := r.Redact("saw tok-9f8e7d6c, hunter2, tok-9f8e7d6c-and-more and plain-value under /usr/bin")
-	want := "saw [REDACTED], [REDACTED], [REDACTED] and plain-value under /usr/bin"
+	got := r.Redact("saw tok-9f8e7d6c, hunter22, tok-9f8e7d6c-and-more, hunter7, exit 1 and plain-value under /usr/bin")
+	want := "saw [REDACTED], [REDACTED], [REDACTED], hunter7, exit 1 and plain-value under /usr/bin"
 	if got != want {
-		t.Errorf("verify.NewRedactor: secret-named variables must be masked, longest value first, and others kept:\n got: %s\nwant: %s", got, want)
+		t.Errorf("verify.NewRedactor: secret-named values of at least 8 bytes must be masked, longest value first, and others kept:\n got: %s\nwant: %s", got, want)
 	}
 }
 
