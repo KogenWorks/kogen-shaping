@@ -1387,6 +1387,7 @@ func (r *refine) acceptanceChecks() *shaping {
 			ev: r.ev, rd: r.scratchD, client: r.client, ext: r.ext, extMax: r.extMax,
 			started: r.ev.clock(), proposed: r.proposed,
 			contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
+			pictureChecked: map[string]bool{}, pictureRefused: map[string][]string{},
 			providerErr: func(e *sys.Error) error { return e },
 		}
 	}
@@ -1723,6 +1724,22 @@ func (r *refine) checkPicture(ctx context.Context, attempt int, paths []string, 
 	}
 	if after != tree {
 		return "", refineOutcome{}, refineConstraint("The step match or the model check changed candidate files; a stable ready correction is required.")
+	}
+	checks := r.acceptanceChecks()
+	if r.revision != nil {
+		checks.request = r.in.Request
+	}
+	hash, err := checks.packageHash()
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	if lines, ok := checks.pictureRefused[hash]; ok {
+		return r.refused(attempt, pictureCheckGate, pictureHeadline(len(lines))+"\n"+strings.Join(lines, "\n"))
+	}
+	if lines, err := checks.pictureCheck(ctx, hash); err != nil {
+		return "", refineOutcome{}, err
+	} else if len(lines) > 0 {
+		return r.refused(attempt, pictureCheckGate, strings.Join(lines, "\n"))
 	}
 	changes, err := r.candidateChanges(attempt, paths)
 	if err != nil {

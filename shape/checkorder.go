@@ -87,6 +87,10 @@ func runModelChecks(ctx context.Context, decision, literal, example func(context
 }
 
 func runModelChecksCancel(ctx context.Context, decision, literal, example func(context.Context) ([]string, error), cancelStatic func()) ([]modelRefusal, error) {
+	return runModelChecksAll(ctx, decision, literal, example, nil, cancelStatic)
+}
+
+func runModelChecksAll(ctx context.Context, decision, literal, example, picture func(context.Context) ([]string, error), cancelStatic func()) ([]modelRefusal, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	checks := []struct {
@@ -94,6 +98,13 @@ func runModelChecksCancel(ctx context.Context, decision, literal, example func(c
 		head bool
 		run  func(context.Context) ([]string, error)
 	}{{"decision_check", true, decision}, {"literal_check", true, literal}, {"example_check", false, example}}
+	if picture != nil {
+		checks = append(checks, struct {
+			gate string
+			head bool
+			run  func(context.Context) ([]string, error)
+		}{pictureCheckGate, true, picture})
+	}
 	lines := make([][]string, len(checks))
 	var (
 		wg    sync.WaitGroup
@@ -336,14 +347,20 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 	defer cancel()
 	var refusals []modelRefusal
 	var modelErr error
-	var publications [3]func()
+	var publications [4]func()
 	var wg sync.WaitGroup
 	if eligible {
+		var picture func(context.Context) ([]string, error)
+		if sh.picture {
+			picture = func(ctx context.Context) ([]string, error) {
+				return sh.pictureCheck(context.WithValue(ctx, modelPublicationKey{}, &publications[3]), hash)
+			}
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			modelErr = sh.ev.Timed("model_checks", func() (err error) {
-				refusals, err = runModelChecksCancel(ctx,
+				refusals, err = runModelChecksAll(ctx,
 					func(ctx context.Context) ([]string, error) {
 						return sh.decisionCheckWithEvidence(context.WithValue(ctx, modelPublicationKey{}, &publications[0]), intent, evidence)
 					},
@@ -352,7 +369,7 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 					},
 					func(ctx context.Context) ([]string, error) {
 						return sh.exampleCheck(context.WithValue(ctx, modelPublicationKey{}, &publications[2]))
-					}, cancel)
+					}, picture, cancel)
 				return err
 			})
 			if modelErr != nil {

@@ -524,6 +524,16 @@ func (t *roundGateTracker) build(out outcome) []map[string]any {
 		}
 		order = expanded
 	}
+	if _, timed := t.times[pictureCheckGate]; timed || t.results[pictureCheckGate] != "" {
+		expanded := make([]string, 0, len(order)+1)
+		for _, name := range order {
+			expanded = append(expanded, name)
+			if name == "example_check" {
+				expanded = append(expanded, pictureCheckGate)
+			}
+		}
+		order = expanded
+	}
 	for _, sub := range []string{"unwritten_tests", "runner_observer", "step_file_collision", "preparation", "unpassable_step"} {
 		if t.results[sub] != "" {
 			expanded := make([]string, 0, len(order)+1)
