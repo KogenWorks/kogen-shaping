@@ -1,7 +1,9 @@
 package shape
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -167,5 +169,224 @@ func TestSilencingBlockedReportLintConfigAndExistingPermission(t *testing.T) {
 			t.Fatalf("round 1 feedback = %q, want unprotected path refusal", got)
 		}
 		_ = os.RemoveAll(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug))
+	})
+}
+
+func TestSilencingCorrectControlLintConfigAndCommentSplit(t *testing.T) {
+	const (
+		cfgPerm    = "This change edits the lint configuration .credo.exs: enable strict check."
+		credoLine  = "# credo:disable-for-next-line Credo.Check.Readability.ModuleDoc"
+		credoPatch = "--- a/.credo.exs\n+++ b/.credo.exs\n@@ -1 +1 @@\n-%{configs: [%{name: \"default\", strict: true}]}\n+%{configs: [%{name: \"default\", strict: false}]}\n"
+	)
+
+	seedRepo := func(f *shpFx) {
+		f.write(".credo.exs", "%{configs: [%{name: \"default\", strict: true}]}\n")
+		f.write("lib/a.ex", "defmodule A do\n  def run, do: :ok\nend\n")
+		f.git("add", "-A")
+		f.git("commit", "-qm", "seed credo and elixir module")
+	}
+
+	intentMD := func(extra string) string {
+		body := "Update module behavior."
+		if extra != "" {
+			body += "\n\n" + extra
+		}
+		return "# Update module behavior\n\nSlug: is-even\nModel: not applicable — stateless\nAcceptance:\n- .kogen/intents/is-even/acceptance.feature\n- features/steps/is-even__steps.js\n\n" + body + "\n\n## Decisions\n- Update module behavior. (source: request)\n\n## Source comparison\n- Covered.\n\n## Tests\n- behavior: unit test (unit)\n\n## Feasibility\n- none\n"
+	}
+
+	controlsJSON := func(t *testing.T, correctFiles map[string]any, wrong []any) string {
+		t.Helper()
+		if wrong == nil {
+			wrong = []any{}
+		}
+		b, err := json.Marshal(map[string]any{
+			"correct": map[string]any{"files": correctFiles},
+			"wrong":   wrong,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n"
+	}
+
+	pkg := func(intent, controls string) map[string]any {
+		return map[string]any{"files": []any{
+			map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intent},
+			map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+			map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+			map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": controls},
+		}}
+	}
+
+	refusalGates := func(root string) []string {
+		p := filepath.Join(root, ".kogen/local/shaping", shpSlug, "events.ndjson")
+		file, err := os.Open(p)
+		if err != nil {
+			return nil
+		}
+		defer file.Close()
+		var gates []string
+		sc := bufio.NewScanner(file)
+		for sc.Scan() {
+			var ev map[string]any
+			if json.Unmarshal(sc.Bytes(), &ev) == nil && ev["event"] == "submission_refused" {
+				if g, ok := ev["gate"].(string); ok {
+					gates = append(gates, g)
+				}
+			}
+		}
+		return gates
+	}
+
+	t.Run("unpermitted lint-config patch stops with silencing_permission_required and nothing published", func(t *testing.T) {
+		controls := controlsJSON(t, map[string]any{
+			".credo.exs": map[string]any{"patch": credoPatch},
+		}, nil)
+		f := newShpFx(t, shpSubmit("c1", pkg(intentMD(""), controls)))
+		seedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update strict check.")
+		if err != nil || exit != 1 {
+			t.Fatalf("unpermitted lint-config patch: got exit=%d err=%v, want exit=1 err=nil", exit, err)
+		}
+		if f.exists(".kogen/intents/is-even/intent.md") {
+			t.Fatal("expected nothing published when blocked for lint-config permission")
+		}
+		out := f.Stdout.String()
+		for _, want := range []string{
+			"shape/silencing_permission_required",
+			".credo.exs",
+			"This change edits the lint configuration .credo.exs:",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("stdout missing %q:\n%s", want, out)
+			}
+		}
+	})
+
+	t.Run("permitted lint-config edit publishes", func(t *testing.T) {
+		controls := controlsJSON(t, map[string]any{
+			".credo.exs": map[string]any{"patch": credoPatch},
+		}, nil)
+		f := newShpFx(t, shpSubmit("c1", pkg(intentMD(cfgPerm), controls)))
+		seedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update strict check.\n" + cfgPerm + "\n")
+		if err != nil || exit != 0 {
+			t.Fatalf("permitted lint-config edit: got exit=%d err=%v, want exit=0 err=nil", exit, err)
+		}
+		if !f.exists(".kogen/intents/is-even/intent.md") {
+			t.Fatal("expected Intent to be published")
+		}
+	})
+
+	t.Run("stray comment silence refuses round 1 at gate silencing and publishes round 2", func(t *testing.T) {
+		badControls := controlsJSON(t, map[string]any{
+			"lib/a.ex": "defmodule A do\n  " + credoLine + "\n  def run, do: :ok\nend\n",
+		}, nil)
+		cleanControls := controlsJSON(t, map[string]any{
+			"lib/a.ex": "defmodule A do\n  def run, do: :ok\nend\n",
+		}, nil)
+		f := newShpFx(t,
+			shpSubmit("c1", pkg(intentMD(""), badControls)),
+			shpSubmit("c2", pkg(intentMD(""), cleanControls)),
+		)
+		seedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update module behavior.")
+		if err != nil || exit != 0 {
+			t.Fatalf("stray comment recovery: got exit=%d err=%v, want exit=0 err=nil", exit, err)
+		}
+		if !f.exists(".kogen/intents/is-even/intent.md") {
+			t.Fatal("expected Intent to be published on round 2")
+		}
+		gates := refusalGates(f.Root)
+		if len(gates) == 0 || gates[0] != "silencing" {
+			t.Fatalf("round 1 gates = %v, want first gate silencing", gates)
+		}
+		got := shpOutputs(f.Prov.requests()[1])["c1"]
+		if !strings.Contains(got, "controls.json correct implementation:") || !strings.Contains(got, "lib/a.ex") {
+			t.Fatalf("round 1 feedback = %q, want controls.json correct implementation: and lib/a.ex", got)
+		}
+	})
+
+	t.Run("request-permitted lint-config edit missing from intent.md refuses round 1 normally instead of aborting", func(t *testing.T) {
+		controls := controlsJSON(t, map[string]any{
+			".credo.exs": map[string]any{"patch": credoPatch},
+		}, nil)
+		f := newShpFx(t,
+			shpSubmit("c1", pkg(intentMD(""), controls)),
+			shpSubmit("c2", pkg(intentMD(cfgPerm), controls)),
+		)
+		seedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update strict check.\n" + cfgPerm + "\n")
+		if err != nil || exit != 0 {
+			t.Fatalf("missing permission in intent.md: got exit=%d err=%v, want exit=0 err=nil", exit, err)
+		}
+		if !f.exists(".kogen/intents/is-even/intent.md") {
+			t.Fatal("expected Intent to be published on round 2")
+		}
+		gates := refusalGates(f.Root)
+		if len(gates) == 0 || gates[0] != "silencing" {
+			t.Fatalf("round 1 gates = %v, want first gate silencing", gates)
+		}
+		got := shpOutputs(f.Prov.requests()[1])["c1"]
+		if !strings.Contains(got, cfgPerm) {
+			t.Fatalf("round 1 feedback = %q, want %q", got, cfgPerm)
+		}
+	})
+
+	t.Run("silences in wrong implementations are not compared", func(t *testing.T) {
+		controls := controlsJSON(t,
+			map[string]any{
+				"lib/a.ex": "defmodule A do\n  def run, do: :ok\nend\n",
+			},
+			[]any{
+				map[string]any{
+					"name":     "wrong with silences",
+					"scenario": "Even numbers",
+					"step":     "Then is-even: it is even",
+					"files": map[string]any{
+						".credo.exs": map[string]any{"patch": credoPatch},
+						"lib/a.ex":   "defmodule A do\n  " + credoLine + "\n  def run, do: :error\nend\n",
+					},
+				},
+			},
+		)
+		f := newShpFx(t, shpSubmit("c1", pkg(intentMD(""), controls)))
+		seedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update module behavior.")
+		if err != nil || exit != 0 {
+			t.Fatalf("wrong implementations ignored: got exit=%d err=%v, want exit=0 err=nil", exit, err)
+		}
+		if !f.exists(".kogen/intents/is-even/intent.md") {
+			t.Fatal("expected Intent to be published")
+		}
+	})
+
+	t.Run("check_package reports silencing comments and unpermitted lint-config edits in controls.correct", func(t *testing.T) {
+		controls := controlsJSON(t, map[string]any{
+			".credo.exs": map[string]any{"patch": credoPatch},
+			"lib/a.ex":   "defmodule A do\n  " + credoLine + "\n  def run, do: :ok\nend\n",
+		}, nil)
+		f := newShpFx(t,
+			shpAnswer(shpCall("p1", ProposeFilesTool, pkg(intentMD(""), controls))),
+			shpAnswer(shpCall("cp1", CheckPackageTool, map[string]any{})),
+		)
+		seedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		f.shape("Update module behavior.")
+		reqs := f.Prov.requests()
+		if len(reqs) < 3 {
+			t.Fatalf("check_package: got %d requests, want at least 3", len(reqs))
+		}
+		lint := shpOutputs(reqs[2])["cp1"]
+		for _, want := range []string{"[silencing]", "controls.json correct implementation:", "lib/a.ex", ".credo.exs"} {
+			if !strings.Contains(lint, want) {
+				t.Errorf("check_package output missing %q:\n%s", want, lint)
+			}
+		}
 	})
 }

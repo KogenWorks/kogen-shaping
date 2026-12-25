@@ -1,0 +1,229 @@
+package shape
+
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	ssccCfgPerm    = "This change edits the lint configuration .credo.exs: enable strict check."
+	ssccCredo      = "# credo:disable-for-next-line Credo.Check.Readability.ModuleDoc"
+	ssccCredoPatch = "--- a/.credo.exs\n+++ b/.credo.exs\n@@ -1 +1 @@\n-%{configs: [%{name: \"default\", strict: true}]}\n+%{configs: [%{name: \"default\", strict: false}]}\n"
+)
+
+type ssccObs struct {
+	Exit      int      `json:"exit"`
+	Error     string   `json:"error"`
+	Published bool     `json:"published"`
+	Gates     []string `json:"gates"`
+	Feedback  []string `json:"feedback"`
+	Stdout    string   `json:"stdout"`
+	Lint      string   `json:"lint"`
+}
+
+func ssccSeedRepo(f *shpFx) {
+	f.write(".credo.exs", "%{configs: [%{name: \"default\", strict: true}]}\n")
+	f.write("lib/a.ex", "defmodule A do\n  def run, do: :ok\nend\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "seed credo and elixir module")
+}
+
+func ssccIntent(extra string) string {
+	body := "Update module behavior."
+	if extra != "" {
+		body += "\n\n" + extra
+	}
+	return "# Update module behavior\n\nSlug: is-even\nModel: not applicable — stateless\nAcceptance:\n- .kogen/intents/is-even/acceptance.feature\n- features/steps/is-even__steps.js\n\n" + body + "\n\n## Decisions\n- Update module behavior. (source: request)\n\n## Source comparison\n- Covered.\n\n## Tests\n- behavior: unit test (unit)\n\n## Feasibility\n- none\n"
+}
+
+func ssccControlsJSON(t *testing.T, correctFiles map[string]any, wrong []any) string {
+	t.Helper()
+	if wrong == nil {
+		wrong = []any{}
+	}
+	b, err := json.Marshal(map[string]any{
+		"correct": map[string]any{"files": correctFiles},
+		"wrong":   wrong,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b) + "\n"
+}
+
+func ssccPkg(intentMD, controls string) map[string]any {
+	return map[string]any{"files": []any{
+		map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intentMD},
+		map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+		map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+		map[string]any{"path": ".kogen/intents/is-even/controls.json", "content": controls},
+	}}
+}
+
+func ssccCollectFeedback(f *shpFx, callID string) []string {
+	var out []string
+	for _, req := range f.Prov.requests() {
+		if text, ok := shpOutputs(req)[callID]; ok {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+func ssccRefusalGates(root string) []string {
+	p := filepath.Join(root, ".kogen/local/shaping", shpSlug, "events.ndjson")
+	file, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	var gates []string
+	sc := bufio.NewScanner(file)
+	for sc.Scan() {
+		var ev map[string]any
+		if json.Unmarshal(sc.Bytes(), &ev) == nil && ev["event"] == "submission_refused" {
+			if g, ok := ev["gate"].(string); ok {
+				gates = append(gates, g)
+			}
+		}
+	}
+	return gates
+}
+
+func ssccErrText(err error) string {
+	if err == nil {
+		return ""
+	}
+	if e, ok := sys.AsError(err); ok && len(e.Lines) > 0 {
+		return strings.Join(e.Lines, "\n")
+	}
+	return err.Error()
+}
+
+func TestSSCCObserve(t *testing.T) {
+	mode := os.Getenv("SSCC_MODE")
+	var o ssccObs
+
+	switch mode {
+	case "unpermitted-lint-config":
+		controls := ssccControlsJSON(t, map[string]any{
+			".credo.exs": map[string]any{"patch": ssccCredoPatch},
+		}, nil)
+		f := newShpFx(t, shpSubmit("c1", ssccPkg(ssccIntent(""), controls)))
+		ssccSeedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update strict check.")
+		o.Exit, o.Error = exit, ssccErrText(err)
+		o.Stdout = f.Stdout.String()
+		o.Published = f.exists(".kogen/intents/is-even/intent.md")
+
+	case "permitted-lint-config":
+		controls := ssccControlsJSON(t, map[string]any{
+			".credo.exs": map[string]any{"patch": ssccCredoPatch},
+		}, nil)
+		f := newShpFx(t, shpSubmit("c1", ssccPkg(ssccIntent(ssccCfgPerm), controls)))
+		ssccSeedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update strict check.\n" + ssccCfgPerm + "\n")
+		o.Exit, o.Error = exit, ssccErrText(err)
+		o.Stdout = f.Stdout.String()
+		o.Published = f.exists(".kogen/intents/is-even/intent.md")
+
+	case "stray-comment":
+		badControls := ssccControlsJSON(t, map[string]any{
+			"lib/a.ex": "defmodule A do\n  " + ssccCredo + "\n  def run, do: :ok\nend\n",
+		}, nil)
+		cleanControls := ssccControlsJSON(t, map[string]any{
+			"lib/a.ex": "defmodule A do\n  def run, do: :ok\nend\n",
+		}, nil)
+		f := newShpFx(t,
+			shpSubmit("c1", ssccPkg(ssccIntent(""), badControls)),
+			shpSubmit("c2", ssccPkg(ssccIntent(""), cleanControls)),
+		)
+		ssccSeedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update module behavior.")
+		o.Exit, o.Error = exit, ssccErrText(err)
+		o.Stdout = f.Stdout.String()
+		o.Published = f.exists(".kogen/intents/is-even/intent.md")
+		o.Feedback = ssccCollectFeedback(f, "c1")
+		o.Gates = ssccRefusalGates(f.Root)
+
+	case "missing-in-intent":
+		controls := ssccControlsJSON(t, map[string]any{
+			".credo.exs": map[string]any{"patch": ssccCredoPatch},
+		}, nil)
+		f := newShpFx(t,
+			shpSubmit("c1", ssccPkg(ssccIntent(""), controls)),
+			shpSubmit("c2", ssccPkg(ssccIntent(ssccCfgPerm), controls)),
+		)
+		ssccSeedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update strict check.\n" + ssccCfgPerm + "\n")
+		o.Exit, o.Error = exit, ssccErrText(err)
+		o.Stdout = f.Stdout.String()
+		o.Published = f.exists(".kogen/intents/is-even/intent.md")
+		o.Feedback = ssccCollectFeedback(f, "c1")
+		o.Gates = ssccRefusalGates(f.Root)
+
+	case "wrong-ignored":
+		controls := ssccControlsJSON(t,
+			map[string]any{
+				"lib/a.ex": "defmodule A do\n  def run, do: :ok\nend\n",
+			},
+			[]any{
+				map[string]any{
+					"name":     "wrong with silences",
+					"scenario": "Even numbers",
+					"step":     "Then is-even: it is even",
+					"files": map[string]any{
+						".credo.exs": map[string]any{"patch": ssccCredoPatch},
+						"lib/a.ex":   "defmodule A do\n  " + ssccCredo + "\n  def run, do: :error\nend\n",
+					},
+				},
+			},
+		)
+		f := newShpFx(t, shpSubmit("c1", ssccPkg(ssccIntent(""), controls)))
+		ssccSeedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Update module behavior.")
+		o.Exit, o.Error = exit, ssccErrText(err)
+		o.Stdout = f.Stdout.String()
+		o.Published = f.exists(".kogen/intents/is-even/intent.md")
+
+	case "check-package":
+		controls := ssccControlsJSON(t, map[string]any{
+			".credo.exs": map[string]any{"patch": ssccCredoPatch},
+			"lib/a.ex":   "defmodule A do\n  " + ssccCredo + "\n  def run, do: :ok\nend\n",
+		}, nil)
+		f := newShpFx(t,
+			shpAnswer(shpCall("p1", ProposeFilesTool, ssccPkg(ssccIntent(""), controls))),
+			shpAnswer(shpCall("cp1", CheckPackageTool, map[string]any{})),
+		)
+		ssccSeedRepo(f)
+		silencingSetPassingReport(t, f, shpFeature)
+		f.shape("Update module behavior.")
+		reqs := f.Prov.requests()
+		if len(reqs) < 3 {
+			t.Fatalf("check-package: got %d requests, want at least 3", len(reqs))
+		}
+		o.Lint = shpOutputs(reqs[2])["cp1"]
+
+	default:
+		t.Fatalf("unknown SSCC_MODE %q", mode)
+	}
+
+	data, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SSCC_OUT"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

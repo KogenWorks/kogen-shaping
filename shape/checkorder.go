@@ -220,6 +220,27 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 	if err != nil {
 		return "", outcome{}, false, err
 	}
+	if len(l.silencingConfigPaths) > 0 {
+		protectedList, _ := project.Baseline(sh.root, sh.slug, sh.cfg)
+		recovery, _ := recoveryOwnedPaths(sh.root, sh.slug, sh.cfg)
+		protectedList = slices.DeleteFunc(protectedList, func(path string) bool { return recovery[path] })
+		var blockPaths []string
+		for _, p := range l.silencingConfigPaths {
+			if !outsideCheckout(sh.root, p) && !slices.Contains(protectedList, p) {
+				blockPaths = append(blockPaths, p)
+			}
+		}
+		if len(blockPaths) > 0 {
+			if err := sh.leaveDraftProposed(); err != nil {
+				return "", outcome{}, false, err
+			}
+			lines := make([]string, 0, len(blockPaths))
+			for _, p := range blockPaths {
+				lines = append(lines, fmt.Sprintf("This change edits the lint configuration %s: required by controls.json correct implementation.", p))
+			}
+			return "blocked: lint configuration edit requires permission", outcome{kind: outBlocked, paths: blockPaths, reason: strings.Join(lines, "\n")}, true, nil
+		}
+	}
 	// The lint only notes a missing intent.md, for check_package; a submission is refused for it.
 	if fileAbsent(sh.root, project.IntentMDPath(sh.slug), overlayOf(sh.proposed)) {
 		l.add("intent", "intent.md does not exist")

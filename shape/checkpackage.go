@@ -45,9 +45,10 @@ type lintGate struct {
 
 // packageLint is everything check_package found.
 type packageLint struct {
-	gates      []lintGate
-	notes      []string
-	undeclared []string // the paths protected_history refused as named without a declaration
+	gates                []lintGate
+	notes                []string
+	undeclared           []string // the paths protected_history refused as named without a declaration
+	silencingConfigPaths []string // unpermitted lint-config paths edited by controls.json correct overlay
 }
 
 func (l *packageLint) add(gate string, lines ...string) {
@@ -124,6 +125,29 @@ func (sh *shaping) lintText(merged map[string]string, p string) (string, bool) {
 	}
 	b, err := os.ReadFile(filepath.Join(sh.root, p))
 	return string(b), err == nil
+}
+
+func (sh *shaping) lintSilencing(out *packageLint, merged map[string]string, intentText string, intent *project.Intent, checkLiterals bool) error {
+	head := ""
+	if sh.repo != nil {
+		head = sh.repo.Head()
+	}
+	allowed := []string{sh.request}
+	problems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, intentText, intent, merged, true, allowed)
+	if err != nil {
+		return err
+	}
+	rises, configLines, configPaths, err := checkCorrectControlSilencing(sh.repo, sh.root, head, sh.slug, intentText, merged, true, allowed)
+	if err != nil {
+		return err
+	}
+	problems = append(problems, rises...)
+	if checkLiterals {
+		problems = append(problems, configLines...)
+	}
+	out.silencingConfigPaths = append(out.silencingConfigPaths, configPaths...)
+	out.add("silencing", problems...)
+	return nil
 }
 
 func (sh *shaping) lintPackage(args map[string]any) (*packageLint, error) {
@@ -235,14 +259,8 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 			} else {
 				out.add("design_references", drProblems...)
 			}
-			head := ""
-			if sh.repo != nil {
-				head = sh.repo.Head()
-			}
-			if silProblems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, text, nil, merged, true, []string{sh.request}); err != nil {
+			if err := sh.lintSilencing(out, merged, text, nil, checkLiterals); err != nil {
 				return nil, err
-			} else {
-				out.add("silencing", silProblems...)
 			}
 		}
 		out.add("decision_check", sh.lintAssumptions(text)...)
@@ -271,14 +289,8 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 	} else {
 		out.add("design_references", drProblems...)
 	}
-	head := ""
-	if sh.repo != nil {
-		head = sh.repo.Head()
-	}
-	if silProblems, err := checkPackageSilencing(sh.repo, sh.root, head, sh.slug, text, intent, merged, true, []string{sh.request}); err != nil {
+	if err := sh.lintSilencing(out, merged, text, intent, checkLiterals); err != nil {
 		return nil, err
-	} else {
-		out.add("silencing", silProblems...)
 	}
 	out.add("decision_check", sh.lintAssumptions(text)...)
 	if sh.ledger != nil {
