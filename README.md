@@ -113,10 +113,13 @@ included) and approval skip:
 - the contract review.
 
 In their place every step of `acceptance.feature` must match exactly one definition among the
-`.js` files directly in the steps folder. They are loaded with Cucumber and matched; no scenario,
-hook or step body runs. A declared `model.qnt` is checked on its own, outside the checkout. Intent
-lint, the design reference block, the decision, literal and example checks and questions stay, as
-do the setup, the runner check and the fixers. The recorded readiness holds no scenario result and
+`.js` files directly in the steps folder, and submission and `--revise` run a single read-only
+image-capable `picture_check` that opens each cited picture against `intent.md` and
+`acceptance.feature` (skipped when the executor declares no images; no confirmation round or full
+contract review). The step files are loaded with Cucumber and matched; no scenario, hook or step
+body runs. A declared `model.qnt` is checked on its own, outside the checkout. Intent lint, the
+design reference block, the decision, literal and example checks and questions stay, as do the
+setup, the runner check and the fixers. The recorded readiness holds no scenario result and
 the approval card says `No scenario ran before Build.` Nothing shows before Build that a scenario
 fails on the unchanged tree or rejects wrong code; correct a wrong scenario by revising the Intent.
 

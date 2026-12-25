@@ -331,6 +331,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		rd: rd, client: client, stateDir: stateDir, originals: map[string]original{}, proposed: map[string]string{},
 		ledger: ledger, round: len(st.Rounds) + 1, rules: studio, budget: budget, evidence: attachment,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
+		pictureChecked: map[string]bool{}, pictureRefused: map[string][]string{},
 		dropInvented: true, keepStaticCopy: true}
 	defer sh.releaseStaticKept()
 	if answering {
@@ -1001,6 +1002,10 @@ type shaping struct {
 	contractReviews  map[string]cleanContractReview
 	contractRefused  map[string]contractConfirmed // package hash to the item lines of its refusal
 	contractLines    []string                     // the item lines of the last contract refusal
+	pictureChecks    int
+	pictureRounds    int
+	pictureChecked   map[string]bool
+	pictureRefused   map[string][]string
 
 	dropInvented     bool             // Shape drops an invented literal after its one rewrite was offered; Refine never does
 	inventedOffered  bool             // the one rewrite of an invented_contract finding was offered in this run
@@ -1144,7 +1149,7 @@ type outcome struct {
 }
 
 func (sh *shaping) externalUsageLine(rounds int, elapsed time.Duration) string {
-	rounds += sh.decisionRounds + sh.literalRounds + sh.contractRounds + sh.questionRounds
+	rounds += sh.decisionRounds + sh.literalRounds + sh.contractRounds + sh.questionRounds + sh.pictureRounds
 	return fmt.Sprintf("shape %s/%s %s %d round(s) wall_ms=%d", sh.role.Model, sh.role.Effort, sh.role.Executor, rounds, elapsed.Milliseconds())
 }
 
@@ -1288,6 +1293,16 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 			if sh.lastGate == contractGate {
 				if err := sh.writeContractContradictions(sh.contractLines); err != nil {
 					return 0, err
+				}
+			} else if len(sh.pictureRefused) > 0 {
+				h, err := sh.packageHash()
+				if err != nil {
+					return 0, err
+				}
+				if lines := sh.pictureRefused[h]; len(lines) > 0 {
+					if err := sh.writeContractContradictions(lines); err != nil {
+						return 0, err
+					}
 				}
 			}
 			problems := append(append(slices.Clone(res.problems), sh.earliestLines()...), sh.refusalCountsLines()...)
@@ -2808,6 +2823,9 @@ func (sh *shaping) cheapGates(ctx context.Context, files []string, hash string) 
 	sh.startBatch()
 	defer func() { sh.batching, sh.batch = false, nil }()
 	if text, _, refused := sh.contractRefusal(hash); refused {
+		sh.holdText(text)
+	}
+	if text, _, refused := sh.pictureRefusal(hash); refused {
 		sh.holdText(text)
 	}
 	if text, _, refused := sh.scopeRefusal(); refused {

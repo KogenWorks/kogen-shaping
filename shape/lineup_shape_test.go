@@ -51,9 +51,14 @@ type shapeExec struct {
 	// literal, when set, answers the literal check sessions in order (the last repeats); they
 	// do not count in rounds or calls, and starts holds only the other sessions. Without it every
 	// check has no item.
-	literal       []func(n int, root string) (executor.RoundResult, error)
-	literalCalls  int // literal check rounds
-	literalStarts []executor.Task
+	literal            []func(n int, root string) (executor.RoundResult, error)
+	literalCalls       int // literal check rounds
+	literalStarts      []executor.Task
+	pictureCheck       []func(n int, root string) (executor.RoundResult, error)
+	pictureCheckCalls  int
+	pictureCheckStarts []executor.Task
+	pictureCheckInputs []executor.Input
+	pictureCheckEvents map[int][]map[string]any
 }
 
 // isContractTask is whether a session is a contract review or confirmation.
@@ -69,6 +74,10 @@ func isLiteralTask(t executor.Task) bool {
 // isDecisionTask is whether a session is a decision check.
 func isDecisionTask(t executor.Task) bool {
 	return strings.Contains(string(t.Schema), `"request_contradictions"`)
+}
+
+func isPictureCheckTask(t executor.Task) bool {
+	return strings.Contains(string(t.Schema), `"picture_conflicts"`) && !isContractTask(t)
 }
 
 func (x *shapeExec) Describe() executor.Descriptor {
@@ -90,6 +99,8 @@ func (x *shapeExec) Start(_ context.Context, t executor.Task, emit executor.Sink
 		x.decisionStarts = append(x.decisionStarts, t)
 	} else if isLiteralTask(t) {
 		x.literalStarts = append(x.literalStarts, t)
+	} else if isPictureCheckTask(t) {
+		x.pictureCheckStarts = append(x.pictureCheckStarts, t)
 	} else {
 		x.starts = append(x.starts, t)
 	}
@@ -120,6 +131,26 @@ func (s *shapeSession) Round(_ context.Context, in executor.Input) (executor.Rou
 			fn = s.x.literal[min(s.x.literalCalls-1, len(s.x.literal)-1)]
 		}
 		s.x.mu.Unlock()
+		res, err := fn(s.n, s.task.Root)
+		if err != nil {
+			return executor.RoundResult{}, err
+		}
+		res.Ending, res.Handle = executor.EndFinish, s.Handle()
+		return res, nil
+	}
+	if isPictureCheckTask(s.task) {
+		s.x.mu.Lock()
+		s.x.pictureCheckCalls++
+		fn := result(map[string]any{"picture_conflicts": []any{}})
+		if len(s.x.pictureCheck) > 0 {
+			fn = s.x.pictureCheck[min(s.x.pictureCheckCalls-1, len(s.x.pictureCheck)-1)]
+		}
+		s.x.pictureCheckInputs = append(s.x.pictureCheckInputs, in)
+		events := s.x.pictureCheckEvents[s.x.pictureCheckCalls]
+		s.x.mu.Unlock()
+		for _, event := range events {
+			s.emit(event)
+		}
 		res, err := fn(s.n, s.task.Root)
 		if err != nil {
 			return executor.RoundResult{}, err

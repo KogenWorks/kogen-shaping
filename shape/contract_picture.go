@@ -116,6 +116,10 @@ func (p *contractPictures) noteView(root string, args map[string]any, image bool
 
 // question asks the review to open the pictures it has not tried; "" when it tried them all.
 func (p *contractPictures) question() string {
+	return p.questionFor(SubmitContractReviewTool)
+}
+
+func (p *contractPictures) questionFor(submitTool string) string {
 	var untried []string
 	for _, e := range p.entries {
 		if !p.tried[e.path] {
@@ -126,7 +130,7 @@ func (p *contractPictures) question() string {
 		return ""
 	}
 	return "You answered without opening " + strings.Join(untried, ", ") + ". Open it with view_image or with your own file reading tool, then call " +
-		SubmitContractReviewTool + " again or give your structured result again. The same answer is valid."
+		submitTool + " again or give your structured result again. The same answer is valid."
 }
 
 // unopened are the paths of the pictures the review was to open and did not.

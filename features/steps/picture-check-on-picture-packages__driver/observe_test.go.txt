@@ -1,0 +1,431 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-executor/executor"
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	pcpRequest  = "The task screen shows the title of each task."
+	pcpHides    = "The task screen hides the title of each task."
+	pcpPicture  = ".kogen/local/knowledge/cited/tasks.png"
+	pcpOwnSteps = "features/steps/is-even__steps.js"
+	pcpModel    = ".kogen/intents/is-even/model.qnt"
+	pcpHolds    = "module model {\n  var count: int\n  action init = count' = 0\n  action step = count' = count\n  val staysZero = count == 0\n}\n"
+)
+
+type pcpRound = func(int, string) (executor.RoundResult, error)
+
+// pcpExec is the scripted executor with its own picture check sessions, told apart by the field
+// picture_conflicts of their result schema; every other session is the embedded shapeExec's.
+type pcpExec struct {
+	*shapeExec
+	mu      sync.Mutex
+	answers []pcpRound // picture check rounds in order; the last repeats
+	open    bool       // each picture check round completes a Read of the cited picture
+	tasks   []executor.Task
+	inputs  []executor.Input
+	rounds  int // rounds of every session
+}
+
+type pcpSession struct {
+	p    *pcpExec
+	task executor.Task
+	emit executor.Sink
+	n    int
+}
+
+func (p *pcpExec) Start(ctx context.Context, t executor.Task, emit executor.Sink) (executor.Session, error) {
+	schema := string(t.Schema)
+	if strings.Contains(schema, `"picture_conflicts"`) && !strings.Contains(schema, `"findings"`) {
+		p.mu.Lock()
+		p.tasks = append(p.tasks, t)
+		p.mu.Unlock()
+		emit(map[string]any{"event": "executor_started", "role": t.Role, "model": t.Model, "session_id": "picture-session"})
+		return &pcpSession{p: p, task: t, emit: emit}, nil
+	}
+	s, err := p.shapeExec.Start(ctx, t, emit)
+	if err != nil {
+		return nil, err
+	}
+	return &pcpCounted{Session: s, p: p}, nil
+}
+
+type pcpCounted struct {
+	executor.Session
+	p *pcpExec
+}
+
+func (c *pcpCounted) Round(ctx context.Context, in executor.Input) (executor.RoundResult, error) {
+	c.p.mu.Lock()
+	c.p.rounds++
+	c.p.mu.Unlock()
+	return c.Session.Round(ctx, in)
+}
+
+func (s *pcpSession) Handle() executor.Handle {
+	return executor.Handle{Role: s.task.Role, Executor: executor.ClaudeCode, Version: "claude-code 9.9.9", SessionID: "picture-session", Resume: executor.ResumeNone}
+}
+
+func (s *pcpSession) Close() error { return nil }
+
+func (s *pcpSession) Round(_ context.Context, in executor.Input) (executor.RoundResult, error) {
+	s.n++
+	s.p.mu.Lock()
+	s.p.rounds++
+	s.p.inputs = append(s.p.inputs, in)
+	fn := s.p.answers[min(len(s.p.inputs)-1, len(s.p.answers)-1)]
+	open := s.p.open
+	s.p.mu.Unlock()
+	if open {
+		s.emit(map[string]any{"event": "executor_tool", "name": "Read", "arguments": map[string]any{"file_path": pcpPicture}, "denied": false, "result_error": false})
+	}
+	res, err := fn(s.n, s.task.Root)
+	if err != nil {
+		return executor.RoundResult{}, err
+	}
+	res.Ending, res.Handle = executor.EndFinish, s.Handle()
+	return res, nil
+}
+
+func (p *pcpExec) external() External {
+	return func(project.Role) (executor.Executor, error) { return p, nil }
+}
+
+func pcpNew(t *testing.T, rounds []pcpRound, answers ...pcpRound) *pcpExec {
+	if len(answers) == 0 {
+		answers = []pcpRound{pcpAnswer()}
+	}
+	return &pcpExec{shapeExec: &shapeExec{t: t, images: true, rounds: rounds}, answers: answers, open: true}
+}
+
+func pcpStop(int, string) (executor.RoundResult, error) {
+	return executor.RoundResult{}, errors.New("observed: no further round")
+}
+
+func pcpOnce(files map[string]any) []pcpRound { return []pcpRound{result(files), pcpStop} }
+
+func pcpAnswer(items ...any) pcpRound {
+	return result(map[string]any{"picture_conflicts": append([]any{}, items...)})
+}
+
+func pcpItem(picture, path, quote, why string) map[string]any {
+	return map[string]any{"file": "tasks.png", "picture": picture, "path": path, "quote": quote, "why": why}
+}
+
+func pcpOmission() pcpRound {
+	return pcpAnswer(pcpItem("Blue Add button at bottom", "", "", "not covered by shows"))
+}
+
+func pcpFiles() map[string]any { return pictureFiles(pictureFeature, "- none") }
+
+func pcpIntent(extra string) string {
+	return strings.Replace(pictureIntentText("- "+pictureFeaturePath+"\n", "- none"), "Addressed: the title of each task.", "Addressed: the title of each task"+extra+".", 1)
+}
+
+func pcpPackage(extra string) map[string]any {
+	return pictureProposal(pictureIntentPath, pcpIntent(extra), pictureFeaturePath, pictureFeature)
+}
+
+// pcpMeeting makes the first decision check round and the first picture check round wait for
+// each other. They meet only when both are in flight at the same time.
+type pcpMeeting struct {
+	decision, picture chan struct{}
+	missed            atomic.Bool
+}
+
+func (m *pcpMeeting) wait(mine, other chan struct{}, answer pcpRound) pcpRound {
+	var once sync.Once
+	return func(n int, root string) (executor.RoundResult, error) {
+		once.Do(func() {
+			close(mine)
+			select {
+			case <-other:
+			case <-time.After(20 * time.Second):
+				m.missed.Store(true)
+			}
+		})
+		return answer(n, root)
+	}
+}
+
+// pcpRun is what one command left behind.
+type pcpRun struct {
+	Exit     int      `json:"exit"`
+	Error    string   `json:"error"`
+	Stdout   string   `json:"stdout"`
+	Stderr   string   `json:"stderr"`
+	Sessions int      `json:"sessions"` // picture check sessions
+	Calls    int      `json:"calls"`    // picture check rounds
+	Rounds   int      `json:"rounds"`   // rounds of every session
+	Reviews  int      `json:"reviews"`  // contract review sessions
+	Feature  int      `json:"feature_runs"`
+	Checks   int      `json:"check_runs"`
+	Briefs   []string `json:"briefs"`
+	Schema   string   `json:"schema"`
+	Asked    []string `json:"asked"`    // what each picture check round after the first was told
+	Feedback []string `json:"feedback"` // what each main round after the first was told
+	Events   []string `json:"events"`   // results of the picture_check events
+	Gates    []string `json:"gates"`    // name=result of the first round record
+}
+
+func pcpRecorded(t *testing.T, root string) (events, gates []string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(root, ".kogen/local/records")); err != nil {
+		return nil, nil
+	}
+	for _, rec := range readAllRunRecords(t, root) {
+		for _, e := range recordEventsOf(rec, "picture_check") {
+			s, _ := e["result"].(string)
+			events = append(events, s)
+		}
+		rounds := recordEventsOf(rec, "round")
+		if len(gates) > 0 || len(rounds) == 0 {
+			continue
+		}
+		raw, _ := rounds[0]["gates"].([]any)
+		for _, g := range raw {
+			m, _ := g.(map[string]any)
+			name, _ := m["name"].(string)
+			res, _ := m["result"].(string)
+			gates = append(gates, name+"="+res)
+		}
+	}
+	return events, gates
+}
+
+// pcpObserve runs one command with fresh logs and reports what it left.
+func pcpObserve(f pictureFx, x *pcpExec, command func() (int, error)) pcpRun {
+	f.t.Helper()
+	for _, name := range []string{"feature-path", "checks"} {
+		if err := os.Remove(filepath.Join(f.Aux, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			f.t.Fatal(err)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(f.Root, ".kogen/local/records")); err != nil {
+		f.t.Fatal(err)
+	}
+	exit, err := command()
+	run := pcpRun{Exit: exit, Stdout: f.Stdout.String(), Stderr: f.Stderr.String(), Sessions: len(x.tasks), Calls: len(x.inputs), Rounds: x.rounds, Reviews: len(x.contractStarts)}
+	run.Feature, run.Checks = f.runs()
+	if err != nil {
+		run.Error = err.Error()
+		if e, ok := sys.AsError(err); ok {
+			run.Error = e.Render()
+		}
+	}
+	for _, t := range x.tasks {
+		run.Briefs = append(run.Briefs, t.Brief.Stable+t.Brief.Dynamic)
+		run.Schema = string(t.Schema)
+	}
+	for _, in := range x.inputs {
+		if in.Feedback != "" {
+			run.Asked = append(run.Asked, in.Feedback)
+		}
+	}
+	for i, in := range x.shapeExec.inputs {
+		if i > 0 {
+			run.Feedback = append(run.Feedback, in.Feedback)
+		}
+	}
+	run.Events, run.Gates = pcpRecorded(f.t, f.Root)
+	return run
+}
+
+func pcpShape(f pictureFx, x *pcpExec, request string) pcpRun {
+	f.t.Helper()
+	return pcpObserve(f, x, func() (int, error) {
+		f.newSession()
+		return Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: request, Client: f.Client, External: x.external()})
+	})
+}
+
+type pcpObs struct {
+	Runs      map[string]pcpRun `json:"runs"`
+	Published map[string]string `json:"published"` // the published intent.md, "" when none
+	Controls  bool              `json:"controls"`
+	Record    []string          `json:"record"`    // lines of contract-contradictions.json
+	RecordOK  bool              `json:"record_ok"` // its hash is the hash of the package on disk
+	Approve   pcpRun            `json:"approve"`   // approval of that hash
+	Approval  bool              `json:"approval"`  // an approval was written
+	Revised   string            `json:"revised"`   // acceptance.feature after the revision
+	Met       bool              `json:"met"`       // decision check and picture check were in flight together
+}
+
+func pcpPublished(f pictureFx) string {
+	if !f.exists(pictureIntentPath) || !f.exists(".kogen/local/readiness/is-even.json") {
+		return ""
+	}
+	return f.read(pictureIntentPath)
+}
+
+// pcpBlocked records what a refused Shape left for approval.
+func pcpBlocked(t *testing.T, f pictureFx, o *pcpObs) {
+	t.Helper()
+	var record struct {
+		SHA256 string
+		Lines  []string
+	}
+	b, err := os.ReadFile(filepath.Join(f.Root, ".kogen/local/shaping", shpSlug, "contract-contradictions.json"))
+	if err == nil {
+		if err := json.Unmarshal(b, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !f.exists(pictureIntentPath) {
+		return
+	}
+	hash := f.packageHash()
+	o.Record, o.RecordOK = record.Lines, record.SHA256 == hash
+	x := pcpNew(t, []pcpRound{pcpStop})
+	o.Approve = pcpObserve(f, x, func() (int, error) { return f.approveAs(hash) })
+	o.Approval = f.exists(".kogen/local/approvals/is-even.json")
+}
+
+func pcpWrite(t *testing.T, v any) {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("PCP_OUT"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pcpRevise(f pictureFx, x *pcpExec) pcpRun {
+	f.t.Helper()
+	hash := f.packageHash()
+	return pcpObserve(f, x, func() (int, error) {
+		f.newSession()
+		return Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: hash,
+			Request: "Correct the scenario: the list shows Buy tea.", RequestPath: filepath.Join(f.Aux, "correction.txt"),
+			Client: f.Client, External: x.external()})
+	})
+}
+
+func TestPCPObserve(t *testing.T) {
+	o := pcpObs{Runs: map[string]pcpRun{}, Published: map[string]string{}}
+	shaped := func(name string, x *pcpExec, request string) pictureFx {
+		f := newPictureFx(t, 0o755, true)
+		o.Runs[name] = pcpShape(f, x, request)
+		o.Published[name] = pcpPublished(f)
+		return f
+	}
+	switch mode := os.Getenv("PCP_MODE"); mode {
+	case "clean":
+		f := shaped("picture", pcpNew(t, pcpOnce(pcpFiles())), pcpRequest)
+		o.Controls = f.exists(".kogen/intents/is-even/controls.json")
+		own := "Feature: Task screen\n  Scenario: The title is shown\n    Given is-even: the screen is open\n    Then is-even: the list shows the title\n"
+		ownSteps := "const {Given, Then} = require('@cucumber/cucumber');\nGiven('is-even: the screen is open', function () {});\nThen('is-even: the list shows the title', function () {});\n"
+		g := newPictureFx(t, 0o755, true)
+		g.setFeatureReport("report", own, "FAILED", 1)
+		files := pictureProposal(pictureIntentPath, pictureIntentText("- "+pictureFeaturePath+"\n- "+pcpOwnSteps+"\n", "- none"), pictureFeaturePath, own, pcpOwnSteps, ownSteps)
+		o.Runs["own steps"] = pcpShape(g, pcpNew(t, pcpOnce(files)), pcpRequest)
+	case "conflicts":
+		fixed := pcpPackage(" and the Add button")
+		two := []pcpRound{result(pcpFiles()), result(fixed), pcpStop}
+		shaped("omission", pcpNew(t, two, pcpOmission(), pcpAnswer()), pcpRequest)
+		shaped("contradiction", pcpNew(t, two, pcpAnswer(
+			pcpItem("Heading says Tasks", "acceptance.feature", "the task list    shows \"Buy milk\"", "the picture lists other text"),
+			pcpItem("No title per task", "intent.md", "The task screen shows\nthe title of each task.", "rows carry no title"),
+		), pcpAnswer()), pcpRequest)
+		shaped("unbacked", pcpNew(t, pcpOnce(pcpFiles()), pcpAnswer(
+			pcpItem("Heading says Tasks", "intent.md", "a sentence the file does not hold", "differs"),
+			pcpItem("Blue Add button at bottom", "", "", "  "),
+		)), pcpRequest)
+	case "repeat":
+		f := shaped("unchanged", pcpNew(t, []pcpRound{result(pcpFiles())}, pcpOmission()), pcpRequest)
+		pcpBlocked(t, f, &o)
+		solo := o
+		o = pcpObs{Runs: map[string]pcpRun{}, Published: map[string]string{}}
+		refusal := result(map[string]any{
+			"items": []any{map[string]any{
+				"statement": "- The task screen shows the title of each task. (source: request)", "request_quotes": []any{pcpRequest},
+				"verdict": "contradicts", "intent_value": "title only", "request_value": pcpRequest, "difference": "mismatch",
+				"alternatives": []any{}, "why": "contradicts request",
+			}},
+			"request_contradictions": []any{},
+		})
+		x := pcpNew(t, []pcpRound{result(pcpPackage(" v1")), result(pcpPackage(" v2")), result(pcpPackage(" v3"))}, pcpOmission())
+		x.decision = []pcpRound{refusal}
+		g := shaped("with decision", x, pcpRequest)
+		pcpBlocked(t, g, &o)
+		pcpWrite(t, map[string]any{"solo": solo, "both": o})
+		return
+	case "unopened":
+		x := pcpNew(t, pcpOnce(pcpFiles()), pcpOmission())
+		x.open = false
+		shaped("unopened", x, pcpRequest)
+	case "noimages":
+		x := pcpNew(t, pcpOnce(pcpFiles()), pcpOmission())
+		x.images = false
+		shaped("no images", x, pcpRequest)
+	case "failure":
+		shaped("invalid", pcpNew(t, pcpOnce(pcpFiles()), result(map[string]any{"picture_conflicts": "none"})), pcpRequest)
+		shaped("model", pcpNew(t, pcpOnce(pcpFiles()), func(int, string) (executor.RoundResult, error) {
+			return executor.RoundResult{}, errors.New("the picture check model timed out")
+		}), pcpRequest)
+	case "onetime":
+		intent := "# Remove old banner\n\nSlug: is-even\nModel: not applicable — pure removal\nAcceptance:\n\n" +
+			"The task screen shows the title of each task.\n\n" + designPictureDecides + "\n\n" +
+			"```" + designReferenceInfo + "\n[{\"file\":\"tasks.png\",\"sha256\":\"" + ContentHash([]byte(picturePNG)) + "\",\"governs\":\"The whole task screen.\",\"capture\":\"tasks.png\"," +
+			"\"shows\":[{\"part\":\"Title\",\"now\":\"same\",\"words\":\"The task screen shows the title of each task.\"}],\"removes\":[]}]\n```\n\n" +
+			"## Decisions\n- The task screen shows the title of each task. (source: request)\n\n## Source comparison\n- Addressed: the title of each task.\n\n" +
+			"## One-time proofs\n- old banner absent: `! grep -q oldBanner features/steps/screen_steps.js`\n\n" +
+			"## Tests\n- none: pure removal\n\n## Feasibility\n- none\n"
+		shaped("one-time", pcpNew(t, pcpOnce(pictureProposal(pictureIntentPath, intent))), pcpRequest)
+	case "revise":
+		f := shaped("first", pcpNew(t, pcpOnce(pcpFiles())), pcpRequest)
+		refused := strings.Replace(pictureFeature, "Buy milk", "Buy bread", 1)
+		accepted := strings.Replace(pictureFeature, "Buy milk", "Buy tea", 1)
+		one := result(pictureProposal(pictureFeaturePath, refused))
+		x := pcpNew(t, []pcpRound{one, one, result(pictureProposal(pictureFeaturePath, accepted)), pcpStop}, pcpOmission(), pcpAnswer())
+		if o.Published["first"] != "" {
+			o.Runs["revision"] = pcpRevise(f, x)
+			o.Revised = f.read(pictureFeaturePath)
+		}
+		unmatched := strings.Replace(pictureFeature, "the task list shows \"Buy milk\"", "the task counter shows 3", 1)
+		intent := strings.Replace(pictureIntentText("- "+pictureFeaturePath+"\n", "- none"), "not applicable — one static screen", pcpModel+" invariants=staysZero seed=1 samples=10 steps=5", 1)
+		breaks := strings.Replace(pcpHolds, "count' = count\n", "count' = count + 1\n", 1)
+		g := shaped("model", pcpNew(t, pcpOnce(pictureProposal(pictureIntentPath, intent, pictureFeaturePath, pictureFeature, pcpModel, pcpHolds))), pcpRequest)
+		y := pcpNew(t, []pcpRound{
+			result(pictureProposal(pictureFeaturePath, unmatched)),
+			result(pictureProposal(pictureFeaturePath, accepted, pcpModel, breaks)),
+			result(pictureProposal(pcpModel, pcpHolds)),
+			pcpStop,
+		})
+		if o.Published["model"] != "" {
+			o.Runs["ordered revision"] = pcpRevise(g, y)
+		}
+	case "order":
+		meet := &pcpMeeting{decision: make(chan struct{}), picture: make(chan struct{})}
+		x := pcpNew(t, pcpOnce(pcpFiles()), meet.wait(meet.picture, meet.decision, pcpAnswer()))
+		x.decision = []pcpRound{meet.wait(meet.decision, meet.picture, result(map[string]any{"items": []any{}, "request_contradictions": []any{}}))}
+		shaped("parallel", x, pcpRequest)
+		o.Met = !meet.missed.Load() && o.Runs["parallel"].Calls > 0
+		untested := strings.Replace(pcpIntent(""), "## Tests\n- The task screen shows the title of each task: the scenario (scenario)\n\n", "", 1)
+		shaped("rule", pcpNew(t, []pcpRound{result(pictureProposal(pictureIntentPath, untested, pictureFeaturePath, pictureFeature)), result(pcpFiles()), pcpStop}), pcpRequest)
+		unmatched := strings.Replace(pictureFeature, "the task list shows \"Buy milk\"", "the task counter shows 3", 1)
+		shaped("unmatched", pcpNew(t, []pcpRound{result(pictureFiles(unmatched, "- none")), result(pcpFiles()), pcpStop}), pcpRequest)
+	case "question":
+		x := pcpNew(t, pcpOnce(pcpFiles()), pcpOmission())
+		x.decision = []pcpRound{result(map[string]any{"items": []any{}, "request_contradictions": []any{rcReported(pcpRequest, pcpHides)}})}
+		shaped("question", x, pcpRequest+"\n"+pcpHides)
+	default:
+		t.Fatalf("unknown PCP_MODE %q", mode)
+	}
+	pcpWrite(t, o)
+}
