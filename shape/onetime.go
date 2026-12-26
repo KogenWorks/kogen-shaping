@@ -11,6 +11,7 @@ import (
 	"github.com/KogenAI/kogen-coordinator/git"
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-review/review"
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
@@ -25,6 +26,9 @@ type OneTimeProof struct {
 // parseOneTimeProofs extracts bullets under an optional `## One-time proofs` section of intent.md.
 // Each non-blank line in that section must be `- <name>: \`<command>\“.
 func parseOneTimeProofs(text string) (proofs []OneTimeProof, present bool, problems []string) {
+	if review.IsRequestIntent(text) {
+		return nil, false, nil
+	}
 	lines := strings.Split(text, "\n")
 	inSection := false
 	for _, raw := range lines {
@@ -107,6 +111,9 @@ func isOneTimeOnlyIntent(root, slug string, overlay map[string][]byte) (*project
 	if len(intent.Acceptance) > 0 {
 		return nil, nil, false
 	}
+	if review.IsRequestIntent(intent.Text) {
+		return intent, nil, true
+	}
 	proofs, present, problems := parseOneTimeProofs(intent.Text)
 	if !present || len(problems) > 0 || len(proofs) == 0 {
 		return nil, nil, false
@@ -139,7 +146,8 @@ func checkIntentPackage(root, slug string, overlay map[string][]byte) (intent *p
 		return nil, nil, false, err
 	}
 	proofs, present, proofProblems := parseOneTimeProofs(candidate.Text)
-	if !present {
+	request := review.IsRequestIntent(candidate.Text)
+	if !present && !request {
 		return nil, nil, false, err
 	}
 	var problems []string
@@ -150,17 +158,21 @@ func checkIntentPackage(root, slug string, overlay map[string][]byte) (intent *p
 	if candidate.Model == nil {
 		problems = append(problems, fmt.Sprintf("model: the Model: line must be `not applicable — <reason>` or `%s invariants=<Name> seed=<n> samples=<n> steps=<n>`", project.ModelPath(slug)))
 	}
-	for _, line := range candidate.Decisions {
-		if !sourceTagRe.MatchString(strings.TrimSpace(line)) {
-			problems = append(problems, "decisions: "+line+" must end with `(source: request)` or `(source: answer <n>)`")
+	if !request {
+		for _, line := range candidate.Decisions {
+			if !sourceTagRe.MatchString(strings.TrimSpace(line)) {
+				problems = append(problems, "decisions: "+line+" must end with `(source: request)` or `(source: answer <n>)`")
+			}
 		}
 	}
 	if !strings.Contains(candidate.Text, "\n## Feasibility") && !strings.HasPrefix(candidate.Text, "## Feasibility") {
 		problems = append(problems, "feasibility: intent.md needs a ## Feasibility section listing each probe, or - none")
 	}
-	problems = append(problems, proofProblems...)
-	if len(proofProblems) == 0 && len(proofs) == 0 {
-		problems = append(problems, "one-time proofs: ## One-time proofs must list at least one `- <name>: `<command>`` bullet when Acceptance is empty")
+	if !request {
+		problems = append(problems, proofProblems...)
+		if len(proofProblems) == 0 && len(proofs) == 0 {
+			problems = append(problems, "one-time proofs: ## One-time proofs must list at least one `- <name>: `<command>`` bullet when Acceptance is empty")
+		}
 	}
 	if len(problems) > 0 {
 		e := sys.Fail("intent", "lint", "the Intent needs changes", 1)

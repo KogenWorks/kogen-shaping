@@ -298,11 +298,19 @@ func unlandedPrerequisites(root, request string) []string {
 // checkRequest is the request check of a new shaping. It returns the request Shape continues
 // with, and prints the repair it made; a refusal is request/needs_rewrite, returned before any
 // provider request.
+func requestRefusal(root, request string) error {
+	lines := requestFindings(root, request)
+	if len(lines) == 0 {
+		return nil
+	}
+	e := sys.Fail("request", "needs_rewrite", "rewrite the request before Shape spends a model call", 1)
+	e.Lines = lines
+	return e
+}
+
 func checkRequest(s *sys.Session, root string, cfg *project.Config, request string) (string, error) {
-	if lines := requestFindings(root, request); len(lines) > 0 {
-		e := sys.Fail("request", "needs_rewrite", "rewrite the request before Shape spends a model call", 1)
-		e.Lines = lines
-		return "", e
+	if err := requestRefusal(root, request); err != nil {
+		return "", err
 	}
 	protected, err := project.Protected(root, cfg)
 	if err != nil {

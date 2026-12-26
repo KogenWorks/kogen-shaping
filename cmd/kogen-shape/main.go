@@ -96,6 +96,7 @@ func run(args []string) result {
 		return failure(2, "request must be nonempty UTF-8 text")
 	}
 	s := sys.New()
+	os.Unsetenv("KOGEN_SHAPE_REQUEST_INTENT")
 	s.Stdout = os.Stderr
 	stop := s.WatchSignals()
 	defer stop()

@@ -92,6 +92,15 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	if err != nil {
 		return 0, err
 	}
+	wantRequestIntent, err := requestIntentFromEnv(s.Getenv)
+	if err != nil {
+		return 0, err
+	}
+	if stripped, changed := stripEnv(s.Env, requestIntentEnv); changed {
+		prev := s.Env
+		s.Env = stripped
+		defer func() { s.Env = prev }()
+	}
 	dir := in.Project
 	if dir == "" {
 		dir = s.Cwd
@@ -104,7 +113,19 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	}
 	root, slug := repo.Dir, in.Slug
 	if in.Revise != "" {
+		if isRequestIntentFile(root, slug) {
+			return writeRequestIntent(ctx, s, in, repo)
+		}
 		return reviseShape(ctx, s, in, repo)
+	}
+	if wantRequestIntent {
+		useRequest, err := canWriteRequestIntent(s, repo, root, slug, in.Request)
+		if err != nil {
+			return 0, err
+		}
+		if useRequest {
+			return writeRequestIntent(ctx, s, in, repo)
+		}
 	}
 	lock, err := lockShapeRecovery(repo, s, slug)
 	if err != nil {
