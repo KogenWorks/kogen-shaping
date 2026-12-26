@@ -403,7 +403,7 @@ func shpRevision(base map[string]any, n int) map[string]any {
 func shpEnv(extra ...string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, budgetEnv+"=") {
+		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, budgetEnv+"=") && !strings.HasPrefix(kv, requestIntentEnv+"=") {
 			env = append(env, kv)
 		}
 	}

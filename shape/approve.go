@@ -16,6 +16,7 @@ import (
 	"github.com/KogenAI/kogen-coordinator/git"
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
+	"github.com/KogenAI/kogen-review/review"
 	"github.com/KogenAI/kogen-verification/verify"
 )
 
@@ -67,6 +68,11 @@ func approveExitCode(err error) int {
 }
 
 func approveRun(ctx context.Context, s *sys.Session, in ApproveInput) (exit int, err error) {
+	if stripped, changed := stripEnv(s.Env, requestIntentEnv); changed {
+		prev := s.Env
+		s.Env = stripped
+		defer func() { s.Env = prev }()
+	}
 	dir := in.Project
 	if dir == "" {
 		dir = s.Cwd
@@ -194,7 +200,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		if err != nil {
 			return 0, err
 		}
-		if len(problems) > 0 {
+		if len(problems) > 0 && !isRequestIntentFile(root, slug) {
 			detail := problems[0]
 			if len(problems) > 1 {
 				detail = fmt.Sprintf("%d readiness problems", len(problems))
@@ -204,7 +210,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 			return 0, e
 		}
 	}
-	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil {
+	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil && !review.IsRequestIntent(string(intentBytes)) {
 		histProblems, err := protectedHistoryProblems(root, slug, string(intentBytes), nil)
 		if err != nil {
 			return 0, err
@@ -374,7 +380,11 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 	}, approver, sha); err != nil {
 		return 0, err
 	}
-	if err := project.WritePackageFacts(root, slug, cfg); err != nil {
+	if isRequestIntentFile(root, slug) {
+		if err := writeValidPackageFacts(root, slug, cfg); err != nil {
+			return 0, err
+		}
+	} else if err := project.WritePackageFacts(root, slug, cfg); err != nil {
 		return 0, err
 	}
 	s.Puts("approved " + slug + " " + sha[:8])

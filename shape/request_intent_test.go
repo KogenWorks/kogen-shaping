@@ -1,0 +1,715 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-review/review"
+)
+
+func optInRequestIntent(f *shpFx, value string) {
+	var env []string
+	for _, kv := range f.Env {
+		if !strings.HasPrefix(kv, requestIntentEnv+"=") {
+			env = append(env, kv)
+		}
+	}
+	if value != "" {
+		env = append(env, requestIntentEnv+"="+value)
+	}
+	f.Env = env
+	f.newSession()
+}
+
+func TestDefaultWithoutOptInUsesModelShape(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		set   bool
+		value string
+	}{
+		{name: "unset"},
+		{name: "empty", set: true, value: ""},
+		{name: "zero", set: true, value: "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newShpFx(t, shpSubmit("c1", shpFiles()), shpAck("c2"))
+			optInRequestIntent(f, "")
+			if tc.set {
+				f.Env = append(f.Env, requestIntentEnv+"="+tc.value)
+				f.newSession()
+			}
+			if exit, err := f.shape("Add an is-even helper."); exit != 0 || err != nil {
+				t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
+			}
+			if len(f.Prov.requests()) == 0 {
+				t.Fatal("default Shape bypassed the model")
+			}
+			if isRequestIntentFile(f.Root, shpSlug) {
+				t.Fatal("default Shape wrote a request Intent")
+			}
+		})
+	}
+	for _, bad := range []string{"yes", "true", " 1", "01", "2", "1\n"} {
+		t.Run("invalid="+bad, func(t *testing.T) {
+			f := newShpFx(t)
+			optInRequestIntent(f, bad)
+			exit, err := f.shape("Add an is-even helper.")
+			if e := approveWantError(t, err, "environment", "shape_request_intent", "", 3); exit != e.Exit {
+				t.Fatalf("exit %d, err %v", exit, err)
+			}
+			if len(f.Prov.requests()) != 0 || f.exists(project.IntentMDPath(shpSlug)) {
+				t.Fatal("invalid opt-in value called a model or wrote an Intent")
+			}
+		})
+	}
+}
+
+func TestRequestIntentIsTheRequest(t *testing.T) {
+	f := newShpFx(t)
+	optInRequestIntent(f, "1")
+	if exit, err := f.shape("Add an is-even helper.\n\n## Request\n\nKeep add unchanged."); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v", exit, err)
+	}
+	text := f.read(project.IntentMDPath(shpSlug))
+	if !review.IsRequestIntent(text) {
+		t.Fatalf("review.IsRequestIntent rejected written Intent:\n%s", text)
+	}
+	for _, want := range []string{"# Add an is-even helper\n", "Slug: " + shpSlug + "\n", "\nAcceptance:\n", "\n## Request\n\nAdd an is-even helper.\n\n### Request\n\nKeep add unchanged.\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("intent is missing %q:\n%s", want, text)
+		}
+	}
+	if f.exists(project.FeaturePath(shpSlug)) || f.runs() != 0 || len(f.Prov.requests()) != 0 {
+		t.Fatal("a request Intent has no scenarios, runs none and calls no model")
+	}
+}
+
+func TestRequestIntentKeepsAnotherOrTrackedIntentAndRetiresStaleApproval(t *testing.T) {
+	t.Run("keeps model Intent", func(t *testing.T) {
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		const other = "# Kept\n\nSlug: " + shpSlug + "\n"
+		f.write(project.IntentMDPath(shpSlug), other)
+		exit, err := f.shape("Add an is-even helper.")
+		if e := approveWantError(t, err, "intent", "exists", "", 5); exit != e.Exit {
+			t.Fatalf("exit %d", exit)
+		}
+		if got := f.read(project.IntentMDPath(shpSlug)); got != other {
+			t.Fatalf("intent was replaced:\n%s", got)
+		}
+	})
+	t.Run("keeps tracked request Intent", func(t *testing.T) {
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		if exit, err := f.shape("Original request."); exit != 0 || err != nil {
+			t.Fatalf("initial shape: %d %v", exit, err)
+		}
+		before := f.read(project.IntentMDPath(shpSlug))
+		f.git("add", project.IntentMDPath(shpSlug))
+		f.git("commit", "-qm", "land request intent")
+		f.newSession()
+		exit, err := f.shape("Replacement request.")
+		if e := approveWantError(t, err, "intent", "exists", "", 5); exit != e.Exit {
+			t.Fatalf("tracked overwrite: exit %d, err %v", exit, err)
+		}
+		if got := f.read(project.IntentMDPath(shpSlug)); got != before {
+			t.Fatalf("tracked request Intent was overwritten:\n%s", got)
+		}
+	})
+	t.Run("replaces untracked request Intent and retires stale approval", func(t *testing.T) {
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		if exit, err := f.shape("First version."); exit != 0 || err != nil {
+			t.Fatalf("first shape: %d %v", exit, err)
+		}
+		cfg, err := project.LoadConfig(f.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseline, err := project.Baseline(f.Root, shpSlug, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: project.Hash(f.Root, baseline), By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)}); exit != 0 || err != nil {
+			t.Fatalf("approve: %d %v", exit, err)
+		}
+		if !f.exists(".kogen/local/approvals/" + shpSlug + ".json") {
+			t.Fatal("approval file missing after approve")
+		}
+		f.newSession()
+		if exit, err := f.shape("Second version."); exit != 0 || err != nil {
+			t.Fatalf("second shape: %d %v", exit, err)
+		}
+		if f.exists(".kogen/local/approvals/" + shpSlug + ".json") {
+			t.Fatal("stale approval was kept after fresh request Intent")
+		}
+		if !strings.Contains(f.read(project.IntentMDPath(shpSlug)), "Second version.") {
+			t.Fatal("untracked request Intent was not replaced")
+		}
+	})
+}
+
+func TestRequestIntentReviseAppendsCorrectionAndChecksHash(t *testing.T) {
+	f := newShpFx(t)
+	optInRequestIntent(f, "1")
+	if exit, err := f.shape("Add an is-even helper."); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v", exit, err)
+	}
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := project.Baseline(f.Root, shpSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.read(project.IntentMDPath(shpSlug))
+	wrongHash := strings.Repeat("0", 64)
+	if project.Hash(f.Root, baseline) == wrongHash {
+		wrongHash = strings.Repeat("1", 64)
+	}
+	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: shpSlug, Revise: wrongHash, Request: "Accept negative numbers."})
+	if exit == 0 || err == nil {
+		t.Fatalf("wrong revise hash was accepted: exit %d, err %v", exit, err)
+	}
+	if got := f.read(project.IntentMDPath(shpSlug)); got != before {
+		t.Fatalf("wrong revise hash changed intent.md:\n%s", got)
+	}
+
+	optInRequestIntent(f, "")
+	exit, err = Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: shpSlug, Revise: project.Hash(f.Root, baseline), Request: "Accept negative numbers.\n\n## Edge cases\n\nInclude zero."})
+	if exit != 0 || err != nil {
+		t.Fatalf("revise: %d %v", exit, err)
+	}
+	if got, want := f.read(project.IntentMDPath(shpSlug)), before+"\n### Correction\n\nAccept negative numbers.\n\n### Edge cases\n\nInclude zero.\n"; got != want {
+		t.Fatalf("revised intent:\n%s", got)
+	}
+	receipt := f.read(".kogen/local/provenance/" + shpSlug + "/current.json")
+	for _, want := range []string{"Add an is-even helper.", "Accept negative numbers."} {
+		if !strings.Contains(receipt, want) {
+			t.Errorf("source receipt lost %q:\n%s", want, receipt)
+		}
+	}
+	if baseline, err = project.Baseline(f.Root, shpSlug, cfg); err != nil {
+		t.Fatal(err)
+	}
+	exit, err = Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: project.Hash(f.Root, baseline), By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)})
+	if exit != 0 || err != nil {
+		t.Fatalf("approve: %d %v\n%s", exit, err, f.Stdout)
+	}
+}
+
+func TestReviseModelIntentRoutesToModelWithoutScreen(t *testing.T) {
+	f := newRefFx(t, refOpts{approved: false, source: true}, refSubmit("same", refFeaturePath, shpFeature))
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recordShapePass(f.Root, shpSlug, cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	optInRequestIntent(f.shpFx, "1")
+	exit, err := Shape(context.Background(), f.S, ShapeInput{
+		Project: f.Root, Slug: shpSlug, Revise: f.hash0, Request: "Keep the existing scenarios.",
+		Tools: fixtureTools(f.S), Client: f.Client,
+	})
+	if exit != 0 || err != nil {
+		t.Fatalf("revise model Intent: %d %v", exit, err)
+	}
+	if len(f.Prov.requests()) == 0 {
+		t.Fatal("model Intent revision bypassed the model")
+	}
+	if strings.Contains(f.read(project.IntentMDPath(shpSlug)), "### Correction") {
+		t.Fatal("model Intent revision appended ### Correction")
+	}
+	baseline, err := project.Baseline(f.Root, shpSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, err = Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: project.Hash(f.Root, baseline), By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)})
+	if exit != 0 || err != nil {
+		t.Fatalf("approve after model revise: %d %v", exit, err)
+	}
+}
+
+func TestFreshRequestIntentClearsStaleShapingRecords(t *testing.T) {
+	f := newShpFx(t)
+	optInRequestIntent(f, "1")
+	f.write(".kogen/local/shaping/"+shpSlug+"/not-ready.json", `{"gate":"contract_review","problems":["old"]}`)
+	f.write(".kogen/local/shaping/"+shpSlug+"/passed.json", `{"sha256":"deadbeef"}`)
+	f.write(".kogen/local/shaping/"+shpSlug+"/state.json", `{"slug":"`+shpSlug+`"}`)
+	f.write(".kogen/local/shaping/"+shpSlug+"/questions.json", `[{"question":"old?"}]`)
+	if exit, err := f.shape("Add a helper."); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v", exit, err)
+	}
+	if f.exists(".kogen/local/shaping/" + shpSlug) {
+		t.Fatal("stale shaping directory was not removed")
+	}
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := project.Baseline(f.Root, shpSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: project.Hash(f.Root, baseline), By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)})
+	if exit != 0 || err != nil {
+		t.Fatalf("approve after stale shaping dir: %d %v", exit, err)
+	}
+}
+
+func TestReviseRequestIntentKeepsExistingApproval(t *testing.T) {
+	f := newShpFx(t)
+	optInRequestIntent(f, "1")
+	if exit, err := f.shape("Add a helper."); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v", exit, err)
+	}
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := project.Baseline(f.Root, shpSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := project.Hash(f.Root, baseline)
+	if exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: sha, By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)}); exit != 0 || err != nil {
+		t.Fatalf("approve: %d %v", exit, err)
+	}
+	approvalBefore := f.read(".kogen/local/approvals/" + shpSlug + ".json")
+	if exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: shpSlug, Revise: sha, Request: "Handle zero too."}); exit != 0 || err != nil {
+		t.Fatalf("revise: %d %v", exit, err)
+	}
+	if !f.exists(".kogen/local/approvals/" + shpSlug + ".json") {
+		t.Fatal("revise deleted existing approval")
+	}
+	if got := f.read(".kogen/local/approvals/" + shpSlug + ".json"); got != approvalBefore {
+		t.Fatalf("approval changed during revise:\ngot:  %s\nwant: %s", got, approvalBefore)
+	}
+}
+
+func TestDemoteHeadingsPreservesFencedCodeAndDemotesIndentedHeadings(t *testing.T) {
+	f := newShpFx(t)
+	optInRequestIntent(f, "1")
+	req := strings.Join([]string{
+		"Add a parser helper.",
+		"",
+		"```sh",
+		"# keep shell comment",
+		"## keep double hash comment",
+		"echo ok",
+		"```",
+		"",
+		"~~~yaml",
+		"# keep yaml comment",
+		"key: value",
+		"~~~",
+		"",
+		"  ## Decisions",
+		"- Plain note without source tag",
+		"",
+		" ## One-time proofs",
+		"- Not a proof command",
+		"",
+		"```markdown",
+		"## Decisions",
+		"- Quoted decision without source tag",
+		"## One-time proofs",
+		"- Quoted invalid proof",
+		"```",
+	}, "\n")
+	if exit, err := f.shape(req); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v", exit, err)
+	}
+	text := f.read(project.IntentMDPath(shpSlug))
+	for _, want := range []string{"\n# keep shell comment\n", "\n## keep double hash comment\n", "\n# keep yaml comment\n", "\n  ### Decisions\n", "\n ### One-time proofs\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("intent missing %q:\n%s", want, text)
+		}
+	}
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := project.Baseline(f.Root, shpSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: project.Hash(f.Root, baseline), By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)}); exit != 0 || err != nil {
+		t.Fatalf("approve: %d %v", exit, err)
+	}
+}
+
+func TestScreenScriptUsesModelShapeAndApproveSurvivesClearedCitedDir(t *testing.T) {
+	t.Run("executable screen script without cited pictures runs model Shape", func(t *testing.T) {
+		f := newPictureFx(t, 0o755, false)
+		optInRequestIntent(f.shpFx, "1")
+		f.setFeatureReport("report", pictureFeature, "FAILED", 1)
+		x, _, _ := f.submit(pictureFiles(pictureFeature, "- none"))
+		if len(x.starts) == 0 {
+			t.Fatalf("screen project without cited dir bypassed model Shape\n%s", f.Stderr)
+		}
+		if isRequestIntentFile(f.Root, shpSlug) {
+			t.Fatal("screen project wrote a request Intent")
+		}
+	})
+}
+
+func TestRequestTitleJoinerSlugAndWhitespaceRequest(t *testing.T) {
+	longFirst := "Implement the very long feature description that definitely exceeds fifty characters in total length."
+	for _, slug := range []string{"from-the", "without"} {
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: slug, Request: longFirst})
+		if exit != 0 || err != nil {
+			t.Fatalf("shape %s: %d %v", slug, exit, err)
+		}
+		cfg, err := project.LoadConfig(f.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		baseline, err := project.Baseline(f.Root, slug, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: slug, Hash: project.Hash(f.Root, baseline), By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)}); exit != 0 || err != nil {
+			t.Fatalf("approve %s: %d %v\nintent:\n%s", slug, exit, err, f.read(project.IntentMDPath(slug)))
+		}
+	}
+	f := newShpFx(t)
+	optInRequestIntent(f, "1")
+	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: "blank-req", Request: "  \n\t  "})
+	if e := approveWantError(t, err, "request", "empty", "", 2); exit != e.Exit {
+		t.Fatalf("whitespace request: exit %d, err %v", exit, err)
+	}
+	if f.exists(project.IntentMDPath("blank-req")) {
+		t.Fatal("whitespace request wrote intent.md")
+	}
+}
+
+func TestApprovedRequestIntentRecordsValidPackageFacts(t *testing.T) {
+	f := newShpFx(t)
+	optInRequestIntent(f, "1")
+	if exit, err := f.shape("Add a helper."); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v", exit, err)
+	}
+	checkFacts := func(stage string) {
+		t.Helper()
+		if !f.exists(".kogen/local/packages/" + shpSlug + ".json") {
+			t.Fatalf("%s did not write package facts", stage)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(f.read(".kogen/local/packages/"+shpSlug+".json")), &doc); err != nil {
+			t.Fatalf("%s package facts: %v", stage, err)
+		}
+		if doc["package_state"] != "valid" {
+			t.Fatalf("%s package_state = %v, want valid", stage, doc["package_state"])
+		}
+	}
+	checkFacts("shape")
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := project.Baseline(f.Root, shpSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, Hash: project.Hash(f.Root, baseline), By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)}); exit != 0 || err != nil {
+		t.Fatalf("approve: %d %v", exit, err)
+	}
+	checkFacts("approve")
+}
+
+func TestRequestIntentFallsThroughToModelForProtectedPaths(t *testing.T) {
+	cases := []struct {
+		name                     string
+		request                  string
+		removeModels             bool
+		protect                  string
+		stepsDir                 string
+		historical               bool
+		removeHistoricalFromDisk bool
+		wantPath                 string
+	}{
+		{name: "project yaml with non-edit verb", request: "Wire the living spec into `.kogen/project.yaml`.", wantPath: ".kogen/project.yaml"},
+		{name: "project yaml without backticks", request: "Wire the living spec into .kogen/project.yaml.", wantPath: ".kogen/project.yaml"},
+		{name: "dot slash project yaml", request: "./.kogen/project.yaml should gain a race check.", wantPath: ".kogen/project.yaml"},
+		{name: "leading slash project yaml", request: "The file at /.kogen/project.yaml should gain a race check.", wantPath: ".kogen/project.yaml"},
+		{name: "italic project yaml", request: "The unit entry in _.kogen/project.yaml_ should run with race.", wantPath: ".kogen/project.yaml"},
+		{name: "bold project yaml", request: "**.kogen/project.yaml** should gain a race check.", wantPath: ".kogen/project.yaml"},
+		{name: "period after bold project yaml", request: "Add a race check to **.kogen/project.yaml**.", wantPath: ".kogen/project.yaml"},
+		{name: "period after italic project yaml", request: "Add a race check to _.kogen/project.yaml_.", wantPath: ".kogen/project.yaml"},
+		{name: "period after bold literal", request: "Fix the year in **LICENSE**.", protect: "protect: [LICENSE]\n", wantPath: "LICENSE"},
+		{name: "period after bold sum", request: "Refresh the hashes in **go.sum**.", protect: "protect: ['*.sum']\n", wantPath: "go.sum"},
+		{name: "period after bold absent models yaml", request: "Cheaper reviewer, set in **.kogen/models.yaml**.", removeModels: true, wantPath: ".kogen/models.yaml"},
+		{name: "question after bold question glob", request: "Add a currency field to **api/v1/schema.json**?", protect: "protect: ['api/v?/schema.json']\n", wantPath: "api/v1/schema.json"},
+		{name: "bold underscore file", request: "Put defaults in **_config.yml**.", protect: "protect: [_config.yml]\n", wantPath: "_config.yml"},
+		{name: "period inside bold", request: "Add a race check to **.kogen/project.yaml.**", wantPath: ".kogen/project.yaml"},
+		{name: "period inside italic", request: "Add a race check to _.kogen/project.yaml._", wantPath: ".kogen/project.yaml"},
+		{name: "nested bold italic period", request: "Add a race check to **_.kogen/project.yaml_.**", wantPath: ".kogen/project.yaml"},
+		{name: "nested italic bold period", request: "Add a race check to _**.kogen/project.yaml**._", wantPath: ".kogen/project.yaml"},
+		{name: "bold phrase end period", request: "**Add a race check to .kogen/project.yaml**.", wantPath: ".kogen/project.yaml"},
+		{name: "triple emphasis question", request: "Fix ***LICENSE***?", protect: "protect: [LICENSE]\n", wantPath: "LICENSE"},
+		{name: "bold star glob period", request: "Update ***.sum**.", protect: "protect: ['*.sum']\n", wantPath: "*.sum"},
+		{name: "italic star glob period", request: "Update _*.sum_.", protect: "protect: ['*.sum']\n", wantPath: "*.sum"},
+		{name: "directory prefix project yaml", request: "fixture/.kogen/project.yaml should gain a race check.", wantPath: ".kogen/project.yaml"},
+		{name: "bare project yaml", request: "The unit entry of project.yaml should run with race.", wantPath: ".kogen/project.yaml"},
+		{name: "bare models yaml", request: "Change the review model in models.yaml.", wantPath: ".kogen/models.yaml"},
+		{name: "absent models yaml", request: "Change the review model in `.kogen/models.yaml`.", removeModels: true, wantPath: ".kogen/models.yaml"},
+		{name: "local models yaml", request: "Point `.kogen/local/models.yaml` at the new model.", wantPath: ".kogen/local/models.yaml"},
+		{name: "local checks yaml", request: "Add a check in `.kogen/local/checks.yaml`.", wantPath: ".kogen/local/checks.yaml"},
+		{name: "glob over settings folder", request: "The timeout in .kogen/*.yaml should double.", wantPath: ".kogen/*.yaml"},
+		{name: "bold glob over settings folder", request: "Double the timeout in **.kogen/*.yaml**.", wantPath: ".kogen/*.yaml"},
+		{name: "protect list file with non-edit verb", request: "Wire the helper into `calc.js`.", protect: "protect: [calc.js]\n", wantPath: "calc.js"},
+		{name: "protect glob new file at sentence end", request: "Put defaults in config/new.yaml.", protect: "protect: ['config/**']\n", wantPath: "config/new.yaml"},
+		{name: "protect folder entry for new file", request: "Put a copy in vendor/new.txt.", protect: "protect: ['vendor/']\n", wantPath: "vendor/new.txt"},
+		{name: "protect question mark glob", request: "Put defaults in config/v2.yaml.", protect: "protect: ['config/v?.yaml']\n", wantPath: "config/v2.yaml"},
+		{name: "historical listed step file", request: "Adjust `features/steps/old-work__steps.js` for the new hash.", historical: true, wantPath: "features/steps/old-work__steps.js"},
+		{name: "historical intent folder", request: "The wording under .kogen/intents/old-work/ should say twelve.", historical: true, wantPath: ".kogen/intents/old-work/"},
+		{name: "historical unlisted driver", request: "The program in features/steps/old-work__driver/main.go should print 12.", historical: true, wantPath: "features/steps/old-work__driver/main.go"},
+		{name: "historical underscore helper", request: "features/steps/old_work_helper.js should give 12.", historical: true, wantPath: "features/steps/old_work_helper.js"},
+		{name: "custom steps dir historical driver", request: "custom/steps/old-work__driver/main.go should print 12.", stepsDir: "custom/steps", historical: true, wantPath: "custom/steps/old-work__driver/main.go"},
+		{name: "committed historical slug absent on disk", request: "features/steps/old-work__driver/main.go should print 12.", historical: true, removeHistoricalFromDisk: true, wantPath: "features/steps/old-work__driver/main.go"},
+		{name: "at-mentioned project yaml", request: "Raise the timeout in @.kogen/project.yaml.", wantPath: ".kogen/project.yaml"},
+		{name: "at-mentioned bold models yaml", request: "Switch the reviewer in **@.kogen/models.yaml**?", removeModels: true, wantPath: ".kogen/models.yaml"},
+		{name: "at-mentioned spec file", request: "Update @spec/prose/02-shaping.md today.", protect: "protect: ['spec/**']\n", wantPath: "spec/prose/02-shaping.md"},
+		{name: "at-mentioned historical step file", request: "Adjust @features/steps/old-work__steps.js.", historical: true, wantPath: "features/steps/old-work__steps.js"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newShpFx(t,
+				shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("How should this change apply?", "update it", "leave it")}}),
+				shpUI(1),
+			)
+			changed := false
+			stepsDir := tc.stepsDir
+			if stepsDir == "" {
+				stepsDir = "features/steps"
+			}
+			if tc.protect != "" || tc.stepsDir != "" {
+				f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: sh accept.sh, steps_dir: "+stepsDir+"}\n"+tc.protect)
+				changed = true
+			}
+			if tc.removeModels {
+				if err := os.Remove(filepath.Join(f.Root, ".kogen/models.yaml")); err != nil {
+					t.Fatal(err)
+				}
+				changed = true
+			}
+			if tc.historical {
+				f.write(".kogen/intents/old-work/intent.md", "# Old work\n\nSlug: old-work\nModel: not applicable — old\nAcceptance:\n- .kogen/intents/old-work/acceptance.feature\n- "+stepsDir+"/old-work__steps.js\n")
+				f.write(".kogen/intents/old-work/acceptance.feature", "Feature: old\n")
+				f.write(stepsDir+"/old-work__steps.js", "module.exports = {}\n")
+				f.write(stepsDir+"/old-work__driver/main.go", "package main\nfunc main() {}\n")
+				f.write(stepsDir+"/old_work_helper.js", "module.exports = 11\n")
+				changed = true
+			}
+			if changed {
+				f.git("add", "-A")
+				f.git("commit", "-qm", "setup case")
+			}
+			if tc.removeHistoricalFromDisk {
+				if err := os.RemoveAll(filepath.Join(f.Root, ".kogen/intents/old-work")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			optInRequestIntent(f, "1")
+			if exit, err := f.shape(tc.request); exit != 5 || err != nil {
+				t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
+			}
+			if len(f.Prov.requests()) == 0 {
+				t.Fatalf("protected request %q bypassed the model", tc.request)
+			}
+			if f.exists(project.IntentMDPath(shpSlug)) {
+				t.Fatalf("protected request %q wrote intent.md", tc.request)
+			}
+			if !strings.Contains(f.Stderr.String(), tc.wantPath) || !strings.Contains(f.Stderr.String(), "shaping with model") {
+				t.Fatalf("stderr missing fallthrough notice for %q:\n%s", tc.wantPath, f.Stderr)
+			}
+		})
+	}
+}
+
+func TestRequestIntentIgnoresNonMatchingPathSubstrings(t *testing.T) {
+	f := newShpFx(t)
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\nprotect: [calc.js, 'vendor/']\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "protect")
+	optInRequestIntent(f, "1")
+	req := "Handle **a**, *in*, **web/page.txt**, **edit web/page.txt**., `mycalc.js`, `calc.js.bak`, `my_calc.js`, `project.yaml.example`, `not_project.yaml`, `vendor`, `.kogen/intents/unknown/intent.md`, `features/steps/unrelated_helper.js`, user@example.invalid, @alice and `@deprecated` without failing."
+	if exit, err := f.shape(req); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
+	}
+	if len(f.Prov.requests()) != 0 || !isRequestIntentFile(f.Root, shpSlug) {
+		t.Fatalf("non-matching substrings triggered model Shape; stderr:\n%s", f.Stderr)
+	}
+}
+
+func TestRequestIntentRefusesAnswersContradictionsAndContinuesPendingQuestions(t *testing.T) {
+	for _, request := range []string{"1: a\n2: keep the old name\n", "all: recommended\n"} {
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		exit, err := f.shape(request)
+		if e := approveWantError(t, err, "request", "answers_file", "", 2); exit != e.Exit {
+			t.Fatalf("%q: exit %d, err %v", request, exit, err)
+		}
+		if f.exists(project.IntentMDPath(shpSlug)) || len(f.Prov.requests()) != 0 {
+			t.Fatalf("%q wrote intent.md or called a model", request)
+		}
+	}
+	t.Run("contradiction refused as request/needs_rewrite", func(t *testing.T) {
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		req := "Add a helper.\n\n## Acceptance\n1. First case. Outcome: is_even(4) returns true.\n2. Second case. Outcome: is_even(4) returns true.\n"
+		exit, err := f.shape(req)
+		if e := approveWantError(t, err, "request", "needs_rewrite", "", 1); exit != e.Exit {
+			t.Fatalf("contradiction: exit %d, err %v", exit, err)
+		}
+		if f.exists(project.IntentMDPath(shpSlug)) || len(f.Prov.requests()) != 0 {
+			t.Fatal("contradictory request wrote intent.md or called a model")
+		}
+	})
+	t.Run("live pending questions fall through to model", func(t *testing.T) {
+		f := newShpFx(t,
+			shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("How should non-integers behave?", "raise TypeError", "return false")}}), shpUI(1),
+			shpSubmit("c1", shpFilesWithDecisions("- Non-integers raise TypeError. (source: answer 1)")), shpAck("c2"),
+		)
+		optInRequestIntent(f, "1")
+		if exit, err := f.shape("Wire this into .kogen/project.yaml and add is-even."); exit != 5 || err != nil {
+			t.Fatalf("first shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
+		}
+		f.newSession()
+		if exit, err := f.shape("1: a\n"); exit != 0 || err != nil {
+			t.Fatalf("answer shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
+		}
+		if isRequestIntentFile(f.Root, shpSlug) {
+			t.Fatal("answering pending questions wrote a request Intent")
+		}
+	})
+}
+
+func TestReviseRequestIntentRefusesProtectedFile(t *testing.T) {
+	f := newShpFx(t)
+	f.write(".kogen/intents/old-work/intent.md", "# Old work\n\nSlug: old-work\nModel: not applicable — old\nAcceptance:\n- .kogen/intents/old-work/acceptance.feature\n")
+	f.write(".kogen/intents/old-work/acceptance.feature", "Feature: old\n")
+	f.write("features/steps/old-work__driver/main.go", "package main\nfunc main() {}\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "earlier intent")
+	optInRequestIntent(f, "1")
+	if exit, err := f.shape("Add an is-even helper."); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v", exit, err)
+	}
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline, err := project.Baseline(f.Root, shpSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.read(project.IntentMDPath(shpSlug))
+	for _, req := range []string{
+		"Wire the check into `.kogen/project.yaml`.",
+		"Also lengthen the unit timeout in **.kogen/project.yaml**.",
+		"Also lengthen the unit timeout in _.kogen/project.yaml_.",
+		"Also check **_.kogen/project.yaml_.**",
+		"Also check _**.kogen/project.yaml**._",
+		"Also double the timeout in **.kogen/*.yaml**.",
+		"Also features/steps/old-work__driver/main.go should print 12.",
+		"Also **features/steps/old-work__driver/main.go**?",
+		"Also lengthen the unit timeout in @.kogen/project.yaml.",
+		"Also **@features/steps/old-work__driver/main.go**?",
+	} {
+		exit, err := Shape(context.Background(), f.S, ShapeInput{
+			Project: f.Root, Slug: shpSlug, Revise: project.Hash(f.Root, baseline), Request: req,
+		})
+		if e := approveWantError(t, err, "request", "protected_file", "", 1); exit != e.Exit {
+			t.Fatalf("revise %q: exit %d, err %v", req, exit, err)
+		}
+		if got := f.read(project.IntentMDPath(shpSlug)); got != before {
+			t.Fatalf("revise %q modified intent.md:\n%s", req, got)
+		}
+	}
+}
+
+func TestModelIntentKeepsOneTimeProofsAndHistoryCheck(t *testing.T) {
+	t.Run("one-time proofs", func(t *testing.T) {
+		const fenced = "# t\n\nModel: not applicable — no model\nAcceptance:\n\n## Decisions\n\n```\n## One-time proofs\n- quoted: `true`\n```\n"
+		if _, present, _ := parseOneTimeProofs(fenced); !present {
+			t.Error("the one-time proofs of a model Intent are read differently")
+		}
+		if _, present, _ := parseOneTimeProofs("# t\n\nModel: not applicable — the request is the whole contract\nAcceptance:\n\n## Request\n\n```\n## One-time proofs\n- quoted: `true`\n```\n"); present {
+			t.Error("a request Intent has one-time proofs")
+		}
+	})
+	t.Run("approve still checks model Intent historical files", func(t *testing.T) {
+		f := newShpFx(t)
+		f.write(".kogen/intents/old-work/intent.md", "# Old work\n\nSlug: old-work\nModel: not applicable — old\nAcceptance:\n- .kogen/intents/old-work/acceptance.feature\n- features/steps/old-work__steps.js\n")
+		f.write(".kogen/intents/old-work/acceptance.feature", "Feature: old\n")
+		f.write("features/steps/old-work__steps.js", "module.exports = {}\n")
+		f.git("add", "-A")
+		f.git("commit", "-qm", "earlier intent")
+		f.write(project.IntentMDPath(shpSlug), "# Update old\n\nSlug: "+shpSlug+"\nModel: not applicable — pure edit\nAcceptance:\n- .kogen/intents/"+shpSlug+"/acceptance.feature\n\nChange features/steps/old-work__steps.js directly.\n\n## Decisions\n- Edit it. (source: request)\n\n## Feasibility\n- none\n")
+		f.write(project.FeaturePath(shpSlug), "Feature: update\n\n  Scenario: check\n    Then "+shpSlug+": ok\n")
+		exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)})
+		if e := approveWantError(t, err, "intent", "protected_changes", "", 1); exit != e.Exit || !strings.Contains(e.Detail, "features/steps/old-work__steps.js") {
+			t.Fatalf("model Intent undeclared historical file: exit %d, err %v", exit, err)
+		}
+	})
+}
+
+func TestRequestIntentEnvNotPassedToProjectCommands(t *testing.T) {
+	t.Run("shape model fallthrough", func(t *testing.T) {
+		f := newShpFx(t,
+			shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("Keep?", "yes", "no")}}),
+			shpUI(1),
+		)
+		seen := filepath.Join(f.Aux, "env-seen.txt")
+		f.write(".kogen/project.yaml", "version: 1\ncommands:\n  setup: ['echo setup:$KOGEN_SHAPE_REQUEST_INTENT >> "+seen+"']\n  checks: [{name: unit, run: 'echo check:$KOGEN_SHAPE_REQUEST_INTENT >> "+seen+"'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
+		f.git("add", "-A")
+		f.git("commit", "-qm", "record env")
+		optInRequestIntent(f, "1")
+		if exit, err := f.shape("Update .kogen/project.yaml."); exit != 5 || err != nil {
+			t.Fatalf("shape fallthrough: %d %v\nstderr:\n%s", exit, err, f.Stderr)
+		}
+		b, err := os.ReadFile(seen)
+		if err != nil {
+			t.Fatalf("setup did not run: %v", err)
+		}
+		if strings.Contains(string(b), "1") {
+			t.Fatalf("project command saw KOGEN_SHAPE_REQUEST_INTENT=1:\n%s", string(b))
+		}
+		if f.S.Getenv(requestIntentEnv) != "1" {
+			t.Fatalf("session env was not restored after Shape: got %q", f.S.Getenv(requestIntentEnv))
+		}
+	})
+	t.Run("approve readiness commands", func(t *testing.T) {
+		f := newShpFx(t)
+		seen := filepath.Join(f.Aux, "approve-env-seen.txt")
+		f.write(".kogen/project.yaml", "version: 1\ncommands:\n  setup: ['echo setup:$KOGEN_SHAPE_REQUEST_INTENT >> "+seen+"']\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: 'echo accept:$KOGEN_SHAPE_REQUEST_INTENT >> "+seen+"', steps_dir: features/steps}\n")
+		f.git("add", "-A")
+		f.git("commit", "-qm", "record approve env")
+		f.write(project.IntentMDPath(shpSlug), shpScopedIntentMD)
+		f.write(project.FeaturePath(shpSlug), shpFeature)
+		f.write("features/steps/is-even__steps.js", shpSteps)
+		optInRequestIntent(f, "1")
+		exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)})
+		b, readErr := os.ReadFile(seen)
+		if readErr != nil {
+			t.Fatalf("approve command did not run (exit %d, err %v): %v", exit, err, readErr)
+		}
+		if !strings.Contains(string(b), "setup:") || strings.Contains(string(b), "1") {
+			t.Fatalf("unexpected approve command env output:\n%s", string(b))
+		}
+		if f.S.Getenv(requestIntentEnv) != "1" {
+			t.Fatalf("session env was not restored after Approve: got %q", f.S.Getenv(requestIntentEnv))
+		}
+	})
+}

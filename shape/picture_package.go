@@ -33,6 +33,15 @@ const stepMatchHeadline = "Step match failed; nothing was published. Every step 
 
 // screenProject reports the two facts of a picture package that the checkout decides alone.
 func screenProject(root string) (bool, error) {
+	ok, err := hasScreenScript(root)
+	if err != nil || !ok {
+		return false, err
+	}
+	cited, err := citedImages(root)
+	return len(cited) > 0, err
+}
+
+func hasScreenScript(root string) (bool, error) {
 	fi, err := os.Lstat(filepath.Join(root, screenScript))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -40,11 +49,7 @@ func screenProject(root string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
-		return false, nil
-	}
-	cited, err := citedImages(root)
-	return len(cited) > 0, err
+	return fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0, nil
 }
 
 // picturePackage reports whether the package of slug under root, in the checkout, is a picture
