@@ -1,0 +1,4 @@
+# Revising a ready package
+
+- @REV-1 A revision of `intent.md` under the package's current full hash writes the new text, leaves the feature, the step file and files outside the package as they are, and takes the approval away: the old hash no longer approves and preflight reports `approval_changed` until the new package is approved.
+- @REV-2 A revision, its request given as text or as a file, is refused, before and after a commit of other work, with package and approval as they were and no model call, when its hash is another full hash, one with a wrong last character or the hash before a change (exit 1, `refinement_stale`); a short or upper case hash (exit 2, `refinement_hash`); a pending question (exit 5, `questions_pending`); an uncommitted file outside the approved package (exit 5, `dirty_tree`); a running Build (exit 3, `build_running`); a malformed permission to silence a check (exit 1, `needs_rewrite`).

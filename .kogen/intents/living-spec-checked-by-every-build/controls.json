@@ -1,0 +1,17 @@
+{
+  "deferred": "The 30 files added under spec/ from lab/living-spec total 259,993 bytes, exceeding Shape's 8-file and 65,536-byte limit for a correct implementation.",
+  "unproven": [
+    {
+      "scenario": "Living spec script runs offline",
+      "needs": ".kogen/project.yaml"
+    },
+    {
+      "scenario": "Living spec layout, prose, scenarios, and model traces are present",
+      "needs": ".kogen/project.yaml"
+    },
+    {
+      "scenario": "Project configuration registers the spec check",
+      "needs": ".kogen/project.yaml"
+    }
+  ]
+}
