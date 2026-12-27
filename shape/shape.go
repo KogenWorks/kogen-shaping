@@ -3809,6 +3809,19 @@ func (sh *shaping) printBlocked(res outcome) int {
 			return 1
 		}
 	}
+	// Shape's own unapproved draft is no protected edit a caller can act on.
+	draft, _ := draftOwnedPaths(sh.root, sh.slug, sh.cfg)
+	projectProtected := slices.DeleteFunc(slices.Clone(protected), func(path string) bool { return draft[path] })
+	controls := project.IntentDir(sh.slug) + "/controls.json"
+	if len(projectProtected) == 0 && slices.Contains(protected, controls) {
+		sh.s.Puts("shape/controls_limit: one implementation of controls.json holds at most 8 files and 65,536 content and patch bytes, text only.")
+		sh.s.Puts(res.reason)
+		sh.s.Puts("Next: split the request into smaller ones, or commit large or binary inputs to the repository first, then shape again.")
+		return 1
+	}
+	if len(projectProtected) > 0 {
+		protected = projectProtected
+	}
 	res.paths = protected
 	sh.s.Puts("shape/protected_conflict: required edits touch protected files: " + strings.Join(res.paths, ", "))
 	sh.s.Puts(res.reason)

@@ -76,13 +76,18 @@ func (sh *shaping) restoreDraftHelpers() ([]string, error) {
 	return restored, nil
 }
 
-// recoveryOwnedPaths distinguishes an unapproved Shape draft from the baseline
-// that a later approval freezes for Build. Configured protection always wins.
+// recoveryOwnedPaths are the draftOwnedPaths of a draft that a refusal latched for recovery.
 func recoveryOwnedPaths(root, slug string, cfg *project.Config) (map[string]bool, error) {
 	refusal, err := readDraftRefusal(root, slug)
 	if err != nil || refusal == nil {
 		return nil, err
 	}
+	return draftOwnedPaths(root, slug, cfg)
+}
+
+// draftOwnedPaths distinguishes an unapproved Shape draft from the baseline
+// that a later approval freezes for Build. Configured protection always wins.
+func draftOwnedPaths(root, slug string, cfg *project.Config) (map[string]bool, error) {
 	explicit, err := project.Protected(root, cfg)
 	if err != nil {
 		return nil, err
