@@ -1,0 +1,195 @@
+package shape
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const sccpCommentPerm = "This change adds comments in lib/a.ex: the request asks for a @doc."
+
+type sccpObs struct {
+	Exit         int      `json:"exit"`
+	Error        string   `json:"error"`
+	ErrorClass   string   `json:"error_class"`
+	Feedback     []string `json:"feedback"`
+	CardExit     int      `json:"card_exit"`
+	CardError    string   `json:"card_error"`
+	Card         string   `json:"card"`
+	ApproveExit  int      `json:"approve_exit"`
+	ApproveError string   `json:"approve_error"`
+	ApproveClass string   `json:"approve_class"`
+	ShaperPrompt string   `json:"shaper_prompt"`
+	RefinePrompt string   `json:"refine_prompt"`
+	RevisePrompt string   `json:"revise_prompt"`
+}
+
+func sccpIntent(extra string) string {
+	body := "Add a @doc to parse/1 in lib/a.ex."
+	if extra != "" {
+		body += "\n\n" + extra
+	}
+	return "# Document parse in lib/a.ex\n\nSlug: is-even\nModel: not applicable — stateless\nAcceptance:\n- .kogen/intents/is-even/acceptance.feature\n- features/steps/is-even__steps.js\n\n" +
+		body +
+		"\n\n## Decisions\n- Add a @doc to parse/1 in lib/a.ex. (source: request)\n\n## Source comparison\n- Covered.\n\n## Tests\n- parse doc: unit test (unit)\n\n## Feasibility\n- none\n"
+}
+
+func sccpErrInfo(err error) (string, string) {
+	if err == nil {
+		return "", ""
+	}
+	if se, ok := sys.AsError(err); ok {
+		return se.Class + "/" + se.Reason, se.Render()
+	}
+	return "", err.Error()
+}
+
+func TestSCCPObserve(t *testing.T) {
+	mode := os.Getenv("SCCP_MODE")
+	outPath := os.Getenv("SCCP_OUT")
+	if mode == "" || outPath == "" {
+		t.Skip("SCCP_MODE and SCCP_OUT are required")
+	}
+
+	var obs sccpObs
+
+	switch mode {
+	case "prompt-rule":
+		obs.ShaperPrompt = ShaperInstructions()
+		obs.RefinePrompt = refineInstructions()
+		obs.RevisePrompt = (&refine{revision: &shapeRevision{}}).instructions()
+
+	case "shape-writes-comment-perm":
+		f := newShpFx(t, shpSubmit("c1", map[string]any{"files": []any{
+			map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": sccpIntent(sccpCommentPerm)},
+			map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+			map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+		}}))
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.")
+		obs.Exit = exit
+		obs.ErrorClass, obs.Error = sccpErrInfo(err)
+		if exit == 0 && err == nil {
+			f.newSession()
+			cExit, cErr := Approve(context.Background(), f.S, ApproveInput{
+				Project: f.Root,
+				Slug:    shpSlug,
+				Tools:   fixtureTools(f.S),
+			})
+			obs.CardExit = cExit
+			_, obs.CardError = sccpErrInfo(cErr)
+			obs.Card = f.Stdout.String()
+		}
+
+	case "comment-perm-no-silence":
+		files := func(steps string) map[string]any {
+			return map[string]any{"files": []any{
+				map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": sccpIntent("This change adds comments in features/steps/is-even__steps.js: docs.")},
+				map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+				map[string]any{"path": "features/steps/is-even__steps.js", "content": steps},
+			}}
+		}
+		eslintLine := "// eslint-" + "disable-next-line no-undef\n"
+		f := newShpFx(t,
+			shpSubmit("c1", files(eslintLine+shpSteps)),
+			shpSubmit("c2", files(shpSteps)),
+		)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.")
+		obs.Exit = exit
+		obs.ErrorClass, obs.Error = sccpErrInfo(err)
+		reqs := f.Prov.requests()
+		if len(reqs) > 1 {
+			obs.Feedback = append(obs.Feedback, shpOutputs(reqs[1])["c1"])
+		}
+
+	case "request-comment-perm-carried":
+		f := newShpFx(t,
+			shpSubmit("c1", map[string]any{"files": []any{
+				map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": sccpIntent("")},
+				map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+				map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+			}}),
+			shpSubmit("c2", map[string]any{"files": []any{
+				map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": sccpIntent(sccpCommentPerm)},
+				map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+				map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+			}}),
+		)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.\n" + sccpCommentPerm + "\n")
+		obs.Exit = exit
+		obs.ErrorClass, obs.Error = sccpErrInfo(err)
+		reqs := f.Prov.requests()
+		if len(reqs) > 1 {
+			obs.Feedback = append(obs.Feedback, shpOutputs(reqs[1])["c1"])
+		}
+
+	case "malformed-request":
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		exit, err := f.shape("Add docs.\nThis change adds comments in lib/*.ex: all.\n")
+		obs.Exit = exit
+		obs.ErrorClass, obs.Error = sccpErrInfo(err)
+
+	case "malformed-request-intent-approve":
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.\n" + sccpCommentPerm + "\n")
+		obs.Exit = exit
+		obs.ErrorClass, obs.Error = sccpErrInfo(err)
+		if exit == 0 && err == nil {
+			p := filepath.Join(f.Root, ".kogen/intents/is-even/intent.md")
+			b, rErr := os.ReadFile(p)
+			if rErr != nil {
+				t.Fatal(rErr)
+			}
+			bad := strings.Replace(string(b), sccpCommentPerm, "This change adds comments in lib/*.ex: all.", 1)
+			if wErr := os.WriteFile(p, []byte(bad), 0o644); wErr != nil {
+				t.Fatal(wErr)
+			}
+			f.newSession()
+			aExit, aErr := Approve(context.Background(), f.S, ApproveInput{
+				Project: f.Root,
+				Slug:    shpSlug,
+				Tools:   fixtureTools(f.S),
+			})
+			obs.ApproveExit = aExit
+			obs.ApproveClass, obs.ApproveError = sccpErrInfo(aErr)
+		}
+
+	case "valid-request-intent-card":
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.\n" + sccpCommentPerm + "\n")
+		obs.Exit = exit
+		obs.ErrorClass, obs.Error = sccpErrInfo(err)
+		if exit == 0 && err == nil {
+			f.newSession()
+			cExit, cErr := Approve(context.Background(), f.S, ApproveInput{
+				Project: f.Root,
+				Slug:    shpSlug,
+				Tools:   fixtureTools(f.S),
+			})
+			obs.CardExit = cExit
+			_, obs.CardError = sccpErrInfo(cErr)
+			obs.Card = f.Stdout.String()
+		}
+
+	default:
+		t.Fatalf("unknown SCCP_MODE %q", mode)
+	}
+
+	b, err := json.Marshal(obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outPath, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

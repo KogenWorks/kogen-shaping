@@ -482,3 +482,18 @@ Feature: Shaping a request
     And a studio_rules_refused event is recorded
     And no intent is published
     And the second run asked the model nothing
+
+  @SHP-15
+  Scenario: A comment permission is accepted for one exact file
+    Given a signed-in project
+    And the shaper submits a package that permits comments in "calc.js"
+    When the request is shaped
+    Then shaping exits 0
+    When approval runs without a hash
+    Then approval exits 5
+    And the card permits comments in "calc.js"
+    Given a signed-in project
+    When a request permitting comments in "*.js" is shaped
+    Then shaping exits 1
+    And shaping is refused as "needs_rewrite"
+    And the model was never asked

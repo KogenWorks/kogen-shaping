@@ -16,7 +16,7 @@ Feature: Living behavioral specification checked by every build
       """
     And living-spec-checked-by-every-build: the shell check succeeds:
       """
-      test "$(cat spec/features/*.feature | grep -c '^  Scenario:')" -eq 54
+      test "$(cat spec/features/*.feature | grep -c '^  Scenario:')" -eq 55
       """
     And living-spec-checked-by-every-build: the shell check succeeds:
       """

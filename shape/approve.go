@@ -15,6 +15,7 @@ import (
 
 	"github.com/KogenAI/kogen-coordinator/git"
 	"github.com/KogenAI/kogen-coordinator/project"
+	"github.com/KogenAI/kogen-coordinator/silencing"
 	"github.com/KogenAI/kogen-loop/sys"
 	"github.com/KogenAI/kogen-review/review"
 	"github.com/KogenAI/kogen-verification/verify"
@@ -210,24 +211,33 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 			return 0, e
 		}
 	}
-	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil && !review.IsRequestIntent(string(intentBytes)) {
-		histProblems, err := protectedHistoryProblems(root, slug, string(intentBytes), nil)
-		if err != nil {
-			return 0, err
-		}
-		if len(histProblems) > 0 {
-			e := sys.Fail("intent", "protected_changes", strings.Join(histProblems, "\n"), 1)
-			e.Lines = histProblems
-			return 0, e
-		}
-		silProblems, err := checkPackageSilencing(repo, root, repo.Head(), slug, string(intentBytes), nil, nil, source != nil, allowedSources)
-		if err != nil {
-			return 0, err
-		}
-		if len(silProblems) > 0 {
-			e := sys.Fail("intent", "silencing", strings.Join(silProblems, "\n"), 1)
-			e.Lines = silProblems
-			return 0, e
+	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil {
+		if review.IsRequestIntent(string(intentBytes)) {
+			_, mistakes := silencing.Permissions(string(intentBytes))
+			if silProblems := permissionMistakeLines("intent.md", mistakes); len(silProblems) > 0 {
+				e := sys.Fail("intent", "silencing", strings.Join(silProblems, "\n"), 1)
+				e.Lines = silProblems
+				return 0, e
+			}
+		} else {
+			histProblems, err := protectedHistoryProblems(root, slug, string(intentBytes), nil)
+			if err != nil {
+				return 0, err
+			}
+			if len(histProblems) > 0 {
+				e := sys.Fail("intent", "protected_changes", strings.Join(histProblems, "\n"), 1)
+				e.Lines = histProblems
+				return 0, e
+			}
+			silProblems, err := checkPackageSilencing(repo, root, repo.Head(), slug, string(intentBytes), nil, nil, source != nil, allowedSources)
+			if err != nil {
+				return 0, err
+			}
+			if len(silProblems) > 0 {
+				e := sys.Fail("intent", "silencing", strings.Join(silProblems, "\n"), 1)
+				e.Lines = silProblems
+				return 0, e
+			}
 		}
 	}
 	home := s.Getenv("HOME")
@@ -744,6 +754,12 @@ func approveCard(s *sys.Session, slug, sha, approver string, ready *verify.Ready
 	if silenced := silencedCardLines(ready.Intent.Text); len(silenced) > 0 {
 		s.Puts("Silenced checks")
 		for _, l := range silenced {
+			s.Puts("  - " + l)
+		}
+	}
+	if comments := cardLines(ready.Intent.Text, true); len(comments) > 0 {
+		s.Puts("Permitted comments")
+		for _, l := range comments {
 			s.Puts("  - " + l)
 		}
 	}

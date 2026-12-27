@@ -40,6 +40,10 @@ const (
 
 var ready = setup{config: baseConfig, signedIn: true}
 
+func commentPermission(path string) string {
+	return "This change adds comments in " + path + ": the request asks for a doc comment."
+}
+
 func packageTurns() []turn { return []turn{submit("c1", filesSubmission()), ack("c2")} }
 
 func (w *world) shape(text string) {
@@ -429,6 +433,17 @@ func bindings() []binding {
 			w.shape(a[0] + "\n")
 		}),
 		bind(`the shaper submits the package`, func(w *world, _ []string) { w.script(packageTurns()...) }),
+		bind(`the shaper submits a package that permits comments in `+quoted, func(w *world, a []string) {
+			sub := filesSubmission()
+			sub["files"].([]any)[0].(map[string]any)["content"] = intentMD + "\n" + commentPermission(a[0]) + "\n"
+			w.script(submit("c1", sub), ack("c2"))
+		}),
+		bind(`a request permitting comments in `+quoted+` is shaped`, func(w *world, a []string) {
+			w.shape(request + "\n" + commentPermission(a[0]) + "\n")
+		}),
+		bind(`the card permits comments in `+quoted, func(w *world, a []string) {
+			w.contains("card", w.f.Stdout.String(), "Permitted comments\n  - "+commentPermission(a[0])+"\n")
+		}),
 		bind(`the shaper submits the three-scenario package`, func(w *world, _ []string) {
 			w.script(submit("c1", threeScenarioSubmission()), ackFor("c2", threeScenarioFeature))
 		}),

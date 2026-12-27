@@ -390,3 +390,165 @@ func TestSilencingCorrectControlLintConfigAndCommentSplit(t *testing.T) {
 		}
 	})
 }
+
+func TestCommentPermissionsInShapeAndApprove(t *testing.T) {
+	const commentPerm = "This change adds comments in lib/a.ex: the request asks for a @doc."
+	intentWith := func(extra string) string {
+		body := "Add a @doc to parse/1 in lib/a.ex."
+		if extra != "" {
+			body += "\n\n" + extra
+		}
+		return "# Document parse in lib/a.ex\n\nSlug: is-even\nModel: not applicable — stateless\nAcceptance:\n- .kogen/intents/is-even/acceptance.feature\n- features/steps/is-even__steps.js\n\n" + body + "\n\n## Decisions\n- Add a @doc to parse/1 in lib/a.ex. (source: request)\n\n## Source comparison\n- Covered.\n\n## Tests\n- parse doc: unit test (unit)\n\n## Feasibility\n- none\n"
+	}
+
+	t.Run("shape may emit comment permission for prose request and card lists Permitted comments", func(t *testing.T) {
+		f := newShpFx(t, shpSubmit("c1", map[string]any{"files": []any{
+			map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intentWith(commentPerm)},
+			map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+			map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+		}}))
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.")
+		if err != nil || exit != 0 {
+			t.Fatalf("shape with comment permission: exit=%d err=%v", exit, err)
+		}
+		f.newSession()
+		exit, err = Approve(context.Background(), f.S, ApproveInput{
+			Project: f.Root,
+			Slug:    shpSlug,
+			Tools:   fixtureTools(f.S),
+		})
+		if err != nil || exit != 5 {
+			t.Fatalf("Approve card: exit=%d err=%v", exit, err)
+		}
+		card := f.Stdout.String()
+		if !strings.Contains(card, "Permitted comments\n  - "+commentPerm) {
+			t.Fatalf("approval card missing Permitted comments:\n%s", card)
+		}
+		if strings.Contains(card, "Silenced checks") {
+			t.Fatalf("approval card must not list comment permission under Silenced checks:\n%s", card)
+		}
+	})
+
+	t.Run("comment permission does not permit a silencing comment in the same file", func(t *testing.T) {
+		files := func(steps string) map[string]any {
+			return map[string]any{"files": []any{
+				map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intentWith("This change adds comments in features/steps/is-even__steps.js: docs.")},
+				map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+				map[string]any{"path": "features/steps/is-even__steps.js", "content": steps},
+			}}
+		}
+		f := newShpFx(t,
+			shpSubmit("c1", files("// eslint-disable-next-line no-undef\n"+shpSteps)),
+			shpSubmit("c2", files(shpSteps)),
+		)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.")
+		if err != nil || exit != 0 {
+			t.Fatalf("shape: exit=%d err=%v", exit, err)
+		}
+		got := shpOutputs(f.Prov.requests()[1])["c1"]
+		if !strings.Contains(got, "added eslint silence for rule no-undef") {
+			t.Fatalf("round 1 feedback = %q, want the silence refused", got)
+		}
+	})
+
+	t.Run("request comment permission missing from intent.md is refused until carried", func(t *testing.T) {
+		f := newShpFx(t,
+			shpSubmit("c1", map[string]any{"files": []any{
+				map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intentWith("")},
+				map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+				map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+			}}),
+			shpSubmit("c2", map[string]any{"files": []any{
+				map[string]any{"path": ".kogen/intents/is-even/intent.md", "content": intentWith(commentPerm)},
+				map[string]any{"path": ".kogen/intents/is-even/acceptance.feature", "content": shpFeature},
+				map[string]any{"path": "features/steps/is-even__steps.js", "content": shpSteps},
+			}}),
+		)
+		silencingSetPassingReport(t, f, shpFeature)
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.\n" + commentPerm + "\n")
+		if err != nil || exit != 0 {
+			t.Fatalf("shape carrying request comment permission: exit=%d err=%v", exit, err)
+		}
+		got := shpOutputs(f.Prov.requests()[1])["c1"]
+		if !strings.Contains(got, "Permission line from the request is missing from intent.md: "+commentPerm) {
+			t.Fatalf("round 1 feedback = %q, want missing request permission", got)
+		}
+	})
+
+	t.Run("malformed comment permission in request is refused on request-intent and model paths", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			request string
+			want    string
+		}{
+			{"wildcard path", "Add docs.\nThis change adds comments in lib/*.ex: all.\n", "exact repository-relative file path"},
+			{"missing in", "Add docs.\nThis change adds comments lib/a.ex: docs.\n", "This change adds comments in PATH: REASON."},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newShpFx(t)
+				optInRequestIntent(f, "1")
+				exit, err := f.shape(tc.request)
+				e := approveWantError(t, err, "request", "needs_rewrite", "", 1)
+				if exit != e.Exit {
+					t.Fatalf("request-intent shape: exit=%d err=%v", exit, err)
+				}
+				rendered := e.Render()
+				if !strings.Contains(rendered, "malformed comment permission") || !strings.Contains(rendered, tc.want) {
+					t.Fatalf("rendered = %q, want malformed comment permission and %q", rendered, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("malformed comment permission in request-intent intent.md is refused at approve", func(t *testing.T) {
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.\n" + commentPerm + "\n")
+		if exit != 0 || err != nil {
+			t.Fatalf("request-intent shape: exit=%d err=%v", exit, err)
+		}
+		p := filepath.Join(f.Root, ".kogen/intents/is-even/intent.md")
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bad := strings.Replace(string(b), commentPerm, "This change adds comments in lib/*.ex: all.", 1)
+		if err := os.WriteFile(p, []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.newSession()
+		exit, err = Approve(context.Background(), f.S, ApproveInput{
+			Project: f.Root,
+			Slug:    shpSlug,
+			Tools:   fixtureTools(f.S),
+		})
+		e := approveWantError(t, err, "intent", "silencing", "", 1)
+		if exit != e.Exit || !strings.Contains(e.Render(), "malformed comment permission") {
+			t.Fatalf("Approve malformed request-intent: exit=%d err=%v rendered=%q", exit, err, e.Render())
+		}
+	})
+
+	t.Run("valid comment permission in request-intent shows on approval card", func(t *testing.T) {
+		f := newShpFx(t)
+		optInRequestIntent(f, "1")
+		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.\n" + commentPerm + "\n")
+		if exit != 0 || err != nil {
+			t.Fatalf("request-intent shape: exit=%d err=%v", exit, err)
+		}
+		f.newSession()
+		exit, err = Approve(context.Background(), f.S, ApproveInput{
+			Project: f.Root,
+			Slug:    shpSlug,
+			Tools:   fixtureTools(f.S),
+		})
+		if exit != 5 || err != nil {
+			t.Fatalf("Approve card: exit=%d err=%v", exit, err)
+		}
+		card := f.Stdout.String()
+		if !strings.Contains(card, "Permitted comments\n  - "+commentPerm) {
+			t.Fatalf("approval card missing Permitted comments:\n%s", card)
+		}
+	})
+}

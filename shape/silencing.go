@@ -18,7 +18,23 @@ import (
 	"github.com/KogenAI/kogen-coordinator/silencing"
 )
 
-const silencingRefusal = "Only the request can permit a silenced check. Remove this line and plan the repair instead."
+const (
+	silencingRefusal = "Only the request can permit a silenced check. Remove this line and plan the repair instead."
+	commentsRule     = "added comments"
+)
+
+func permissionMistakeLines(source string, mistakes []silencing.Mistake) []string {
+	var lines []string
+	for _, m := range mistakes {
+		text := strings.TrimSpace(m.Text)
+		kind := "silencing"
+		if strings.HasPrefix(text, "This change adds comments") {
+			kind = "comment"
+		}
+		lines = append(lines, fmt.Sprintf("%s line %d: malformed %s permission %q (%s)", source, m.Line, kind, text, permissionMistakeReason(m.Text)))
+	}
+	return lines
+}
 
 type parsedPermission struct {
 	perm silencing.Permission
@@ -72,32 +88,35 @@ func permissionMistakeReason(text string) string {
 	if strings.HasPrefix(head, "This change edits the lint configuration ") {
 		return "path must be an exact repository-relative file path"
 	}
-	return "must use 'This change silences RULE in PATH: REASON.' or 'This change edits the lint configuration PATH: REASON.'"
+	if strings.HasPrefix(head, "This change adds comments") {
+		if !strings.HasPrefix(head, "This change adds comments in ") {
+			return "must use 'This change adds comments in PATH: REASON.'"
+		}
+		return "path must be an exact repository-relative file path"
+	}
+	return "must use 'This change silences RULE in PATH: REASON.', 'This change edits the lint configuration PATH: REASON.' or 'This change adds comments in PATH: REASON.'"
 }
 
 // requestPermissionMistakes returns refusal lines for malformed permission lines in a request
 // or correction, naming each line number.
 func requestPermissionMistakes(request string) []string {
 	_, mistakes := silencing.Permissions(request)
-	if len(mistakes) == 0 {
-		return nil
-	}
-	lines := make([]string, 0, len(mistakes))
-	for _, m := range mistakes {
-		lines = append(lines, fmt.Sprintf("request line %d: malformed silencing permission %q (%s)", m.Line, strings.TrimSpace(m.Text), permissionMistakeReason(m.Text)))
-	}
-	return lines
+	return permissionMistakeLines("request", mistakes)
 }
 
-// silencedCardLines returns the Intent's valid permission lines in order for the approval card.
+// silencedCardLines returns the Intent's valid silencing and lint-configuration permission
+// lines in order for the approval card.
 func silencedCardLines(intentText string) []string {
+	return cardLines(intentText, false)
+}
+
+func cardLines(intentText string, comments bool) []string {
 	parsed, _ := parsePermissions(intentText)
-	if len(parsed) == 0 {
-		return nil
-	}
-	lines := make([]string, 0, len(parsed))
+	var lines []string
 	for _, p := range parsed {
-		lines = append(lines, p.line)
+		if (p.perm.Rule == commentsRule) == comments {
+			lines = append(lines, p.line)
+		}
 	}
 	return lines
 }
@@ -112,9 +131,7 @@ func silencedCardLines(intentText string) []string {
 func checkPackageSilencing(repo *git.Repo, root, head, slug, intentText string, intent *project.Intent, merged map[string]string, compareRequest bool, allowedTexts []string) ([]string, error) {
 	var problems []string
 	intentPerms, intentMistakes := parsePermissions(intentText)
-	for _, m := range intentMistakes {
-		problems = append(problems, fmt.Sprintf("intent.md line %d: malformed silencing permission %q (%s)", m.Line, strings.TrimSpace(m.Text), permissionMistakeReason(m.Text)))
-	}
+	problems = append(problems, permissionMistakeLines("intent.md", intentMistakes)...)
 
 	var authorized []silencing.Permission
 	if compareRequest {
@@ -132,10 +149,10 @@ func checkPackageSilencing(repo *git.Repo, root, head, slug, intentText string, 
 		intentSet := map[string]bool{}
 		for _, p := range intentPerms {
 			intentSet[p.line] = true
-			if !allowedSet[p.line] {
-				problems = append(problems, fmt.Sprintf("%s — %s", p.line, silencingRefusal))
-			} else {
+			if allowedSet[p.line] || p.perm.Rule == commentsRule {
 				authorized = append(authorized, p.perm)
+			} else {
+				problems = append(problems, fmt.Sprintf("%s — %s", p.line, silencingRefusal))
 			}
 		}
 		for _, line := range allowedOrder {
@@ -235,7 +252,7 @@ func silencingBlockCovered(path, reason, request string) bool {
 	}
 	reqPerms, _ := parsePermissions(request)
 	for _, rp := range reasonPerms {
-		if rp.perm.Path == path && !requestHasPermission(reqPerms, rp.perm) {
+		if rp.perm.Rule != commentsRule && rp.perm.Path == path && !requestHasPermission(reqPerms, rp.perm) {
 			return true
 		}
 	}
@@ -249,7 +266,7 @@ func silencingBlockLines(paths []string, reason, request string) []string {
 	var lines []string
 	seen := map[string]bool{}
 	for _, rp := range reasonPerms {
-		if slices.Contains(paths, rp.perm.Path) && !requestHasPermission(reqPerms, rp.perm) && !seen[rp.line] {
+		if rp.perm.Rule != commentsRule && slices.Contains(paths, rp.perm.Path) && !requestHasPermission(reqPerms, rp.perm) && !seen[rp.line] {
 			seen[rp.line] = true
 			lines = append(lines, rp.line)
 		}

@@ -236,3 +236,16 @@ func TestSilencingRuleInShapingAndReviseInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestCommentPermissionRuleInShapingAndReviseInstructions(t *testing.T) {
+	const want = "Write no code comments, doc comments or TODOs unless the request asks for them. Only when the request asks to add or update code comments or doc comments (such as `#`, `//`, `///`, `/*`, `@doc` or `@typedoc`), put one standalone line `This change adds comments in <exact repository-relative path>: <reason>.` in `intent.md` for each affected file (copy any such line from the request verbatim); never add one when the request does not ask for comments or docs."
+	for name, text := range map[string]string{
+		"shape":  ShaperInstructions(),
+		"refine": refineInstructions(),
+		"revise": (&refine{revision: &shapeRevision{}}).instructions(),
+	} {
+		if strings.Count(text, want) != 1 {
+			t.Errorf("%s instructions: got %d copies of comment permission rule, want 1", name, strings.Count(text, want))
+		}
+	}
+}
