@@ -563,6 +563,44 @@ func TestRequestIntentFallsThroughToModelForProtectedPaths(t *testing.T) {
 	}
 }
 
+func TestRequestIntentIgnoresProtectedPathsLeftAlone(t *testing.T) {
+	sections := func(problem, need string) string {
+		return "## Problem\n\n" + problem + "\n\n## Need\n\n" + need + "\n\n## Acceptance\n\n- `calc.is_even(4)` returns true for four.\n"
+	}
+	for name, request := range map[string]string{
+		"cited in the problem":       sections("The text is pinned by (.kogen/intents/old-work/acceptance.feature), see calc.js.", "Add a helper."),
+		"under a problem subheading": sections("Wrong.\n\n### Observed\n\n- calc.js line 3 returns one.", "Add a helper."),
+		"do not touch a list":        sections("No helper.", "Add it. Do not touch calc.js, `go.sum` or vendor/lib.txt."),
+		"must not change":            sections("No helper.", "Add it. The helper must not change calc.js."),
+		"unchanged paragraph":        sections("No helper.", "Add it.\n\nUnchanged: the exports of calc.js,\nand go.sum."),
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newShpFx(t)
+			f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\nprotect: [calc.js, go.sum, 'vendor/']\n")
+			f.write(".kogen/intents/old-work/acceptance.feature", "Feature: old\n")
+			f.git("add", "-A")
+			f.git("commit", "-qm", "protect")
+			if exit, err := f.shape(request); exit != 0 || err != nil {
+				t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
+			}
+			if len(f.Prov.requests()) != 0 || !isRequestIntentFile(f.Root, shpSlug) {
+				t.Fatalf("a path left alone triggered model Shape; stderr:\n%s", f.Stderr)
+			}
+		})
+	}
+	for _, request := range []string{
+		sections("No helper.", "Do not touch go.sum. Wire it into calc.js."),
+		sections("No helper.", "Do not change behaviour, and register it in calc.js."),
+		sections("No helper.", "Add it.\n\nUnchanged: go.sum.\n\nRegister it in calc.js."),
+		sections("No helper.", "Do not touch go.sum. calc.js gains the helper."),
+		"## Problem\n\nRegister the helper in calc.js.",
+	} {
+		if !strings.Contains(editableText(request), "calc.js") {
+			t.Errorf("an asked edit was dropped: %q", request)
+		}
+	}
+}
+
 func TestRequestIntentIgnoresNonMatchingPathSubstrings(t *testing.T) {
 	f := newShpFx(t)
 	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\nprotect: [calc.js, 'vendor/']\n")

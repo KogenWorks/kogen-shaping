@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -27,6 +28,12 @@ var trailingJoiners = map[string]bool{"a": true, "an": true, "the": true, "of": 
 	"so": true, "yet": true, "if": true, "while": true, "because": true}
 
 const shapedCheckWords = 5
+
+var keptPaths = func() *regexp.Regexp {
+	path := "`?[\\w.@*?+-]*[/.][\\w./@*?+-]*`?"
+	return regexp.MustCompile("(?i)\\b(?:do not|don't|must not|never|without) (?:touch(?:ing)?|chang(?:e|ing)|edit(?:ing)?|modify(?:ing)?)" +
+		"\\s+" + path + "(?:(?:\\s*,\\s*|\\s+(?:or|and|nor)\\s+)" + path + ")*")
+}()
 
 func shapedHeading(line string) (int, string, bool) {
 	s := strings.TrimLeft(line, " ")
@@ -84,6 +91,38 @@ func isCheckText(text string, listItem bool) bool {
 	}
 	parts := strings.SplitN(text, "`", 3)
 	return listItem || len(parts) == 3 && strings.TrimSpace(parts[1]) != ""
+}
+
+func editableText(request string) string {
+	shaped := isShapedRequest(request)
+	var out []string
+	section, fence := "", ""
+	unchanged := false
+	for _, line := range strings.Split(request, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if fence != "" {
+			if closesFence(line, fence) {
+				fence = ""
+			}
+		} else if marker, ok := fenceMarker(line); ok {
+			fence, unchanged = marker, false
+		} else if level, name, ok := shapedHeading(line); ok {
+			unchanged = false
+			if level <= 2 {
+				section = name
+			}
+		} else if name, ok := shapedLabel(line); ok {
+			section, unchanged = name, false
+		} else if strings.TrimSpace(line) == "" {
+			unchanged = false
+		} else if strings.HasPrefix(line, "Unchanged:") {
+			unchanged = true
+		}
+		if !unchanged && (!shaped || section != "problem") {
+			out = append(out, keptPaths.ReplaceAllString(line, " "))
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func isShapedRequest(request string) bool {
@@ -299,7 +338,7 @@ func matchedProtectedPaths(repo *git.Repo, root, slug string, cfg *project.Confi
 			matched = append(matched, p)
 		}
 	}
-	for _, raw := range requestPathTokens(request) {
+	for _, raw := range requestPathTokens(editableText(request)) {
 		if !hasAlphaNum(raw) {
 			continue
 		}
