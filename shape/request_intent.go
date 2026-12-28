@@ -142,6 +142,25 @@ func isShapedRequest(request string) bool {
 	return filled["problem"] && filled["need"] && checks
 }
 
+func namesProvenCommit(request string) bool {
+	open := ""
+	for _, line := range strings.Split(strings.ReplaceAll(request, "\r\n", "\n"), "\n") {
+		if open != "" {
+			if closesFence(line, open) {
+				open = ""
+			}
+			continue
+		}
+		if line == "```kogen-commit" {
+			return true
+		}
+		if marker, ok := fenceMarker(line); ok {
+			open = marker
+		}
+	}
+	return false
+}
+
 // A checkpoint that cannot be read counts as live: the model route refuses it, and a request
 // Intent would delete it.
 func hasLiveQuestionCheckpoint(root, slug string) bool {
@@ -150,12 +169,15 @@ func hasLiveQuestionCheckpoint(root, slug string) bool {
 }
 
 func canWriteRequestIntent(s *sys.Session, repo *git.Repo, root, slug, request string) (bool, error) {
+	if hasLiveQuestionCheckpoint(root, slug) {
+		return false, nil
+	}
+	if namesProvenCommit(request) {
+		return true, nil
+	}
 	screen, err := hasScreenScript(root)
 	if err != nil || screen {
 		return false, err
-	}
-	if hasLiveQuestionCheckpoint(root, slug) {
-		return false, nil
 	}
 	cfg, err := project.LoadConfig(root)
 	if err != nil {
@@ -760,6 +782,9 @@ func requestPathRefusal(repo *git.Repo, root, slug string, cfg *project.Config, 
 	}
 	if err := requestRefusal(root, request); err != nil {
 		return err
+	}
+	if namesProvenCommit(request) {
+		return nil
 	}
 	files, err := matchedProtectedPaths(repo, root, slug, cfg, request)
 	if err != nil {

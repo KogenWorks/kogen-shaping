@@ -497,3 +497,10 @@ Feature: Shaping a request
     Then shaping exits 1
     And shaping is refused as "needs_rewrite"
     And the model was never asked
+
+  @SHP-16
+  Scenario: A request naming a proven commit is the Intent with no model
+    Given a signed-in project
+    When a request naming a proven commit is shaped
+    Then shaping exits 0
+    And the model was never asked

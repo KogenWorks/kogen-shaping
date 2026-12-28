@@ -606,6 +606,7 @@ func TestRequestIntentRefusesAnswersContradictionsAndContinuesPendingQuestions(t
 		}{
 			"unsafe mode": {state: `{"rounds":[{}]}`, mode: 0o644},
 			"cut off":     {state: `{"rounds":[{}]`, mode: 0o600},
+			"proven":      {state: `{"rounds":[{}]`, mode: 0o600},
 		} {
 			t.Run(name, func(t *testing.T) {
 				f := newShpFx(t)
@@ -615,6 +616,9 @@ func TestRequestIntentRefusesAnswersContradictionsAndContinuesPendingQuestions(t
 					t.Fatal(err)
 				}
 				exit, err := f.shape(shapedRequest("Add an is-even helper."))
+				if strings.HasPrefix(name, "proven") {
+					exit, err = f.shape("```kogen-commit\nlab/change " + strings.Repeat("a", 40) + "\n```")
+				}
 				if exit == 0 || err == nil {
 					t.Fatalf("got exit %d, err %v; want the checkpoint refused", exit, err)
 				}
@@ -709,4 +713,28 @@ func TestModelIntentKeepsOneTimeProofsAndHistoryCheck(t *testing.T) {
 			t.Fatalf("model Intent undeclared historical file: exit %d, err %v", exit, err)
 		}
 	})
+}
+
+func TestARequestNamingAProvenCommitNeedsNoModel(t *testing.T) {
+	f := newShpFx(t)
+	block := "```kogen-commit\nlab/change " + strings.Repeat("a", 40) + "\n```"
+	if exit, err := f.shape("Apply the proven change to `.kogen/project.yaml`.\n\n" + block); exit != 0 || err != nil {
+		t.Fatalf("shape: %d %v\n%s", exit, err, f.Stderr)
+	}
+	text := f.read(project.IntentMDPath(shpSlug))
+	if !review.IsRequestIntent(text) || !strings.Contains(text, "\n"+block+"\n") || len(f.Prov.requests()) != 0 {
+		t.Fatalf("a model shaped it or the block changed:\n%s", text)
+	}
+}
+
+func TestAQuotedKogenCommitBlockNamesNoCommit(t *testing.T) {
+	block := "```kogen-commit\nlab/change " + strings.Repeat("a", 40) + "\n```\n"
+	for _, fence := range []string{"````", "~~~"} {
+		if namesProvenCommit(fence + "text\n" + block + fence + "\n") {
+			t.Fatal("a quoted block counted: " + fence)
+		}
+		if !namesProvenCommit(fence + "text\nx\n" + fence + "\n\n" + block) {
+			t.Fatal("a block after a fence did not count: " + fence)
+		}
+	}
 }

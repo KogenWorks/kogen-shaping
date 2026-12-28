@@ -441,6 +441,9 @@ func bindings() []binding {
 		bind(`a request permitting comments in `+quoted+` is shaped`, func(w *world, a []string) {
 			w.shape(request + "\n" + commentPermission(a[0]) + "\n")
 		}),
+		bind(`a request naming a proven commit is shaped`, func(w *world, _ []string) {
+			w.shape("Apply the change to `.kogen/project.yaml`.\n\n```kogen-commit\nlab/change " + strings.Repeat("a", 40) + "\n```\n")
+		}),
 		bind(`the card permits comments in `+quoted, func(w *world, a []string) {
 			w.contains("card", w.f.Stdout.String(), "Permitted comments\n  - "+commentPermission(a[0])+"\n")
 		}),
