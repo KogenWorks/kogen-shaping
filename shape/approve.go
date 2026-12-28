@@ -69,11 +69,6 @@ func approveExitCode(err error) int {
 }
 
 func approveRun(ctx context.Context, s *sys.Session, in ApproveInput) (exit int, err error) {
-	if stripped, changed := stripEnv(s.Env, requestIntentEnv); changed {
-		prev := s.Env
-		s.Env = stripped
-		defer func() { s.Env = prev }()
-	}
 	dir := in.Project
 	if dir == "" {
 		dir = s.Cwd

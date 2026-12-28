@@ -12,58 +12,94 @@ import (
 	"github.com/KogenAI/kogen-review/review"
 )
 
-func optInRequestIntent(f *shpFx, value string) {
-	var env []string
-	for _, kv := range f.Env {
-		if !strings.HasPrefix(kv, requestIntentEnv+"=") {
-			env = append(env, kv)
-		}
-	}
-	if value != "" {
-		env = append(env, requestIntentEnv+"="+value)
-	}
-	f.Env = env
-	f.newSession()
+func shapedRequest(lead string) string {
+	return lead + "\n\n## Problem\n\nThe helper is missing.\n\n## Need\n\nAdd it.\n\n## Acceptance\n\n- `calc.is_even(4)` returns true for four.\n"
 }
 
-func TestDefaultWithoutOptInUsesModelShape(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		set   bool
-		value string
-	}{
-		{name: "unset"},
-		{name: "empty", set: true, value: ""},
-		{name: "zero", set: true, value: "0"},
+var unshapedRequests = []string{
+	"Add an is-even helper.",
+	"fix the login bug",
+	"Make the dashboard faster.",
+	"The export button does nothing when I click it.",
+	"Users report that the CSV export drops the last row. It happens every time.",
+	"It would be nice to have dark mode.",
+	"Can we add a search box to the list page?",
+	"Please clean up the settings screen, it is confusing.",
+	"Login fails after the password reset.\n\nSteps: reset the password, sign in, see the error.\n\nExpected: the dashboard.",
+	"Add pagination to the items list, 50 per page, with next and previous links.",
+	"We want invoices in PDF.\n\n- with the logo\n- with the tax line\n- emailed to the customer",
+	"Rename `calc.add` to `calc.sum`.",
+	"## Problem\n\nThe report is wrong.",
+	"## Problem\n\nThe report is wrong.\n\n## Need\n\nMake it right.",
+	"## Acceptance\n\n1. `is_even(4)` returns true.",
+	"Add a helper.\n\n## Acceptance\n\n1. Even. Outcome: `is_even(4)` returns true.",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\nIt feels fast.",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n",
+	"## Problem\n\n## Need\n\n## Acceptance\n\n- `true` passes.",
+	"## Problem\n\nSlow.\n\n## Acceptance\n\n- `make check` passes.",
+	"## Need\n\nFast.\n\n## Acceptance\n\n- `make check` passes.",
+	"**Problem** slow. **Need** fast. **Acceptance** `make check` passes.",
+	"Problem: slow.\nNeed: fast.\nAcceptance: `make check` passes.",
+	"Use this template:\n\n```markdown\n## Problem\n\nwhat is wrong\n\n## Need\n\nwhat you want\n\n## Acceptance\n\n- `a command`\n```",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance criteria\n\n- it is fast",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\n- It feels fast.",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\nMake `login` work.",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\n- Make `login` work.",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\nMake the ` login page work well.",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\n```\n```",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\n~~~\n\n~~~",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\n---",
+	"## Problem\n\n---\n\n## Need\n\n***\n\n## Acceptance\n\n- The command `true` passes here.",
+	"## Problem\n\n### Detail\n\n## Need\n\n___\n\n## Acceptance\n\n- The command `true` passes here.",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\n### The page is fast enough",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\n- - - - - -",
+	"## Problem\n\nSlow.\n\n## Need\n\nFast.\n\n## Acceptance\n\nThe whole page should feel much faster.",
+	"Problem:\nSlow.\n\nNeed:\nFast.\n\nAcceptance:\n- It feels fast.",
+	"**Problem**\n\n**Need**\n\n**Acceptance**\n\n- The command `true` passes here.",
+	"    ## Problem\n\nSlow.\n\n    ## Need\n\nFast.\n\n    ## Acceptance\n\n- The command `true` passes here.",
+}
+
+func TestUnshapedRequestsAreNotShaped(t *testing.T) {
+	for _, request := range unshapedRequests {
+		if isShapedRequest(request) {
+			t.Errorf("classed shaped: %q", request)
+		}
+	}
+}
+
+func TestShapedRequestsAreShaped(t *testing.T) {
+	for _, request := range []string{
+		shapedRequest("Add an is-even helper."),
+		"# even-helper\n\n## Problem\n\nNone.\n\n## Need\n\nA helper.\n\n## Acceptance\n\n1. Calling it with four returns true.\n",
+		"## Problem\r\n\r\nNone.\r\n\r\n## Need\r\n\r\nA helper.\r\n\r\n## Acceptance\r\n\r\nRun:\r\n\r\n```sh\r\n# from the root\r\nmake check\r\n```\r\n",
+		"## Problem\n\nNone.\n\n## Need\n\n### Detail\n\nA helper.\n\n## Acceptance\n\n### Command\n\n`make check` passes from the root.\n\n## Unproven\n\n- none\n",
+		"   ## Problem ##\n\nNone.\n\n##\tNeed:\n\nA helper.\n\n  # Acceptance: #\n\n~~~sh\nmake check\n~~~\n",
+		"## Problem\n\nNone.\n\n## Need\n\nA helper.\n\n## Acceptance\n\nA test builds the program and reads\nwhat `make check` prints.\n",
+		"Problem:\nNone.\n\nNeed:\nA helper.\n\nAcceptance:\n- Calling it with four returns true.\n",
+		"**Problem**\nNone.\n\n**Need:**\nA helper.\n\n**Acceptance**:\n- Calling it with four returns true.\n",
+		"Problem\n\nNone.\n\nNeed\n\nA helper.\n\nAcceptance\n\n- Calling it with four returns true.\n",
+		"## Problem\n\nNone.\n\n## Need\n\nA helper.\n\n## Acceptance\n\n+ Calling it with four\n  returns true.\n",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		if !isShapedRequest(request) {
+			t.Errorf("classed unshaped: %q", request)
+		}
+	}
+}
+
+func TestUnshapedRequestIsShapedByModel(t *testing.T) {
+	for _, value := range []string{"", "0", "1", "yes"} {
+		t.Run("old variable="+value, func(t *testing.T) {
 			f := newShpFx(t, shpSubmit("c1", shpFiles()), shpAck("c2"))
-			optInRequestIntent(f, "")
-			if tc.set {
-				f.Env = append(f.Env, requestIntentEnv+"="+tc.value)
-				f.newSession()
-			}
+			f.Env = append(f.Env, "KOGEN_SHAPE_REQUEST_INTENT="+value)
+			f.newSession()
 			if exit, err := f.shape("Add an is-even helper."); exit != 0 || err != nil {
 				t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
 			}
-			if len(f.Prov.requests()) == 0 {
-				t.Fatal("default Shape bypassed the model")
+			if len(f.Prov.requests()) == 0 || isRequestIntentFile(f.Root, shpSlug) {
+				t.Fatal("an unshaped request was not shaped by the model")
 			}
-			if isRequestIntentFile(f.Root, shpSlug) {
-				t.Fatal("default Shape wrote a request Intent")
-			}
-		})
-	}
-	for _, bad := range []string{"yes", "true", " 1", "01", "2", "1\n"} {
-		t.Run("invalid="+bad, func(t *testing.T) {
-			f := newShpFx(t)
-			optInRequestIntent(f, bad)
-			exit, err := f.shape("Add an is-even helper.")
-			if e := approveWantError(t, err, "environment", "shape_request_intent", "", 3); exit != e.Exit {
-				t.Fatalf("exit %d, err %v", exit, err)
-			}
-			if len(f.Prov.requests()) != 0 || f.exists(project.IntentMDPath(shpSlug)) {
-				t.Fatal("invalid opt-in value called a model or wrote an Intent")
+			if !strings.Contains(f.Stderr.String(), "shaping with model") {
+				t.Fatalf("stderr does not say the model shapes:\n%s", f.Stderr)
 			}
 		})
 	}
@@ -71,8 +107,7 @@ func TestDefaultWithoutOptInUsesModelShape(t *testing.T) {
 
 func TestRequestIntentIsTheRequest(t *testing.T) {
 	f := newShpFx(t)
-	optInRequestIntent(f, "1")
-	if exit, err := f.shape("Add an is-even helper.\n\n## Request\n\nKeep add unchanged."); exit != 0 || err != nil {
+	if exit, err := f.shape(shapedRequest("Add an is-even helper.\n\n## Request\n\nKeep add unchanged.")); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v", exit, err)
 	}
 	text := f.read(project.IntentMDPath(shpSlug))
@@ -92,10 +127,9 @@ func TestRequestIntentIsTheRequest(t *testing.T) {
 func TestRequestIntentKeepsAnotherOrTrackedIntentAndRetiresStaleApproval(t *testing.T) {
 	t.Run("keeps model Intent", func(t *testing.T) {
 		f := newShpFx(t)
-		optInRequestIntent(f, "1")
 		const other = "# Kept\n\nSlug: " + shpSlug + "\n"
 		f.write(project.IntentMDPath(shpSlug), other)
-		exit, err := f.shape("Add an is-even helper.")
+		exit, err := f.shape(shapedRequest("Add an is-even helper."))
 		if e := approveWantError(t, err, "intent", "exists", "", 5); exit != e.Exit {
 			t.Fatalf("exit %d", exit)
 		}
@@ -105,15 +139,14 @@ func TestRequestIntentKeepsAnotherOrTrackedIntentAndRetiresStaleApproval(t *test
 	})
 	t.Run("keeps tracked request Intent", func(t *testing.T) {
 		f := newShpFx(t)
-		optInRequestIntent(f, "1")
-		if exit, err := f.shape("Original request."); exit != 0 || err != nil {
+		if exit, err := f.shape(shapedRequest("Original request.")); exit != 0 || err != nil {
 			t.Fatalf("initial shape: %d %v", exit, err)
 		}
 		before := f.read(project.IntentMDPath(shpSlug))
 		f.git("add", project.IntentMDPath(shpSlug))
 		f.git("commit", "-qm", "land request intent")
 		f.newSession()
-		exit, err := f.shape("Replacement request.")
+		exit, err := f.shape(shapedRequest("Replacement request."))
 		if e := approveWantError(t, err, "intent", "exists", "", 5); exit != e.Exit {
 			t.Fatalf("tracked overwrite: exit %d, err %v", exit, err)
 		}
@@ -123,8 +156,7 @@ func TestRequestIntentKeepsAnotherOrTrackedIntentAndRetiresStaleApproval(t *test
 	})
 	t.Run("replaces untracked request Intent and retires stale approval", func(t *testing.T) {
 		f := newShpFx(t)
-		optInRequestIntent(f, "1")
-		if exit, err := f.shape("First version."); exit != 0 || err != nil {
+		if exit, err := f.shape(shapedRequest("First version.")); exit != 0 || err != nil {
 			t.Fatalf("first shape: %d %v", exit, err)
 		}
 		cfg, err := project.LoadConfig(f.Root)
@@ -142,7 +174,7 @@ func TestRequestIntentKeepsAnotherOrTrackedIntentAndRetiresStaleApproval(t *test
 			t.Fatal("approval file missing after approve")
 		}
 		f.newSession()
-		if exit, err := f.shape("Second version."); exit != 0 || err != nil {
+		if exit, err := f.shape(shapedRequest("Second version.")); exit != 0 || err != nil {
 			t.Fatalf("second shape: %d %v", exit, err)
 		}
 		if f.exists(".kogen/local/approvals/" + shpSlug + ".json") {
@@ -156,8 +188,7 @@ func TestRequestIntentKeepsAnotherOrTrackedIntentAndRetiresStaleApproval(t *test
 
 func TestRequestIntentReviseAppendsCorrectionAndChecksHash(t *testing.T) {
 	f := newShpFx(t)
-	optInRequestIntent(f, "1")
-	if exit, err := f.shape("Add an is-even helper."); exit != 0 || err != nil {
+	if exit, err := f.shape(shapedRequest("Add an is-even helper.")); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v", exit, err)
 	}
 	cfg, err := project.LoadConfig(f.Root)
@@ -181,7 +212,6 @@ func TestRequestIntentReviseAppendsCorrectionAndChecksHash(t *testing.T) {
 		t.Fatalf("wrong revise hash changed intent.md:\n%s", got)
 	}
 
-	optInRequestIntent(f, "")
 	exit, err = Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: shpSlug, Revise: project.Hash(f.Root, baseline), Request: "Accept negative numbers.\n\n## Edge cases\n\nInclude zero."})
 	if exit != 0 || err != nil {
 		t.Fatalf("revise: %d %v", exit, err)
@@ -213,7 +243,6 @@ func TestReviseModelIntentRoutesToModelWithoutScreen(t *testing.T) {
 	if err := recordShapePass(f.Root, shpSlug, cfg, nil); err != nil {
 		t.Fatal(err)
 	}
-	optInRequestIntent(f.shpFx, "1")
 	exit, err := Shape(context.Background(), f.S, ShapeInput{
 		Project: f.Root, Slug: shpSlug, Revise: f.hash0, Request: "Keep the existing scenarios.",
 		Tools: fixtureTools(f.S), Client: f.Client,
@@ -239,7 +268,6 @@ func TestReviseModelIntentRoutesToModelWithoutScreen(t *testing.T) {
 
 func TestFreshRequestIntentClearsStaleShapingRecords(t *testing.T) {
 	f := newShpFx(t)
-	optInRequestIntent(f, "1")
 	f.write(".kogen/local/shaping/"+shpSlug+"/not-ready.json", `{"gate":"contract_review","problems":["old"]}`)
 	f.write(".kogen/local/shaping/"+shpSlug+"/passed.json", `{"sha256":"deadbeef"}`)
 	f.write(".kogen/local/shaping/"+shpSlug+"/state.json", `{"slug":"`+shpSlug+`"}`)
@@ -247,7 +275,7 @@ func TestFreshRequestIntentClearsStaleShapingRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.write(".kogen/local/shaping/"+shpSlug+"/questions.json", `[{"question":"old?"}]`)
-	if exit, err := f.shape("Add a helper."); exit != 0 || err != nil {
+	if exit, err := f.shape(shapedRequest("Add a helper.")); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v", exit, err)
 	}
 	if f.exists(".kogen/local/shaping/" + shpSlug) {
@@ -269,8 +297,7 @@ func TestFreshRequestIntentClearsStaleShapingRecords(t *testing.T) {
 
 func TestReviseRequestIntentKeepsExistingApproval(t *testing.T) {
 	f := newShpFx(t)
-	optInRequestIntent(f, "1")
-	if exit, err := f.shape("Add a helper."); exit != 0 || err != nil {
+	if exit, err := f.shape(shapedRequest("Add a helper.")); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v", exit, err)
 	}
 	cfg, err := project.LoadConfig(f.Root)
@@ -299,7 +326,6 @@ func TestReviseRequestIntentKeepsExistingApproval(t *testing.T) {
 
 func TestDemoteHeadingsPreservesFencedCodeAndDemotesIndentedHeadings(t *testing.T) {
 	f := newShpFx(t)
-	optInRequestIntent(f, "1")
 	req := strings.Join([]string{
 		"Add a parser helper.",
 		"",
@@ -327,7 +353,7 @@ func TestDemoteHeadingsPreservesFencedCodeAndDemotesIndentedHeadings(t *testing.
 		"- Quoted invalid proof",
 		"```",
 	}, "\n")
-	if exit, err := f.shape(req); exit != 0 || err != nil {
+	if exit, err := f.shape(shapedRequest(req)); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v", exit, err)
 	}
 	text := f.read(project.IntentMDPath(shpSlug))
@@ -352,9 +378,9 @@ func TestDemoteHeadingsPreservesFencedCodeAndDemotesIndentedHeadings(t *testing.
 func TestScreenScriptUsesModelShapeAndApproveSurvivesClearedCitedDir(t *testing.T) {
 	t.Run("executable screen script without cited pictures runs model Shape", func(t *testing.T) {
 		f := newPictureFx(t, 0o755, false)
-		optInRequestIntent(f.shpFx, "1")
 		f.setFeatureReport("report", pictureFeature, "FAILED", 1)
-		x, _, _ := f.submit(pictureFiles(pictureFeature, "- none"))
+		x := pictureExec(t, pictureFiles(pictureFeature, "- none"))
+		_, _ = f.shapeWith(x, shapedRequest("The task screen shows the title of each task."))
 		if len(x.starts) == 0 {
 			t.Fatalf("screen project without cited dir bypassed model Shape\n%s", f.Stderr)
 		}
@@ -368,8 +394,7 @@ func TestRequestTitleJoinerSlugAndWhitespaceRequest(t *testing.T) {
 	longFirst := "Implement the very long feature description that definitely exceeds fifty characters in total length."
 	for _, slug := range []string{"from-the", "without"} {
 		f := newShpFx(t)
-		optInRequestIntent(f, "1")
-		exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: slug, Request: longFirst})
+		exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: slug, Request: shapedRequest(longFirst)})
 		if exit != 0 || err != nil {
 			t.Fatalf("shape %s: %d %v", slug, exit, err)
 		}
@@ -386,7 +411,6 @@ func TestRequestTitleJoinerSlugAndWhitespaceRequest(t *testing.T) {
 		}
 	}
 	f := newShpFx(t)
-	optInRequestIntent(f, "1")
 	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: "blank-req", Request: "  \n\t  "})
 	if e := approveWantError(t, err, "request", "empty", "", 2); exit != e.Exit {
 		t.Fatalf("whitespace request: exit %d, err %v", exit, err)
@@ -398,8 +422,7 @@ func TestRequestTitleJoinerSlugAndWhitespaceRequest(t *testing.T) {
 
 func TestApprovedRequestIntentRecordsValidPackageFacts(t *testing.T) {
 	f := newShpFx(t)
-	optInRequestIntent(f, "1")
-	if exit, err := f.shape("Add a helper."); exit != 0 || err != nil {
+	if exit, err := f.shape(shapedRequest("Add a helper.")); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v", exit, err)
 	}
 	checkFacts := func(stage string) {
@@ -524,8 +547,7 @@ func TestRequestIntentFallsThroughToModelForProtectedPaths(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			optInRequestIntent(f, "1")
-			if exit, err := f.shape(tc.request); exit != 5 || err != nil {
+			if exit, err := f.shape(shapedRequest(tc.request)); exit != 5 || err != nil {
 				t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
 			}
 			if len(f.Prov.requests()) == 0 {
@@ -546,9 +568,8 @@ func TestRequestIntentIgnoresNonMatchingPathSubstrings(t *testing.T) {
 	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\nprotect: [calc.js, 'vendor/']\n")
 	f.git("add", "-A")
 	f.git("commit", "-qm", "protect")
-	optInRequestIntent(f, "1")
 	req := "Handle **a**, *in*, **web/page.txt**, **edit web/page.txt**., `mycalc.js`, `calc.js.bak`, `my_calc.js`, `project.yaml.example`, `not_project.yaml`, `vendor`, `.kogen/intents/unknown/intent.md`, `features/steps/unrelated_helper.js`, user@example.invalid, @alice and `@deprecated` without failing."
-	if exit, err := f.shape(req); exit != 0 || err != nil {
+	if exit, err := f.shape(shapedRequest(req)); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
 	}
 	if len(f.Prov.requests()) != 0 || !isRequestIntentFile(f.Root, shpSlug) {
@@ -559,7 +580,6 @@ func TestRequestIntentIgnoresNonMatchingPathSubstrings(t *testing.T) {
 func TestRequestIntentRefusesAnswersContradictionsAndContinuesPendingQuestions(t *testing.T) {
 	for _, request := range []string{"1: a\n2: keep the old name\n", "all: recommended\n"} {
 		f := newShpFx(t)
-		optInRequestIntent(f, "1")
 		exit, err := f.shape(request)
 		if e := approveWantError(t, err, "request", "answers_file", "", 2); exit != e.Exit {
 			t.Fatalf("%q: exit %d, err %v", request, exit, err)
@@ -570,8 +590,7 @@ func TestRequestIntentRefusesAnswersContradictionsAndContinuesPendingQuestions(t
 	}
 	t.Run("contradiction refused as request/needs_rewrite", func(t *testing.T) {
 		f := newShpFx(t)
-		optInRequestIntent(f, "1")
-		req := "Add a helper.\n\n## Acceptance\n1. First case. Outcome: is_even(4) returns true.\n2. Second case. Outcome: is_even(4) returns true.\n"
+		req := "Add a helper.\n\n## Problem\n\nNone.\n\n## Need\n\nA helper.\n\n## Acceptance\n1. First case. Outcome: is_even(4) returns true.\n2. Second case. Outcome: is_even(4) returns true.\n"
 		exit, err := f.shape(req)
 		if e := approveWantError(t, err, "request", "needs_rewrite", "", 1); exit != e.Exit {
 			t.Fatalf("contradiction: exit %d, err %v", exit, err)
@@ -590,13 +609,12 @@ func TestRequestIntentRefusesAnswersContradictionsAndContinuesPendingQuestions(t
 		} {
 			t.Run(name, func(t *testing.T) {
 				f := newShpFx(t)
-				optInRequestIntent(f, "1")
 				rel := ".kogen/local/shaping/" + shpSlug + "/state.json"
 				f.write(rel, tc.state)
 				if err := os.Chmod(filepath.Join(f.Root, rel), tc.mode); err != nil {
 					t.Fatal(err)
 				}
-				exit, err := f.shape("Add an is-even helper.")
+				exit, err := f.shape(shapedRequest("Add an is-even helper."))
 				if exit == 0 || err == nil {
 					t.Fatalf("got exit %d, err %v; want the checkpoint refused", exit, err)
 				}
@@ -611,7 +629,6 @@ func TestRequestIntentRefusesAnswersContradictionsAndContinuesPendingQuestions(t
 			shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("How should non-integers behave?", "raise TypeError", "return false")}}), shpUI(1),
 			shpSubmit("c1", shpFilesWithDecisions("- Non-integers raise TypeError. (source: answer 1)")), shpAck("c2"),
 		)
-		optInRequestIntent(f, "1")
 		if exit, err := f.shape("Wire this into .kogen/project.yaml and add is-even."); exit != 5 || err != nil {
 			t.Fatalf("first shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
 		}
@@ -632,8 +649,7 @@ func TestReviseRequestIntentRefusesProtectedFile(t *testing.T) {
 	f.write("features/steps/old-work__driver/main.go", "package main\nfunc main() {}\n")
 	f.git("add", "-A")
 	f.git("commit", "-qm", "earlier intent")
-	optInRequestIntent(f, "1")
-	if exit, err := f.shape("Add an is-even helper."); exit != 0 || err != nil {
+	if exit, err := f.shape(shapedRequest("Add an is-even helper.")); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v", exit, err)
 	}
 	cfg, err := project.LoadConfig(f.Root)
@@ -691,55 +707,6 @@ func TestModelIntentKeepsOneTimeProofsAndHistoryCheck(t *testing.T) {
 		exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)})
 		if e := approveWantError(t, err, "intent", "protected_changes", "", 1); exit != e.Exit || !strings.Contains(e.Detail, "features/steps/old-work__steps.js") {
 			t.Fatalf("model Intent undeclared historical file: exit %d, err %v", exit, err)
-		}
-	})
-}
-
-func TestRequestIntentEnvNotPassedToProjectCommands(t *testing.T) {
-	t.Run("shape model fallthrough", func(t *testing.T) {
-		f := newShpFx(t,
-			shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("Keep?", "yes", "no")}}),
-			shpUI(1),
-		)
-		seen := filepath.Join(f.Aux, "env-seen.txt")
-		f.write(".kogen/project.yaml", "version: 1\ncommands:\n  setup: ['echo setup:$KOGEN_SHAPE_REQUEST_INTENT >> "+seen+"']\n  checks: [{name: unit, run: 'echo check:$KOGEN_SHAPE_REQUEST_INTENT >> "+seen+"'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n")
-		f.git("add", "-A")
-		f.git("commit", "-qm", "record env")
-		optInRequestIntent(f, "1")
-		if exit, err := f.shape("Update .kogen/project.yaml."); exit != 5 || err != nil {
-			t.Fatalf("shape fallthrough: %d %v\nstderr:\n%s", exit, err, f.Stderr)
-		}
-		b, err := os.ReadFile(seen)
-		if err != nil {
-			t.Fatalf("setup did not run: %v", err)
-		}
-		if strings.Contains(string(b), "1") {
-			t.Fatalf("project command saw KOGEN_SHAPE_REQUEST_INTENT=1:\n%s", string(b))
-		}
-		if f.S.Getenv(requestIntentEnv) != "1" {
-			t.Fatalf("session env was not restored after Shape: got %q", f.S.Getenv(requestIntentEnv))
-		}
-	})
-	t.Run("approve readiness commands", func(t *testing.T) {
-		f := newShpFx(t)
-		seen := filepath.Join(f.Aux, "approve-env-seen.txt")
-		f.write(".kogen/project.yaml", "version: 1\ncommands:\n  setup: ['echo setup:$KOGEN_SHAPE_REQUEST_INTENT >> "+seen+"']\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: 'echo accept:$KOGEN_SHAPE_REQUEST_INTENT >> "+seen+"', steps_dir: features/steps}\n")
-		f.git("add", "-A")
-		f.git("commit", "-qm", "record approve env")
-		f.write(project.IntentMDPath(shpSlug), shpScopedIntentMD)
-		f.write(project.FeaturePath(shpSlug), shpFeature)
-		f.write("features/steps/is-even__steps.js", shpSteps)
-		optInRequestIntent(f, "1")
-		exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)})
-		b, readErr := os.ReadFile(seen)
-		if readErr != nil {
-			t.Fatalf("approve command did not run (exit %d, err %v): %v", exit, err, readErr)
-		}
-		if !strings.Contains(string(b), "setup:") || strings.Contains(string(b), "1") {
-			t.Fatalf("unexpected approve command env output:\n%s", string(b))
-		}
-		if f.S.Getenv(requestIntentEnv) != "1" {
-			t.Fatalf("session env was not restored after Approve: got %q", f.S.Getenv(requestIntentEnv))
 		}
 	})
 }

@@ -48,7 +48,7 @@ type approveFx struct {
 func approveTestEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, requestIntentEnv+"=") {
+		if !strings.HasPrefix(kv, "GIT_") {
 			env = append(env, kv)
 		}
 	}

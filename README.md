@@ -1,6 +1,6 @@
 # kogen-shaping
 
-Kogen uses Shape to prepare an Intent, answer pending questions and revise an exact ready package. With `KOGEN_SHAPE_REQUEST_INTENT=1` in a project without an executable `scripts/screen` and with no pending questions, Shape writes a request that names no protected or earlier-Intent path directly as the Intent without a model; requests naming a protected or earlier-Intent path fall through to the model, and Shape does not pass `KOGEN_SHAPE_REQUEST_INTENT` on to project commands. Approval remains a separate action.
+Kogen uses Shape to prepare an Intent, answer pending questions and revise an exact ready package. A request is already shaped when it has Problem, Need and Acceptance sections (a heading, or a line holding only the name, plain or bold), none of them empty (a subheading or divider alone is empty), and the Acceptance section holds a non-empty fenced code block, a list item of five or more words, or a paragraph of five or more words that names something in backticks. In a project without an executable `scripts/screen` and with no pending questions, Shape writes a shaped request that names no protected or earlier-Intent path directly as the Intent, without a model. Every other request is shaped by the model in the same run. Approval remains a separate action.
 
 It is a component of [Kogen](https://github.com/KogenWorks/kogen), which pins an exact version of it and assembles the `kogen` program.
 

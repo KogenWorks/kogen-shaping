@@ -148,7 +148,7 @@ func TestCommandEvidenceManifest(t *testing.T) {
 	}
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "KOGEN_PROVIDER_URL=") && !strings.HasPrefix(kv, "KOGEN_ACCEPTANCE_") && !strings.HasPrefix(kv, "KOGEN_SHAPE_REQUEST_INTENT=") {
+		if !strings.HasPrefix(kv, "KOGEN_PROVIDER_URL=") && !strings.HasPrefix(kv, "KOGEN_ACCEPTANCE_") {
 			env = append(env, kv)
 		}
 	}
@@ -205,7 +205,7 @@ func TestCommandEvidenceManifest(t *testing.T) {
 	}
 }
 
-func TestCommandRequestIntentOptIn(t *testing.T) {
+func TestCommandShapesByRequest(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "kogen-shape")
 	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, out)
@@ -232,19 +232,10 @@ func TestCommandRequestIntentOptIn(t *testing.T) {
 	git("init", "-q")
 	git("add", "-A")
 	git("commit", "-qm", "start")
-	baseEnv := func(extra ...string) []string {
-		var env []string
-		for _, kv := range os.Environ() {
-			if !strings.HasPrefix(kv, "KOGEN_SHAPE_REQUEST_INTENT=") {
-				env = append(env, kv)
-			}
-		}
-		return append(append(env, "HOME="+home), extra...)
-	}
 	runShape := func(slug, req string, extraEnv ...string) (int, result, string) {
 		cmd := exec.Command(binary, "--project", project, "--slug", slug, "--request", "-")
 		cmd.Stdin = strings.NewReader(req)
-		cmd.Env = baseEnv(extraEnv...)
+		cmd.Env = append(append(os.Environ(), "HOME="+home), extraEnv...)
 		var out, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &stderr
 		code := 0
@@ -262,29 +253,25 @@ func TestCommandRequestIntentOptIn(t *testing.T) {
 		return code, doc, stderr.String()
 	}
 
-	code, doc, _ := runShape("default-req", "Add a helper function.\n")
-	if code != 4 || doc.ExitCode != 4 || doc.Intent != nil {
-		t.Fatalf("default without opt-in should require login (exit 4), got %d %+v", code, doc)
-	}
-	if _, err := os.Stat(filepath.Join(project, ".kogen/intents/default-req/intent.md")); !os.IsNotExist(err) {
-		t.Fatal("default without opt-in wrote intent.md")
-	}
-
-	code, doc, _ = runShape("bad-env", "Add a helper function.\n", "KOGEN_SHAPE_REQUEST_INTENT=yes")
-	if code != 3 || doc.ExitCode != 3 || doc.Intent != nil || doc.Error == nil || !strings.Contains(*doc.Error, "shape_request_intent") {
-		t.Fatalf("invalid opt-in should exit 3, got %d %+v", code, doc)
-	}
-
-	code, doc, stderr := runShape("protected-req", "Wire a check into .kogen/project.yaml.\n", "KOGEN_SHAPE_REQUEST_INTENT=1")
+	const shaped = "## Problem\n\nNo helper.\n\n## Need\n\nAdd it.\n\n## Acceptance\n\n- The command `true` passes here.\n"
+	code, doc, stderr := runShape("unshaped-req", "Add a helper function.\n")
 	if code != 4 || doc.ExitCode != 4 || doc.Intent != nil || !strings.Contains(stderr, "shaping with model") {
+		t.Fatalf("an unshaped request should go to the model (exit 4 without login), got %d %+v\nstderr: %s", code, doc, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(project, ".kogen/intents/unshaped-req/intent.md")); !os.IsNotExist(err) {
+		t.Fatal("an unshaped request wrote intent.md")
+	}
+
+	code, doc, stderr = runShape("protected-req", shaped+"\nWire a check into .kogen/project.yaml.\n")
+	if code != 4 || doc.ExitCode != 4 || doc.Intent != nil || !strings.Contains(stderr, "names protected path") {
 		t.Fatalf("protected request should fall through to model (exit 4 without login), got %d %+v\nstderr: %s", code, doc, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(project, ".kogen/intents/protected-req/intent.md")); !os.IsNotExist(err) {
 		t.Fatal("protected request wrote intent.md")
 	}
 
-	code, doc, stderr = runShape("demo-req", "Add a helper function.\n", "KOGEN_SHAPE_REQUEST_INTENT=1")
-	if code != 0 || doc.ExitCode != 0 || doc.Intent == nil || !strings.Contains(doc.Intent.Content, "\n## Request\n\nAdd a helper function.\n") {
-		t.Fatalf("opted-in ordinary request: %d %+v\nstderr: %s", code, doc, stderr)
+	code, doc, stderr = runShape("shaped-req", shaped, "KOGEN_SHAPE_REQUEST_INTENT=yes")
+	if code != 0 || doc.ExitCode != 0 || doc.Intent == nil || !strings.Contains(doc.Intent.Content, "\n## Request\n\n### Problem\n") {
+		t.Fatalf("shaped request: %d %+v\nstderr: %s", code, doc, stderr)
 	}
 }

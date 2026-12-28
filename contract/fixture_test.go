@@ -49,7 +49,7 @@ const providerURL = "http://127.0.0.1:9"
 func processEnv(extra ...string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "GIT_") && !strings.HasPrefix(kv, "KOGEN_SHAPE_REQUEST_INTENT=") {
+		if !strings.HasPrefix(kv, "GIT_") {
 			env = append(env, kv)
 		}
 	}

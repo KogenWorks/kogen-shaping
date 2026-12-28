@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	requestIntentEnv = "KOGEN_SHAPE_REQUEST_INTENT"
 	requestModelLine = "Model: not applicable — the request is the whole contract"
 	requestSection   = "## Request"
 )
@@ -27,36 +26,120 @@ var trailingJoiners = map[string]bool{"a": true, "an": true, "the": true, "of": 
 	"over": true, "under": true, "between": true, "through": true, "without": true, "within": true, "against": true, "nor": true,
 	"so": true, "yet": true, "if": true, "while": true, "because": true}
 
-func requestIntentFromEnv(getenv func(string) string) (bool, error) {
-	switch getenv(requestIntentEnv) {
-	case "", "0":
-		return false, nil
-	case "1":
-		return true, nil
-	default:
-		return false, sys.Fail("environment", "shape_request_intent", requestIntentEnv+" must be 0 or 1", 3)
+const shapedCheckWords = 5
+
+func shapedHeading(line string) (int, string, bool) {
+	s := strings.TrimLeft(line, " ")
+	rest := strings.TrimLeft(s, "#")
+	level := len(s) - len(rest)
+	if len(line)-len(s) > 3 || level == 0 || level > 6 || rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return 0, "", false
 	}
+	name := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(rest), "#"))
+	return level, strings.ToLower(strings.TrimSpace(strings.TrimSuffix(name, ":"))), true
 }
 
-func stripEnv(env []string, key string) ([]string, bool) {
-	prefix := key + "="
-	changed := false
-	for _, kv := range env {
-		if strings.HasPrefix(kv, prefix) {
-			changed = true
-			break
+func shapedLabel(line string) (string, bool) {
+	s := strings.TrimLeft(line, " ")
+	if len(line)-len(s) > 3 {
+		return "", false
+	}
+	s = strings.TrimSuffix(strings.TrimSpace(s), ":")
+	if len(s) > 4 && strings.HasPrefix(s, "**") && strings.HasSuffix(s, "**") {
+		s = strings.TrimSuffix(s[2:len(s)-2], ":")
+	}
+	name := strings.ToLower(s)
+	return name, name == "problem" || name == "need" || name == "acceptance"
+}
+
+func isDivider(line string) bool {
+	s := strings.Join(strings.Fields(line), "")
+	return len(s) >= 3 && strings.ContainsAny(s[:1], "-*_") && strings.Trim(s, s[:1]) == ""
+}
+
+func listItemText(line string) (string, bool) {
+	s := strings.TrimLeft(line, " \t")
+	end := strings.IndexAny(s, " \t")
+	if end < 1 {
+		return "", false
+	}
+	marker, text := s[:end], s[end+1:]
+	if marker == "-" || marker == "*" || marker == "+" {
+		return text, true
+	}
+	number := marker[:len(marker)-1]
+	ordered := number != "" && strings.Trim(number, "0123456789") == "" && strings.ContainsAny(marker[end-1:], ".)")
+	return text, ordered
+}
+
+func isCheckText(text string, listItem bool) bool {
+	words := 0
+	for _, word := range strings.Fields(text) {
+		if hasAlphaNum(word) {
+			words++
 		}
 	}
-	if !changed {
-		return env, false
+	if words < shapedCheckWords {
+		return false
 	}
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		if !strings.HasPrefix(kv, prefix) {
-			out = append(out, kv)
+	parts := strings.SplitN(text, "`", 3)
+	return listItem || len(parts) == 3 && strings.TrimSpace(parts[1]) != ""
+}
+
+func isShapedRequest(request string) bool {
+	filled := map[string]bool{}
+	checks := false
+	section, fence, block := "", "", ""
+	listItem := false
+	endBlock := func() {
+		if section == "acceptance" && isCheckText(block, listItem) {
+			checks = true
+		}
+		block, listItem = "", false
+	}
+	for _, line := range strings.Split(request, "\n") {
+		line = strings.TrimRight(line, "\r")
+		blank := strings.TrimSpace(line) == ""
+		if fence != "" {
+			if closesFence(line, fence) {
+				fence = ""
+			} else if !blank {
+				filled[section] = true
+				checks = checks || section == "acceptance"
+			}
+			continue
+		}
+		if marker, ok := fenceMarker(line); ok {
+			endBlock()
+			fence = marker
+			continue
+		}
+		if level, name, ok := shapedHeading(line); ok {
+			endBlock()
+			if level <= 2 {
+				section = name
+			}
+			continue
+		}
+		if name, ok := shapedLabel(line); ok {
+			endBlock()
+			section = name
+			continue
+		}
+		if blank || isDivider(line) {
+			endBlock()
+			continue
+		}
+		filled[section] = true
+		if text, ok := listItemText(line); ok {
+			endBlock()
+			block, listItem = text, true
+		} else {
+			block += " " + line
 		}
 	}
-	return out, true
+	endBlock()
+	return filled["problem"] && filled["need"] && checks
 }
 
 // A checkpoint that cannot be read counts as live: the model route refuses it, and a request
@@ -80,6 +163,10 @@ func canWriteRequestIntent(s *sys.Session, repo *git.Repo, root, slug, request s
 	}
 	if strings.TrimSpace(request) == "" || answersOnly(request) {
 		return true, nil
+	}
+	if !isShapedRequest(request) {
+		s.Progress("kogen: request has no filled Problem, Need and Acceptance sections with a check; shaping with model")
+		return false, nil
 	}
 	matched, err := matchedProtectedPaths(repo, root, slug, cfg, request)
 	if err != nil {

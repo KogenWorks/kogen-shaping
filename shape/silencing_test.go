@@ -488,8 +488,7 @@ func TestCommentPermissionsInShapeAndApprove(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				f := newShpFx(t)
-				optInRequestIntent(f, "1")
-				exit, err := f.shape(tc.request)
+				exit, err := f.shape(shapedRequest(tc.request))
 				e := approveWantError(t, err, "request", "needs_rewrite", "", 1)
 				if exit != e.Exit {
 					t.Fatalf("request-intent shape: exit=%d err=%v", exit, err)
@@ -504,8 +503,7 @@ func TestCommentPermissionsInShapeAndApprove(t *testing.T) {
 
 	t.Run("malformed comment permission in request-intent intent.md is refused at approve", func(t *testing.T) {
 		f := newShpFx(t)
-		optInRequestIntent(f, "1")
-		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.\n" + commentPerm + "\n")
+		exit, err := f.shape(shapedRequest("Add a @doc to parse/1 in lib/a.ex.\n" + commentPerm))
 		if exit != 0 || err != nil {
 			t.Fatalf("request-intent shape: exit=%d err=%v", exit, err)
 		}
@@ -532,8 +530,7 @@ func TestCommentPermissionsInShapeAndApprove(t *testing.T) {
 
 	t.Run("valid comment permission in request-intent shows on approval card", func(t *testing.T) {
 		f := newShpFx(t)
-		optInRequestIntent(f, "1")
-		exit, err := f.shape("Add a @doc to parse/1 in lib/a.ex.\n" + commentPerm + "\n")
+		exit, err := f.shape(shapedRequest("Add a @doc to parse/1 in lib/a.ex.\n" + commentPerm))
 		if exit != 0 || err != nil {
 			t.Fatalf("request-intent shape: exit=%d err=%v", exit, err)
 		}

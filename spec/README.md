@@ -7,6 +7,6 @@
 - `model/` holds the Quint model of approval and its recorded traces, which `@MOD-1` replays.
 - `*_test.go`, tagged `spec`, binds the steps. A step without a binding, a binding without a step, a scenario without `Then` and a promise without a scenario fail the run.
 
-Not covered: the successful JSON result of `kogen-shape` (it needs a model provider over the network), external executors, revisions that change more than `intent.md`, `KOGEN_SHAPE_REQUEST_INTENT`, and the contents of prompts. The unit and contract tests own those.
+Not covered: the successful JSON result of `kogen-shape` (it needs a model provider over the network), external executors, revisions that change more than `intent.md`, requests that are already shaped, and the contents of prompts. The unit and contract tests own those.
 
 Messages are matched only where a scenario quotes them.
