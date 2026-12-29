@@ -1200,6 +1200,47 @@ func bindings() []binding {
 		bind(`an uncommitted file in another Intent folder`, func(w *world, _ []string) {
 			w.f.write(".kogen/intents/other-intent/note.txt", "in-progress\n")
 		}),
+		bind(`valid provided files are modified and untracked`, func(w *world, _ []string) {
+			trackedContent := "provided-tracked\n"
+			untrackedContent := "provided-untracked\n"
+			w.f.write("README.md", trackedContent)
+			w.f.write("provided/new.txt", untrackedContent)
+			b, err := json.Marshal(map[string]string{
+				"README.md":        shape.ContentHash([]byte(trackedContent)),
+				"provided/new.txt": shape.ContentHash([]byte(untrackedContent)),
+			})
+			if err != nil {
+				w.t.Fatal(err)
+			}
+			w.f.write(".git/kogen-provided/"+slug+".json", string(b))
+		}),
+		bind(`an invalid provided files list is written`, func(w *world, _ []string) {
+			w.f.write(".git/kogen-provided/"+slug+".json", "{broken")
+		}),
+		bind(`a null provided files list is written`, func(w *world, _ []string) {
+			w.f.write(".git/kogen-provided/"+slug+".json", "null")
+		}),
+		bind(`a provided files list with an unsafe path is written`, func(w *world, _ []string) {
+			w.f.write(".git/kogen-provided/"+slug+".json", fmt.Sprintf(`{"../escape.txt":%q}`, shape.ContentHash([]byte("x"))))
+		}),
+		bind(`a provided files list with a missing file is written`, func(w *world, _ []string) {
+			w.f.write(".git/kogen-provided/"+slug+".json", fmt.Sprintf(`{"missing.txt":%q}`, shape.ContentHash([]byte("x"))))
+		}),
+		bind(`a provided files list with a mismatched digest is written`, func(w *world, _ []string) {
+			content := "actual\n"
+			w.f.write("provided.txt", content)
+			w.f.write(".git/kogen-provided/"+slug+".json", fmt.Sprintf(`{"provided.txt":%q}`, shape.ContentHash([]byte("expected\n"))))
+		}),
+		bind(`a provided files list with a symlinked file is written`, func(w *world, _ []string) {
+			content := "target\n"
+			w.f.write("target.txt", content)
+			link := filepath.Join(w.f.Root, "provided-link.txt")
+			os.Remove(link)
+			if err := os.Symlink("target.txt", link); err != nil {
+				w.t.Fatal(err)
+			}
+			w.f.write(".git/kogen-provided/"+slug+".json", fmt.Sprintf(`{"provided-link.txt":%q}`, shape.ContentHash([]byte(content))))
+		}),
 		bind(`a corrupt approval file`, func(w *world, _ []string) {
 			w.f.write(".kogen/local/approvals/is-even.json", "{not-json")
 		}),

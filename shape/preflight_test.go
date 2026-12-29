@@ -329,3 +329,176 @@ func TestPreflightObservesWithoutRunningGitHooksOrWriting(t *testing.T) {
 }
 
 type sysErrorView struct{ class, reason, detail string }
+
+func writeFileAbs(t *testing.T, p, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f *approveFx) writeProvidedJSON(slug, body string) {
+	f.t.Helper()
+	gitDir, err := f.Repo.GitDir()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	writeFileAbs(f.t, filepath.Join(gitDir, "kogen-provided", slug+".json"), body)
+}
+
+func (f *approveFx) writeProvidedMap(slug string, files map[string]string) {
+	f.t.Helper()
+	b, err := json.Marshal(files)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.writeProvidedJSON(slug, string(b))
+}
+
+func TestPreflightAcceptsValidProvidedFiles(t *testing.T) {
+	parallel(t)
+	f := newApproveFx(t)
+	f.approved()
+	tracked := "provided tracked change\n"
+	untracked := "provided untracked file\n"
+	f.write("app.txt", tracked)
+	f.write("provided/new.txt", untracked)
+	f.writeProvidedMap(approveSlug, map[string]string{
+		"app.txt":          ContentHash([]byte(tracked)),
+		"provided/new.txt": ContentHash([]byte(untracked)),
+	})
+	index := f.read(".git/index")
+
+	exit, text := f.preflight(approveSlug, false)
+	if exit != 0 || !strings.Contains(text, "  cleanliness: passed\n") || !strings.Contains(text, "ready (observations only)") {
+		t.Fatalf("exit %d, text:\n%s", exit, text)
+	}
+	exit, doc := f.preflightJSON(approveSlug)
+	if exit != 0 || doc["data"].(map[string]any)["ready"] != true || preflightChecks(t, doc)["cleanliness"] != "passed" {
+		t.Fatalf("exit %d, JSON %v", exit, doc)
+	}
+	if f.read(".git/index") != index {
+		t.Fatal("preflight modified the git index")
+	}
+	if f.read("app.txt") != tracked || f.read("provided/new.txt") != untracked {
+		t.Fatal("preflight modified provided files")
+	}
+
+	f.write("stray.txt", "unlisted\n")
+	exit, doc = f.preflightJSON(approveSlug)
+	bl := preflightBlockers(doc)
+	if exit != 1 || len(bl) != 1 || bl[0]["class"] != "environment" || bl[0]["reason"] != "dirty_tree" ||
+		!reflect.DeepEqual(bl[0]["paths"], []any{"stray.txt"}) {
+		t.Fatalf("with stray file: exit %d, %v", exit, doc)
+	}
+}
+
+func TestPreflightRejectsInvalidProvidedFiles(t *testing.T) {
+	parallel(t)
+	sampleSum := ContentHash([]byte("sample\n"))
+	cases := []struct {
+		name  string
+		setup func(f *approveFx)
+	}{
+		{"malformed json", func(f *approveFx) { f.writeProvidedJSON(approveSlug, "{broken") }},
+		{"null json", func(f *approveFx) { f.writeProvidedJSON(approveSlug, "null") }},
+		{"array json", func(f *approveFx) { f.writeProvidedJSON(approveSlug, "[]") }},
+		{"non-string digest", func(f *approveFx) { f.writeProvidedJSON(approveSlug, `{"sample.txt":123}`) }},
+		{"null digest", func(f *approveFx) { f.writeProvidedJSON(approveSlug, `{"sample.txt":null}`) }},
+		{"short digest", func(f *approveFx) {
+			f.write("sample.txt", "sample\n")
+			f.writeProvidedMap(approveSlug, map[string]string{"sample.txt": sampleSum[:63]})
+		}},
+		{"uppercase digest", func(f *approveFx) {
+			f.write("sample.txt", "sample\n")
+			f.writeProvidedMap(approveSlug, map[string]string{"sample.txt": strings.ToUpper(sampleSum)})
+		}},
+		{"non-hex digest", func(f *approveFx) {
+			f.write("sample.txt", "sample\n")
+			f.writeProvidedMap(approveSlug, map[string]string{"sample.txt": strings.Repeat("z", 64)})
+		}},
+		{"parent traversal", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"../outside.txt": sampleSum}) }},
+		{"nested traversal", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"sub/../sample.txt": sampleSum}) }},
+		{"dot path", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{".": sampleSum}) }},
+		{"leading dot slash", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"./sample.txt": sampleSum}) }},
+		{"double slash", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"sub//sample.txt": sampleSum}) }},
+		{"absolute path", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"/etc/passwd": sampleSum}) }},
+		{"backslash path", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{`sub\sample.txt`: sampleSum}) }},
+		{"control char path", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"bad\nname.txt": sampleSum}) }},
+		{"nul char path", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"bad\x00name.txt": sampleSum}) }},
+		{"git segment", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{".git/config": sampleSum}) }},
+		{"git segment upper", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"sub/.GIT/x": sampleSum}) }},
+		{"kogen segment", func(f *approveFx) {
+			f.writeProvidedMap(approveSlug, map[string]string{".kogen/project.yaml": sampleSum})
+		}},
+		{"kogen segment upper", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"sub/.KoGeN/x": sampleSum}) }},
+		{"missing file", func(f *approveFx) { f.writeProvidedMap(approveSlug, map[string]string{"missing.txt": sampleSum}) }},
+		{"mismatched digest", func(f *approveFx) {
+			f.write("sample.txt", "changed\n")
+			f.writeProvidedMap(approveSlug, map[string]string{"sample.txt": sampleSum})
+		}},
+		{"directory leaf", func(f *approveFx) {
+			if err := os.MkdirAll(filepath.Join(f.Root, "dirleaf"), 0o755); err != nil {
+				f.t.Fatal(err)
+			}
+			f.writeProvidedMap(approveSlug, map[string]string{"dirleaf": sampleSum})
+		}},
+		{"symlink leaf", func(f *approveFx) {
+			f.write("real.txt", "sample\n")
+			if err := os.Symlink("real.txt", filepath.Join(f.Root, "link.txt")); err != nil {
+				f.t.Fatal(err)
+			}
+			f.writeProvidedMap(approveSlug, map[string]string{"link.txt": sampleSum})
+		}},
+		{"symlink prefix", func(f *approveFx) {
+			f.write("realdir/sample.txt", "sample\n")
+			if err := os.Symlink("realdir", filepath.Join(f.Root, "linkdir")); err != nil {
+				f.t.Fatal(err)
+			}
+			f.writeProvidedMap(approveSlug, map[string]string{"linkdir/sample.txt": sampleSum})
+		}},
+		{"symlink list file", func(f *approveFx) {
+			gitDir, err := f.Repo.GitDir()
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			target := filepath.Join(f.Aux, "provided.json")
+			writeFileAbs(f.t, target, "{}")
+			dir := filepath.Join(gitDir, "kogen-provided")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				f.t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, approveSlug+".json")); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		{"symlink list dir", func(f *approveFx) {
+			gitDir, err := f.Repo.GitDir()
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			target := filepath.Join(f.Aux, "provided-dir")
+			writeFileAbs(f.t, filepath.Join(target, approveSlug+".json"), "{}")
+			if err := os.Symlink(target, filepath.Join(gitDir, "kogen-provided")); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parallel(t)
+			f := newApproveFx(t)
+			f.approved()
+			tc.setup(f)
+			exit, doc := f.preflightJSON(approveSlug)
+			bl := preflightBlockers(doc)
+			if exit != 1 || doc["data"].(map[string]any)["ready"] != false || len(bl) != 1 ||
+				bl[0]["class"] != "environment" || bl[0]["reason"] != "provided_files" {
+				t.Fatalf("%s: got exit %d, %v; want exit 1 with environment/provided_files", tc.name, exit, doc)
+			}
+		})
+	}
+}

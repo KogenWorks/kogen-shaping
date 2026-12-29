@@ -381,3 +381,39 @@ Feature: Approval and preflight
     Given a ready draft
     And approval runs with the full hash
     Then preflight in each state leaves every file as it was
+
+  @PRE-9
+  Scenario: Preflight honors provided files listed in the Git directory
+    Given a ready draft
+    And approval runs with the full hash
+    And valid provided files are modified and untracked
+    When preflight runs
+    Then preflight exits 0
+    And preflight reports ready with no blocker
+    And preflight changed no file
+    When preflight runs in human mode
+    Then preflight exits 0
+    And the user is told "cleanliness: passed"
+    Given an unrelated file is uncommitted
+    When preflight runs
+    Then preflight is blocked in class "environment" by "dirty_tree" naming "calc.js"
+    Given a ready draft
+    And approval runs with the full hash
+    And an invalid provided files list is written
+    When preflight runs
+    Then preflight is blocked in class "environment" by "provided_files"
+    Given a null provided files list is written
+    When preflight runs
+    Then preflight is blocked in class "environment" by "provided_files"
+    Given a provided files list with an unsafe path is written
+    When preflight runs
+    Then preflight is blocked in class "environment" by "provided_files"
+    Given a provided files list with a missing file is written
+    When preflight runs
+    Then preflight is blocked in class "environment" by "provided_files"
+    Given a provided files list with a mismatched digest is written
+    When preflight runs
+    Then preflight is blocked in class "environment" by "provided_files"
+    Given a provided files list with a symlinked file is written
+    When preflight runs
+    Then preflight is blocked in class "environment" by "provided_files"

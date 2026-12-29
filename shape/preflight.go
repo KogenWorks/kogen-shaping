@@ -2,12 +2,18 @@ package shape
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/KogenAI/kogen-coordinator/git"
 	"github.com/KogenAI/kogen-coordinator/project"
@@ -165,6 +171,10 @@ func preflightApproval(repo *git.Repo, root, slug string, cfg *project.Config) e
 // preflightClean is GIT-1: only this Intent's folder and acceptance files, and other
 // Intents' own folders, may be uncommitted.
 func preflightClean(repo *git.Repo, root, slug string) error {
+	provided, err := loadProvidedFiles(repo, slug)
+	if err != nil {
+		return err
+	}
 	changed, err := repo.ChangedPaths()
 	if err != nil {
 		return err
@@ -177,7 +187,8 @@ func preflightClean(repo *git.Repo, root, slug string) error {
 	var dirty []string
 	for _, p := range changed {
 		other := strings.HasPrefix(p, ".kogen/intents/") && !strings.HasPrefix(p, own)
-		if !other && !slices.Contains(intent.Acceptance, p) && !strings.HasPrefix(p, own) {
+		_, isProvided := provided[p]
+		if !other && !slices.Contains(intent.Acceptance, p) && !strings.HasPrefix(p, own) && !isProvided {
 			dirty = append(dirty, p)
 		}
 	}
@@ -188,6 +199,144 @@ func preflightClean(repo *git.Repo, root, slug string) error {
 		fmt.Sprintf("%d changed path(s) are not part of an Intent; commit, stash or discard them first", len(dirty)), 5)
 	e.Lines = dirty[:min(len(dirty), 20)]
 	return e
+}
+
+func providedFilesError(detail string, paths ...string) error {
+	e := sys.Fail("environment", "provided_files", detail, 1)
+	e.Lines = paths
+	return e
+}
+
+func isValidProvidedPath(p string) bool {
+	if p == "." || !filepath.IsLocal(p) || path.Clean(p) != p {
+		return false
+	}
+	for _, r := range p {
+		if r == '\\' || unicode.IsControl(r) {
+			return false
+		}
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if strings.EqualFold(seg, ".git") || strings.EqualFold(seg, ".kogen") {
+			return false
+		}
+	}
+	return true
+}
+
+func isLowerHexSHA256(sum string) bool {
+	if len(sum) != 64 {
+		return false
+	}
+	for i := 0; i < len(sum); i++ {
+		c := sum[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func loadProvidedFiles(repo *git.Repo, slug string) (map[string]string, error) {
+	gitDir, err := repo.GitDir()
+	if err != nil {
+		return nil, err
+	}
+	gitRoot, err := os.OpenRoot(gitDir)
+	if err != nil {
+		return nil, err
+	}
+	defer gitRoot.Close()
+	dirInfo, err := gitRoot.Lstat("kogen-provided")
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, providedFilesError("cannot stat provided file directory: "+err.Error(), "kogen-provided")
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return nil, providedFilesError("provided file directory is not a regular directory", "kogen-provided")
+	}
+	rel := path.Join("kogen-provided", slug+".json")
+	info, err := gitRoot.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, providedFilesError("cannot stat provided file list: "+err.Error(), rel)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, providedFilesError("provided file list is not a regular file", rel)
+	}
+	data, err := gitRoot.ReadFile(rel)
+	if err != nil {
+		return nil, providedFilesError("cannot read provided file list: "+err.Error(), rel)
+	}
+	var provided map[string]string
+	if err := json.Unmarshal(data, &provided); err != nil || provided == nil {
+		return nil, providedFilesError("provided file list must be a non-null JSON object mapping paths to SHA-256 digests", rel)
+	}
+	keys := make([]string, 0, len(provided))
+	for k := range provided {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	workRoot, err := os.OpenRoot(repo.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer workRoot.Close()
+	for _, p := range keys {
+		if !isValidProvidedPath(p) {
+			return nil, providedFilesError("provided file path is unsafe", p)
+		}
+		wantSum := provided[p]
+		if !isLowerHexSHA256(wantSum) {
+			return nil, providedFilesError("provided file digest must be a 64-character lowercase hex SHA-256", p)
+		}
+		if err := verifyProvidedFile(workRoot, p, wantSum); err != nil {
+			return nil, err
+		}
+	}
+	return provided, nil
+}
+
+func verifyProvidedFile(workRoot *os.Root, p, wantSum string) error {
+	parts := strings.Split(p, "/")
+	for i := 0; i < len(parts)-1; i++ {
+		prefix := strings.Join(parts[:i+1], "/")
+		info, err := workRoot.Lstat(prefix)
+		if err != nil {
+			return providedFilesError("provided file prefix is missing or unreadable", p)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return providedFilesError("provided file prefix must be a non-symlink directory", p)
+		}
+	}
+	info, err := workRoot.Lstat(p)
+	if err != nil {
+		return providedFilesError("provided file is missing or unreadable", p)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return providedFilesError("provided file must be a non-symlink regular file", p)
+	}
+	f, err := workRoot.Open(p)
+	if err != nil {
+		return providedFilesError("cannot open provided file", p)
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() {
+		return providedFilesError("provided file changed during verification", p)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return providedFilesError("cannot hash provided file", p)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != wantSum {
+		return providedFilesError("provided file digest mismatch", p)
+	}
+	return nil
 }
 
 func preflightConflict(repo *git.Repo, root string) error {
