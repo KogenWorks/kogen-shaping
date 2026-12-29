@@ -70,6 +70,8 @@ type staticCheck struct {
 	// that of the base run when it executed in this gate run. Both are 0 when there was no such run.
 	WallMS     int64 `json:"wall_ms"`
 	BaseWallMS int64 `json:"base_wall_ms"`
+	Retried    bool  `json:"retried,omitempty"`
+	FirstExit  *int  `json:"first_exit,omitempty"`
 }
 
 type staticFile struct {
@@ -662,6 +664,122 @@ func (g *staticGateRunner) applyTreeEntry(dir string, e git.TreeEntry) error {
 	return os.Chmod(target, mode)
 }
 
+func (g *staticGateRunner) ignoredPaths(dir string) (map[string]bool, error) {
+	out, err := g.repo.At(dir).OK("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	if err != nil {
+		return nil, err
+	}
+	ignored := map[string]bool{".git": true}
+	for _, rel := range strings.Split(out, "\x00") {
+		if rel = strings.TrimSuffix(rel, "/"); rel != "" {
+			ignored[rel] = true
+		}
+	}
+	return ignored, nil
+}
+
+func treeEntryMatches(format, p string, e git.TreeEntry) bool {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return false
+	}
+	switch {
+	case fi.Mode()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(p)
+		if err != nil {
+			return false
+		}
+		return e.Mode == "120000" && e.Type == "blob" && blobObjectID(format, []byte(target)) == e.Object
+	case fi.Mode().IsRegular():
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return false
+		}
+		mode := fs.FileMode(0o644)
+		if e.Mode == "100755" {
+			mode = 0o755
+		}
+		return e.Type == "blob" && e.Mode != "120000" && fi.Mode().Perm() == mode && blobObjectID(format, b) == e.Object
+	default:
+		return false
+	}
+}
+
+func (g *staticGateRunner) restoreTreeCopy(dir, tree string) error {
+	entries, err := g.repo.TreeEntries(tree)
+	if err != nil {
+		return err
+	}
+	format, err := g.repo.ObjectFormat()
+	if err != nil {
+		return err
+	}
+	if format != "sha1" && format != "sha256" {
+		return fmt.Errorf("static checks: unknown object format %q", format)
+	}
+	ignored, err := g.ignoredPaths(dir)
+	if err != nil {
+		return err
+	}
+	want := make(map[string]git.TreeEntry, len(entries))
+	for _, e := range entries {
+		want[e.Path] = e
+	}
+	var extraFiles []string
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			return nil
+		}
+		if ignored[rel] {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if _, ok := want[rel]; !ok {
+			extraFiles = append(extraFiles, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, p := range extraFiles {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	for _, e := range entries {
+		target, err := copyTarget(dir, e.Path)
+		if err != nil {
+			return err
+		}
+		if treeEntryMatches(format, target, e) {
+			continue
+		}
+		if fi, err := os.Lstat(target); err == nil && fi.IsDir() {
+			if err := os.RemoveAll(target); err != nil {
+				return err
+			}
+		}
+		if err := g.applyTreeEntry(dir, e); err != nil {
+			return err
+		}
+	}
+	return g.verifyKeptCopy(dir, entries)
+}
+
 // verifyKeptCopy compares the kept copy with the candidate tree: the same file list, bytes and
 // modes outside .git and the ignored paths, as a fresh Materialize holds them.
 func (g *staticGateRunner) verifyKeptCopy(dir string, entries []git.TreeEntry) error {
@@ -672,15 +790,9 @@ func (g *staticGateRunner) verifyKeptCopy(dir string, entries []git.TreeEntry) e
 	if format != "sha1" && format != "sha256" {
 		return fmt.Errorf("static checks: unknown object format %q", format)
 	}
-	out, err := g.repo.At(dir).OK("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+	ignored, err := g.ignoredPaths(dir)
 	if err != nil {
 		return err
-	}
-	ignored := map[string]bool{".git": true}
-	for _, rel := range strings.Split(out, "\x00") {
-		if rel = strings.TrimSuffix(rel, "/"); rel != "" {
-			ignored[rel] = true
-		}
 	}
 	want := make(map[string]git.TreeEntry, len(entries))
 	for _, e := range entries {
@@ -991,7 +1103,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	newlyPassed := map[int]string{}
 	usedWithout := false
 
-	evaluateResult := func(i int, c *staticCheck, res sys.Result, reportUnavailable bool) error {
+	evaluateResult := func(i int, c *staticCheck, res sys.Result, reportUnavailable, allowConfirm bool) error {
 		exit := res.Status
 		c.Exit = &exit
 		c.Output = g.bounded(res.Output)
@@ -1055,6 +1167,42 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			c.Paths, suffix = newly, "; it fails without the shaped files too"
 		} else {
 			c.Paths = staticEntries(namedPaths(shapedPaths, res.Output), res.Output, "")
+		}
+		if allowConfirm && !c.BaseFails && len(c.Paths) == 0 {
+			if err := g.restoreTreeCopy(dir, tree); err != nil {
+				return err
+			}
+			firstExit := res.Status
+			retryStart := time.Now()
+			second, err := staticRunCommand(ctx, g.s, c.Run, dir, opts)
+			if err != nil {
+				return err
+			}
+			c.WallMS += time.Since(retryStart).Milliseconds()
+			c.Retried = true
+			c.FirstExit = &firstExit
+			secondExit := second.Status
+			c.Exit = &secondExit
+			c.Output = g.bounded(second.Output)
+			if second.Status == 0 && !second.TimedOut {
+				c.Status = staticPassed
+				c.Paths = []string{}
+				if keys[i].tree != "" && g.passes != nil {
+					g.passes[keys[i]] = staticPass{*c, g.round}
+				}
+				if hostHome != "" {
+					newlyPassed[i] = g.redact.Redact(second.Output)
+				}
+				g.progress(fmt.Sprintf("kogen: static check %s failed once (exit %d) and passed on a second run of the same files: not refused", c.Name, res.Status))
+				return nil
+			}
+			c.Paths = staticEntries(namedPaths(shapedPaths, second.Output), second.Output, "")
+			listed := c.Paths
+			if len(listed) == 0 {
+				listed = shapedPaths
+			}
+			g.judged(fmt.Sprintf("kogen: static check %s failed (exit %d) because of the shaped files%s: %s%s", c.Name, second.Status, reusedMark, listOr(listed, "(not named by the check)"), suffix))
+			return nil
 		}
 		listed := c.Paths
 		if len(listed) == 0 {
@@ -1137,7 +1285,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			if r.res.TimedOut && g.timeouts == nil && g.timedOut != nil {
 				g.timedOut(c.Name)
 			}
-			if err := evaluateResult(i, c, r.res, true); err != nil {
+			if err := evaluateResult(i, c, r.res, true, true); err != nil {
 				return nil, err
 			}
 			if r.res.TimedOut && g.timeouts != nil {
@@ -1166,7 +1314,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			if g.uncharged != nil {
 				g.uncharged(min(g.shapingNow().Sub(shapingStart), staticCheckTimeout))
 			}
-			if err := evaluateResult(i, c, res, false); err != nil {
+			if err := evaluateResult(i, c, res, false, false); err != nil {
 				return nil, err
 			}
 			if res.TimedOut {

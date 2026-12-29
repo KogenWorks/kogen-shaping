@@ -84,7 +84,7 @@ func TestStaticChecksOverlapModelChecks(t *testing.T) {
 			wantEvents := []string{staticGate, "decision_check", "literal_check"}
 			wantGates := []string{"decision_check", "literal_check"}
 			if refused {
-				wantRuns = 2 // candidate and base attribution
+				wantRuns = 3 // candidate, base attribution, and confirming rerun
 				wantEvents, wantGates = []string{staticGate}, []string{staticGate, "decision_check", "literal_check"}
 				wantStatic := "Static checks: the shaped files fail 1 configured static check(s); nothing was published. Each check ran unchanged on the final submitted bytes in a fresh copy of the candidate; repair the named files so that every check passes. Resubmitting this package unchanged is refused again.\n- check slow: exit 1; files: .kogen/intents/is-even/acceptance.feature, .kogen/intents/is-even/intent.md, features/steps/is-even__steps.js; command: " + command + "\n  | (no output)"
 				if !strings.HasPrefix(text, wantStatic+"\n\nDecision check:") || !strings.Contains(text, "\n\nLiteral check:") {
