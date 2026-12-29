@@ -483,6 +483,147 @@ func newShpFx(t *testing.T, steps ...shpStep) *shpFx {
 	return newShpFxRun(t, "sh accept.sh", steps...)
 }
 
+var (
+	shpFxTemplateOnce sync.Once
+	shpFxTemplateDir  string
+	shpFxTemplateErr  error
+)
+
+func shpFxTemplate() (string, error) {
+	shpFxTemplateOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "kogen-shape-fx-")
+		if err != nil {
+			shpFxTemplateErr = err
+			return
+		}
+		env := shpEnv()
+		runGit := func(args ...string) error {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			cmd.Env = env
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				return fmt.Errorf("git %s: %w\n%s", strings.Join(args, " "), err, out)
+			}
+			return nil
+		}
+		writeFile := func(rel, content string, perm os.FileMode) error {
+			p := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(p, []byte(content), perm)
+		}
+		if err := runGit("init", "-q"); err != nil {
+			os.RemoveAll(dir)
+			shpFxTemplateErr = err
+			return
+		}
+		if err := os.RemoveAll(filepath.Join(dir, ".git", "hooks")); err != nil {
+			os.RemoveAll(dir)
+			shpFxTemplateErr = err
+			return
+		}
+		if err := os.MkdirAll(filepath.Join(dir, ".git", "empty-hooks"), 0o755); err != nil {
+			os.RemoveAll(dir)
+			shpFxTemplateErr = err
+			return
+		}
+		cfg := "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[core]\n\thooksPath = __HOOKS_PATH__\n\tcheckStat = minimal\n[commit]\n\tgpgsign = false\n"
+		conf, err := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0o644)
+		if err == nil {
+			_, err = conf.WriteString(cfg)
+			if cerr := conf.Close(); err == nil {
+				err = cerr
+			}
+		}
+		if err != nil {
+			os.RemoveAll(dir)
+			shpFxTemplateErr = err
+			return
+		}
+		script := `#!/bin/sh
+echo run >> "$KOGEN_FIXTURE_AUX/trace"
+case "$KOGEN_ACCEPTANCE_FEATURES" in */check.feature) : > "$KOGEN_ACCEPTANCE_REPORT"; exit 0;; esac
+if [ -f "$KOGEN_FIXTURE_AUX/exit" ]; then code=$(cat "$KOGEN_FIXTURE_AUX/exit"); else code=1; fi
+if [ -f "$KOGEN_FIXTURE_AUX/corrected-report" ] && grep -q 'Given is-even: the number 6' "$KOGEN_ACCEPTANCE_FEATURES"; then
+  cp "$KOGEN_FIXTURE_AUX/corrected-report" "$KOGEN_ACCEPTANCE_REPORT"
+else
+  cp "$KOGEN_FIXTURE_AUX/report" "$KOGEN_ACCEPTANCE_REPORT"
+fi
+echo "$KOGEN_ACCEPTANCE_FEATURES" > "$KOGEN_FIXTURE_AUX/feature-path"
+exit $code
+`
+		for _, item := range []struct {
+			rel     string
+			content string
+			perm    os.FileMode
+		}{
+			{".gitignore", ".kogen/local/\n", 0o644},
+			{"README.md", "# Calc\n\nA tiny calculator.\n", 0o644},
+			{"app.txt", "red\n", 0o644},
+			{"calc.js", "function add(a, b) { return a + b }\n", 0o644},
+			{"features/steps/calc_steps.js", "Given('a calculator', function () {});\n", 0o644},
+			{".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\n", 0o644},
+			{".kogen/models.yaml", "models:\n  shape: {provider: chatgpt, model: gpt-6.1-sol, effort: high}\n", 0o644},
+			{"accept.sh", script, 0o755},
+		} {
+			if err := writeFile(item.rel, item.content, item.perm); err != nil {
+				os.RemoveAll(dir)
+				shpFxTemplateErr = err
+				return
+			}
+		}
+		if err := runGit("add", "-A"); err != nil {
+			os.RemoveAll(dir)
+			shpFxTemplateErr = err
+			return
+		}
+		if err := runGit("commit", "-qm", "fixture project"); err != nil {
+			os.RemoveAll(dir)
+			shpFxTemplateErr = err
+			return
+		}
+		shpFxTemplateDir = dir
+	})
+	return shpFxTemplateDir, shpFxTemplateErr
+}
+
+func copyFixtureDir(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		srcPath := filepath.Join(src, entry.Name())
+		dstPath := filepath.Join(dst, entry.Name())
+		if entry.IsDir() {
+			if err := copyFixtureDir(srcPath, dstPath); err != nil {
+				return err
+			}
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(srcPath)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(dstPath, data, info.Mode().Perm()); err != nil {
+			return err
+		}
+		if err := os.Chtimes(dstPath, info.ModTime(), info.ModTime()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // newShpFxRun is newShpFx whose acceptance command is run. Project commands start the freshly
 // written script through sh: a first exec of every new executable file waits on the host's
 // assessment of it, which dominates under load. A test that quotes the command literal passes it.
@@ -496,46 +637,31 @@ func newShpFxRun(t *testing.T, run string, steps ...shpStep) *shpFx {
 	}
 	f := &shpFx{t: t, Root: t.TempDir(), Home: t.TempDir(), Aux: t.TempDir(), Tmp: tmp}
 	f.Prov = newShpProvider(t, steps...)
-	f.Env = shpEnv("HOME="+f.Home, "KOGEN_PROVIDER_URL="+f.Prov.srv.URL)
-	f.Repo = git.New(f.Root, f.Env)
-	f.git("init", "-q")
-	cfg := "[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[core]\n\thooksPath = " + t.TempDir() + "\n[commit]\n\tgpgsign = false\n"
-	conf, err := os.OpenFile(filepath.Join(f.Root, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0o644)
-	if err == nil {
-		_, err = conf.WriteString(cfg)
-		if cerr := conf.Close(); err == nil {
-			err = cerr
-		}
-	}
+	f.Env = shpEnv("HOME="+f.Home, "KOGEN_PROVIDER_URL="+f.Prov.srv.URL, "KOGEN_FIXTURE_AUX="+f.Aux, "KOGEN_BASELINE_REUSE=off")
+	tpl, err := shpFxTemplate()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.write(".gitignore", ".kogen/local/\n")
-	f.write("README.md", "# Calc\n\nA tiny calculator.\n")
-	f.write("app.txt", "red\n")
-	f.write("calc.js", "function add(a, b) { return a + b }\n")
-	f.write("features/steps/calc_steps.js", "Given('a calculator', function () {});\n")
-	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: "+run+", steps_dir: features/steps}\n")
-	script := fmt.Sprintf(`#!/bin/sh
-echo run >> '%[1]s/trace'
-case "$KOGEN_ACCEPTANCE_FEATURES" in */check.feature) : > "$KOGEN_ACCEPTANCE_REPORT"; exit 0;; esac
-if [ -f '%[1]s/exit' ]; then code=$(cat '%[1]s/exit'); else code=1; fi
-if [ -f '%[1]s/corrected-report' ] && grep -q 'Given is-even: the number 6' "$KOGEN_ACCEPTANCE_FEATURES"; then
-  cp '%[1]s/corrected-report' "$KOGEN_ACCEPTANCE_REPORT"
-else
-  cp '%[1]s/report' "$KOGEN_ACCEPTANCE_REPORT"
-fi
-echo "$KOGEN_ACCEPTANCE_FEATURES" > '%[1]s/feature-path'
-exit $code
-`, f.Aux)
-	f.write(".kogen/models.yaml", "models:\n  shape: {provider: chatgpt, model: gpt-6.1-sol, effort: high}\n")
-	f.write("accept.sh", script)
-	if err := os.Chmod(filepath.Join(f.Root, "accept.sh"), 0o755); err != nil {
+	if err := copyFixtureDir(tpl, f.Root); err != nil {
 		t.Fatal(err)
 	}
+	cfgPath := filepath.Join(f.Root, ".git", "config")
+	cfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooksDir := filepath.Join(f.Root, ".git", "empty-hooks")
+	cfgUpdated := strings.Replace(string(cfgBytes), "__HOOKS_PATH__", hooksDir, 1)
+	if err := os.WriteFile(cfgPath, []byte(cfgUpdated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.Repo = git.New(f.Root, f.Env)
+	if run != "sh accept.sh" {
+		f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: "+run+", steps_dir: features/steps}\n")
+		f.git("add", ".kogen/project.yaml")
+		f.git("commit", "-qm", "acceptance command")
+	}
 	f.setReport("FAILED", 1)
-	f.git("add", "-A")
-	f.git("commit", "-qm", "fixture project")
 	f.signIn()
 	f.newSession()
 	f.Client = &provider.Client{Cache: provider.NewCache(nil), Sleep: func(ctx context.Context, d time.Duration) error { return nil }}

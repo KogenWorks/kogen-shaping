@@ -1621,6 +1621,13 @@ func wrongHeadline(n int, slug string, seconds int) string {
 		n, project.IntentDir(slug), controlsMaxRuns, seconds)
 }
 
+func (sh *shaping) controlsProcs() int {
+	if sh.maxProcs > 0 {
+		return sh.maxProcs
+	}
+	return runtime.GOMAXPROCS(0)
+}
+
 // wrongImplementationCheck runs the candidate's acceptance against the implementations of its
 // controls.json, for the checked properties of the review. It returns the refusal, empty when
 // the candidate may go on. It makes no model request.
@@ -2339,7 +2346,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	// Only the trusted qualification fixture can opt in, and only for exactly two
 	// wrong witnesses. The full reference is always a batch of one.
 	paired := sh.trialWrongPair && len(cf.wrong) == 2
-	concurrent := min(runtime.GOMAXPROCS(0), len(cf.wrong)) > 1
+	concurrent := min(sh.controlsProcs(), len(cf.wrong)) > 1
 	referenceOnly := len(props) == 0 && len(sh.requiredControls) == 0
 	timeLine := func(completed int) []string {
 		if referenceOnly {
@@ -2455,7 +2462,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		}
 		width := 1
 		if i > 0 {
-			width = min(runtime.GOMAXPROCS(0), 1+len(cf.wrong)-i)
+			width = min(sh.controlsProcs(), 1+len(cf.wrong)-i)
 		}
 		arms := make([]arm, width)
 		for j := range width {

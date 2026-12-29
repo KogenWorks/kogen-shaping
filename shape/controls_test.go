@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -385,10 +384,6 @@ func controlsReal(t *testing.T, c controlsCandidate) (*shpFx, *shaping) {
 	if node == "" {
 		node = "node"
 	}
-	if t.Name() != "TestTwoWitnessQualification" {
-		prev := runtime.GOMAXPROCS(1)
-		t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
-	}
 	f := newShpFx(t)
 	f.write("calc.js", controlsCalc("add", "sub"))
 	f.write("features/steps/calc_steps.js", "// existing steps\n")
@@ -435,6 +430,9 @@ func controlsReal(t *testing.T, c controlsCandidate) (*shpFx, *shaping) {
 			// Session debug writes can come from both arms; use a concurrent-safe writer.
 			sh.s.Stderr = os.Stderr
 		}
+	}
+	if t.Name() != "TestTwoWitnessQualification" {
+		sh.maxProcs = 1
 	}
 	return f, sh
 }

@@ -39,6 +39,9 @@ func TestMain(m *testing.M) {
 	}
 	durable.SkipSyncInTests()
 	code := m.Run()
+	if shpFxTemplateDir != "" {
+		os.RemoveAll(shpFxTemplateDir)
+	}
 	if shim != "" {
 		os.RemoveAll(shim)
 	}

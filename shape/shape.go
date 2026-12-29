@@ -899,6 +899,7 @@ type shaping struct {
 	// Only trusted local fixture setup enables the two-witness trial. Project
 	// configuration and candidate contents cannot select this schedule.
 	trialWrongPair bool
+	maxProcs       int
 
 	retry        retryBudget
 	retryStopped bool

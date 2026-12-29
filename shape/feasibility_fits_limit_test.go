@@ -126,7 +126,7 @@ func TestShapeAcceptanceFitsLimit(t *testing.T) {
 	}
 	f := newShpFx(t, shpSubmit("slow", shpFiles()), shpAck("retry"), shpAck("ack"))
 	script := f.read("accept.sh")
-	script = strings.Replace(script, "if [ -f '", fmt.Sprintf("if [ ! -f '%s/released' ]; then while :; do sleep 0.1; done; fi\nif [ -f '", f.Aux), 1)
+	script = strings.Replace(script, `if [ -f "`, fmt.Sprintf("if [ ! -f '%s/released' ]; then while :; do sleep 0.1; done; fi\nif [ -f \"", f.Aux), 1)
 	f.write("accept.sh", script)
 	var released atomic.Bool
 	f.Prov.route = func(req map[string]any) *shpStep {

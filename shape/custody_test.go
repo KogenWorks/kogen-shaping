@@ -80,7 +80,7 @@ func TestCustodyDamagedDuringFinalReadinessCannotPublishSuccessfulEvidence(t *te
 	custody := filepath.Join(f.Root, ".kogen/local/shaping/is-even/working-context")
 	script := f.read("accept.sh")
 	damage := "if grep -q 'Scenario:' \"$KOGEN_ACCEPTANCE_FEATURES\"; then for archive in '" + custody + "/'*/*.json; do printf damage >> \"$archive\"; done; fi\n"
-	f.write("accept.sh", strings.Replace(script, "if [ -f '", damage+"if [ -f '", 1))
+	f.write("accept.sh", strings.Replace(script, `if [ -f "`, damage+`if [ -f "`, 1))
 	seedPadding(f)
 	f.git("add", "-A")
 	f.git("commit", "-qm", "damaging runner")

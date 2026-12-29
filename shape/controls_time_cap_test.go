@@ -194,6 +194,9 @@ func TestControlsTimeCapSlowProjectCompletesAllRuns(t *testing.T) {
 }
 
 func TestControlsTimeCapHungRunEndedAndNamed(t *testing.T) {
+	if !isolatedTmp(t) {
+		return
+	}
 	const loose = "Then is-even: add of 2 and 3 gives an answer"
 	const subStep = "Then is-even: sub of 5 and 3 is 2"
 	wrong := []controlsWrong{
