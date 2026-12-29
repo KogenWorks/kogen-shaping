@@ -1,6 +1,7 @@
 package shape
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -416,11 +417,32 @@ func controlsUnknownCheckLine(label, check string, checks []string) string {
 	return fmt.Sprintf("- controls.json: %s: check \"%s\" is not a configured check; %s", label, check, available)
 }
 
+func jsonOffsetLineCol(raw []byte, offset int64) (int, int) {
+	limit := 0
+	if offset > 0 {
+		limit = int(min(offset-1, int64(len(raw))))
+	}
+	prefix := raw[:limit]
+	line := 1 + bytes.Count(prefix, []byte("\n"))
+	lastNL := bytes.LastIndexByte(prefix, '\n')
+	col := utf8.RuneCount(prefix[lastNL+1:]) + 1
+	return line, col
+}
+
+func controlsJSONError(raw []byte, err error) string {
+	var syntax *json.SyntaxError
+	if errors.As(err, &syntax) {
+		line, col := jsonOffsetLineCol(raw, syntax.Offset)
+		return fmt.Sprintf("- controls.json: it is not valid JSON (line %d, column %d): %s", line, col, syntax.Error())
+	}
+	return fmt.Sprintf("- controls.json: it is not valid JSON: %s", err.Error())
+}
+
 // parseControls reads controls.json; the problem lines are empty when it is valid.
 func parseControls(raw []byte, scenarios []project.Scenario, feature []string, rules controlsRules) (*controlsFile, []string) {
 	var doc any
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, []string{"- controls.json: it is not valid JSON"}
+		return nil, []string{controlsJSONError(raw, err)}
 	}
 	top, ok := doc.(map[string]any)
 	if reason, problems, isDeferred := controlsDeferral(top); isDeferred {

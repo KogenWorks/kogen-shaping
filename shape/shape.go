@@ -1138,7 +1138,8 @@ const (
 	outBlocked
 	outReady
 	outNoTool
-	outPrecheck        // a submit call that was pre-checked and not counted
+	outPrecheck // a submit call that was pre-checked and not counted
+	outControlsInvalidJSON
 	outQuestionRefused // a well-formed question set refused by its own bounded gate
 )
 
@@ -1620,7 +1621,7 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 				status := "ok"
 				if err != nil {
 					status = "failed"
-				} else if r.kind == outInvalid || r.kind == outQuestionRefused || r.kind == outPrecheck {
+				} else if r.kind == outInvalid || r.kind == outQuestionRefused || r.kind == outPrecheck || r.kind == outControlsInvalidJSON {
 					status = "refused"
 				}
 				emitToolUse(sh.ev, executor.RoleShape, sh.ev.attemptNow(), c.Name, status, sh.ev.Millis()-tTool)
@@ -1816,6 +1817,10 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 				return "", e
 			case n == 2:
 				text += readinessRepeatNotice(n)
+			}
+		case outControlsInvalidJSON:
+			if x.max > 0 {
+				x.max++
 			}
 		case outPrecheck, outQuestionRefused:
 		case outQuestions:
@@ -2191,6 +2196,9 @@ func (sh *shaping) submit(ctx context.Context, args map[string]any) (string, out
 	if text, checked, err := sh.precheck(args); err != nil || checked {
 		return text, outcome{kind: outPrecheck}, err
 	}
+	if text, checked, err := sh.controlsJSONPrecheck(args); err != nil || checked {
+		return text, outcome{kind: outControlsInvalidJSON}, err
+	}
 	sh.submissions++
 	sh.roundGates = newRoundGateTracker()
 	sh.packageKey, sh.unchangedOf, sh.unchanged = "", 0, false
@@ -2409,6 +2417,44 @@ func (sh *shaping) precheck(args map[string]any) (string, bool, error) {
 		last = "The files of this call were retained with your earlier proposals. Add what is missing with propose_files; the next submission counts as an attempt."
 	}
 	return first + "\n" + strings.Join(gaps, "\n") + "\n" + last, true, nil
+}
+
+func (sh *shaping) controlsJSONPrecheck(args map[string]any) (string, bool, error) {
+	sub, problems, err := sh.validate(args)
+	if err != nil || problems != nil || sub.files == nil {
+		return "", false, err
+	}
+	controlsPath := project.IntentDir(sh.slug) + "/controls.json"
+	raw, found := "", false
+	for _, f := range sub.files {
+		if f.path == controlsPath {
+			raw, found = f.content, true
+		}
+	}
+	if !found {
+		if prev, ok := sh.proposed[controlsPath]; ok {
+			raw, found = prev, true
+		}
+	}
+	if !found {
+		return "", false, nil
+	}
+	var doc any
+	jerr := json.Unmarshal([]byte(raw), &doc)
+	if jerr == nil {
+		return "", false, nil
+	}
+	msg := controlsJSONError([]byte(raw), jerr)
+	if len(sub.files) > 0 {
+		if _, err := sh.retain(sub.files); err != nil {
+			return "", false, err
+		}
+		if err := sh.keepProposals(); err != nil {
+			return "", false, err
+		}
+	}
+	sh.ev.Record(map[string]any{"event": "controls_json_invalid", "owner": "shape", "attempt": sh.submissions, "problems": []string{msg}})
+	return "not submitted: controls.json is not valid JSON, and this call was not counted as a shaping round:\n" + msg + "\nFix controls.json and resubmit; the other files of this call were retained with your earlier proposals.", true, nil
 }
 
 func (sh *shaping) submitOne(ctx context.Context, args map[string]any) (string, outcome, error) {

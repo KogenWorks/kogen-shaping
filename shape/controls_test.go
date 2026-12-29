@@ -63,7 +63,7 @@ func TestParseControls(t *testing.T) {
 		{"a patch entry that is not a string", controlsJSON(`{"calc.js":{"patch":1}}`, ""), []string{`- controls.json: the correct implementation: "files" must map at least one path to its whole content or to {"patch":"<unified diff>"}`}},
 		{"a patch entry with another field", controlsJSON(`{"calc.js":{"patch":"@@","x":1}}`, ""), []string{`- controls.json: the correct implementation: "files" must map at least one path to its whole content or to {"patch":"<unified diff>"}`}},
 		{"the correct implementation alone", controlsJSON(`{"calc.js":"y"}`, ""), nil},
-		{"not json", []byte("{"), []string{"- controls.json: it is not valid JSON"}},
+		{"not json", []byte("{"), []string{"- controls.json: it is not valid JSON (line 1, column 1): unexpected end of JSON input"}},
 		{"not an object", []byte("[]"), []string{`- controls.json: it must be an object with exactly the fields "correct" and "wrong"`}},
 		{"an extra field", []byte(`{"correct":{"files":{"a":"b"}},"wrong":[],"x":1}`), []string{`- controls.json: it must be an object with exactly the fields "correct" and "wrong"`}},
 		{"bare deferred with scenarios is refused naming unproven", []byte(`{"deferred":"too large"}`), []string{bareDeferredErr}},
