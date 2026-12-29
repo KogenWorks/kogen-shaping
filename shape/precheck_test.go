@@ -94,7 +94,7 @@ func TestShapeExternalPrecheckIsNotCounted(t *testing.T) {
 		f.useExternalShape()
 		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(pkg)}}
 		_, err := f.shapeWith(x, "Add calc.is_even(n).")
-		shpWantError(t, err, "shape", "incomplete_package", "within 3 attempts", 1)
+		shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 5 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 		shpEq(t, "rounds", len(x.inputs), 5)
 		shpEq(t, "counted", len(shpNamed(f.events(), "submission_refused")), 3)
 		shapeAbsent(t, f)
@@ -155,7 +155,7 @@ func TestShapeFilesWithoutIntentInEveryRoundAreAnIncompletePackage(t *testing.T)
 			}
 			x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(tc.files)}}
 			exit, err := f.shapeWith(x, "Add calc.is_even(n).")
-			shpWantError(t, err, "shape", "incomplete_package", "within 3 attempts", 1)
+			shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 5 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 			shpEq(t, "exit", exit, 1)
 			shpContains(t, "feedback", x.inputs[1].Feedback, "invalid submission:\n"+preNoIntent+"\n"+preRetained)
 			shpEq(t, "counted", len(shpNamed(f.events(), "submission_refused")), 3)
@@ -175,7 +175,7 @@ func TestShapeMissingIntentIsReportedWithTheOtherRefusals(t *testing.T) {
 	first["decisions"] = []any{map[string]any{"decision": "Keep it small", "evidence": []any{"nothing.rb"}}}
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(first)}}
 	_, err := f.shapeWith(x, "Add calc.is_even(n).")
-	shpWantError(t, err, "shape", "incomplete_package", "within 3 attempts", 1)
+	shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 5 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 	shpContains(t, "decision record", x.inputs[1].Feedback, "nothing.rb is not a file tracked at HEAD")
 	shpContains(t, "missing intent", x.inputs[1].Feedback, preNoIntent)
 	shapeAbsent(t, f)

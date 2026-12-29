@@ -108,6 +108,7 @@ func (a *answerGoal) reject(why string) (string, error) {
 }
 
 func (a *answerGoal) external(ctx context.Context, x *extSession) error {
+	repeats := readinessRepeats{}
 	return x.runGoal(ctx, "", nil, func(res executor.RoundResult) (string, error) {
 		if res.Ending != executor.EndFinish {
 			a.failure = a.invalid("the session ended without a result")
@@ -115,9 +116,17 @@ func (a *answerGoal) external(ctx context.Context, x *extSession) error {
 		}
 		args, err := submissionArgs(res.Structured)
 		if err != nil {
-			return a.reject("not a JSON object")
+			feedback, rerr := a.reject("not a JSON object")
+			if rerr == nil && feedback != "" && repeats.note(feedback) >= readinessRepeatLimit {
+				return "", executor.RoundLimit(x.rounds)
+			}
+			return feedback, rerr
 		}
-		return a.check(args)
+		feedback, cerr := a.check(args)
+		if cerr == nil && feedback != "" && repeats.note(feedback) >= readinessRepeatLimit {
+			return "", executor.RoundLimit(x.rounds)
+		}
+		return feedback, cerr
 	})
 }
 

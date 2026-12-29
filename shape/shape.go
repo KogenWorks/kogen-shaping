@@ -235,6 +235,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		s.Puts("note: " + path + " is untracked; commit or move it before kogen intent build")
 	}
 	var ledger *decisionLedger
+	var left *leftCandidate
 	if st == nil {
 		// The request check runs before anything is removed, set up or asked of a model.
 		request, err := checkRequest(s, root, cfg, in.Request)
@@ -243,6 +244,13 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		}
 		if err := os.Remove(filepath.Join(stateDir, questionsFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return 0, err
+		}
+		left, err = readLeftCandidate(stateDir)
+		if err != nil {
+			return 0, err
+		}
+		if left != nil && left.RequestHash != ContentHash([]byte(request)) {
+			left = nil
 		}
 		exists, err := intentFolderExists(root, slug)
 		if err != nil {
@@ -253,7 +261,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 			if err != nil {
 				return 0, err
 			}
-			if refusal == nil && (!hadRecord || !unmatchedPass(root, slug, cfg)) {
+			if refusal == nil && left == nil && (!hadRecord || !unmatchedPass(root, slug, cfg)) {
 				dropRecord = !hadRecord
 				return 0, draftDiagnostic(root, slug, "exists", slug+" is already shaped", 5, nil, nil)
 			}
@@ -322,7 +330,8 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	}
 	sh = &shaping{s: s, in: in, repo: repo, root: root, slug: slug, cfg: cfg, role: cfg.Models["shape"], ev: ev, ext: ext, extMax: extMax,
 		rd: rd, client: client, stateDir: stateDir, originals: map[string]original{}, proposed: map[string]string{},
-		ledger: ledger, round: len(st.Rounds) + 1, budget: budget, evidence: attachment,
+		leftCandidate: left,
+		ledger:        ledger, round: len(st.Rounds) + 1, budget: budget, evidence: attachment,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
 		pictureChecked: map[string]bool{}, pictureRefused: map[string][]string{},
 		dropInvented: true, keepStaticCopy: true}
@@ -898,20 +907,21 @@ type shaping struct {
 	batch    []heldRefusal
 	batching bool
 	// heldRecord is a decision record refusal of a files submission, reported with the later gates.
-	heldRecord *heldRefusal
-	progressMu sync.Mutex // the model checks run together and report progress
-	s          *sys.Session
-	in         ShapeInput
-	repo       *git.Repo
-	root       string
-	ledgerRoot string
-	slug       string
-	cfg        *project.Config
-	role       project.Role
-	ev         *Evidence
-	rd         *verify.Readiness
-	client     *provider.Client
-	stateDir   string
+	heldRecord    *heldRefusal
+	progressMu    sync.Mutex // the model checks run together and report progress
+	s             *sys.Session
+	in            ShapeInput
+	repo          *git.Repo
+	root          string
+	ledgerRoot    string
+	slug          string
+	cfg           *project.Config
+	role          project.Role
+	ev            *Evidence
+	rd            *verify.Readiness
+	client        *provider.Client
+	stateDir      string
+	leftCandidate *leftCandidate
 	// ext is the executor of an external shape role (nil: the native shaper).
 	ext    executor.Executor
 	extMax int
@@ -1163,6 +1173,18 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		if err != nil {
 			return 0, err
 		}
+		if sh.leftCandidate != nil {
+			continued, err := sh.restoreLeftCandidate(sh.leftCandidate)
+			if err != nil {
+				return 0, err
+			}
+			for _, p := range continued {
+				if !slices.Contains(restored, p) {
+					restored = append(restored, p)
+				}
+			}
+			sort.Strings(restored)
+		}
 	}
 
 	defs := ShaperToolDefinitions(sh.mainTools()...)
@@ -1278,20 +1300,8 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 			return 0, e
 		}
 		if len(sh.originals) > 0 {
-			if sh.lastGate == contractGate {
-				if err := sh.writeContractContradictions(sh.contractLines); err != nil {
-					return 0, err
-				}
-			} else if len(sh.pictureRefused) > 0 {
-				h, err := sh.packageHash()
-				if err != nil {
-					return 0, err
-				}
-				if lines := sh.pictureRefused[h]; len(lines) > 0 {
-					if err := sh.writeContractContradictions(lines); err != nil {
-						return 0, err
-					}
-				}
+			if err := sh.recordContractContradictions(); err != nil {
+				return 0, err
 			}
 			problems := append(append(slices.Clone(res.problems), sh.earliestLines()...), sh.refusalCountsLines()...)
 			data, err := json.Marshal(draftRefusal{Gate: sh.lastGate, Problems: problems})
@@ -1369,6 +1379,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		return 0, err
 	}
 	os.Remove(filepath.Join(sh.stateDir, "state.json"))
+	os.Remove(filepath.Join(sh.stateDir, leftCandidateFile))
 	os.Remove(filepath.Join(sh.stateDir, questionsFile))
 	os.Remove(filepath.Join(sh.stateDir, contractContradictionsFile))
 	var added []string
@@ -1749,6 +1760,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 	}
 	repeats := readinessRepeats{}
 	proofSizeNoted := map[string]bool{}
+	repeatStop := false
 	var result outcome
 	err = x.runGoal(ctx, feedback, func(feedback string) (string, error) {
 		if feedback != "" {
@@ -1776,20 +1788,31 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		}
 		switch out.kind {
 		case outInvalid:
-			if sh.lastGate == controlsCompileGate {
+			if sh.lastGate == controlsCompileGate && x.max > 0 {
 				x.max++
 			}
 			if sh.retryStopped {
-				result = out
-				return "", stopped
+				repeatStop = true
+				e := executor.RoundLimit(x.rounds)
+				e.Lines = slices.Clone(sh.lastRefusal)
+				return "", e
+			}
+			if sh.lastGate != "question_check" && sh.lastGate != controlsCompileGate && repeats.note(text) >= readinessRepeatLimit {
+				repeatStop = true
+				e := executor.RoundLimit(x.rounds)
+				e.Lines = slices.Clone(sh.lastRefusal)
+				return "", e
 			}
 		case outObservations:
 			x.grantAcknowledgment()
 			switch n := repeats.note(text); {
 			case n >= readinessRepeatLimit:
 				sh.ev.Record(map[string]any{"event": "readiness_repeat", "attempt": sh.submissions, "count": n, "path": sh.lastObservationsPath})
-				result = readinessRepeatStop(sh.submissions, n, sh.lastObservationsPath)
-				return "", stopped
+				repeatStop = true
+				e := sys.Fail("candidate", "executor_round_limit",
+					fmt.Sprintf("the same readiness failures were returned %d times without a change to what they name (latest: submission %d); the candidate is left in place", n, sh.submissions), 1)
+				e.Lines = []string{fmt.Sprintf("last submission (attempt %d): readiness failures returned for acknowledgment, see %s", sh.submissions, sh.lastObservationsPath)}
+				return "", e
 			case n == 2:
 				text += readinessRepeatNotice(n)
 			}
@@ -1801,7 +1824,7 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 			result = out
 			return "", stopped
 		case outReady:
-			if x.rounds < x.max {
+			if x.max == 0 || x.rounds < x.max {
 				if key := sh.mergedPackage(); !proofSizeNoted[key] {
 					if finding := sh.proofProportionFinding(); finding != "" {
 						proofSizeNoted[key] = true
@@ -1831,14 +1854,40 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		feedbackText = text
 		return text + "\n\nCumulative proposal manifest: " + string(enc), nil
 	})
-	if e, ok := sys.AsError(err); ok && e.Reason == "executor_round_limit" && sh.passed != nil {
-		out, err := sh.handOver(outcome{})
-		return out, x, err
+	if e, ok := sys.AsError(err); ok && e.Reason == "executor_round_limit" {
+		if !repeatStop && sh.passed != nil {
+			out, err := sh.handOver(outcome{})
+			return out, x, err
+		}
+		if len(sh.originals) > 0 {
+			if cerr := sh.recordContractContradictions(); cerr != nil {
+				return outcome{}, x, errors.Join(err, cerr)
+			}
+		}
+		if serr := sh.saveLeftCandidate(); serr != nil {
+			return outcome{}, x, errors.Join(err, serr)
+		}
 	}
 	if err == stopped {
 		err = nil
 	}
 	return result, x, err
+}
+
+func (sh *shaping) recordContractContradictions() error {
+	if sh.lastGate == contractGate {
+		return sh.writeContractContradictions(sh.contractLines)
+	}
+	if len(sh.pictureRefused) > 0 {
+		h, err := sh.packageHash()
+		if err != nil {
+			return err
+		}
+		if lines := sh.pictureRefused[h]; len(lines) > 0 {
+			return sh.writeContractContradictions(lines)
+		}
+	}
+	return nil
 }
 
 func nonNilStrings(s []string) []string {

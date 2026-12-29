@@ -76,7 +76,7 @@ func TestRefineGivesTheExternalRefinerShapesRefusalText(t *testing.T) {
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){files, files, files}}
 	before := f.pkg()
 	_, err := f.refineWith(x, f.hash0)
-	e := shpWantError(t, err, "shape", "refinement_invalid", "no valid ready correction after 3 submissions; the original draft is preserved", 1)
+	e := shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 3 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 	shpEq(t, "lines", strings.Join(e.Lines, "\n"), unwrittenFeedback)
 	shpEq(t, "rounds", len(x.inputs), 3)
 	shpEq(t, "feedback 2", noTimeLine(x.inputs[1].Feedback), unwrittenFeedback)
@@ -107,7 +107,7 @@ func TestRefineReviewOpensTheCitedPicture(t *testing.T) {
 		contractEvents: map[int][]map[string]any{1: read}}
 	before := f.pkg()
 	_, err := f.refineWith(x, f.hash0)
-	shpWantError(t, err, "shape", "refinement_invalid", "no valid ready correction after 3 submissions; the original draft is preserved", 1)
+	shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 3 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 	if len(x.contractStarts) != 2 {
 		t.Fatalf("%d contract sessions\n%s", len(x.contractStarts), f.Stderr)
 	}

@@ -208,3 +208,79 @@ func draftDiagnostic(root, slug, reason, detail string, exit int, problems, extr
 	e.Lines = append(e.Lines, draftRecovery(slug)...)
 	return e
 }
+
+const leftCandidateFile = "candidate.json"
+
+type leftCandidate struct {
+	RequestHash string   `json:"request_hash"`
+	Paths       []string `json:"paths"`
+}
+
+func leftCandidatePath(root, slug string) string {
+	return filepath.Join(root, ".kogen", "local", "shaping", slug, leftCandidateFile)
+}
+
+func readLeftCandidate(stateDir string) (*leftCandidate, error) {
+	b, err := os.ReadFile(filepath.Join(stateDir, leftCandidateFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c leftCandidate
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (sh *shaping) saveLeftCandidate() error {
+	paths := sortedKeys(sh.proposed)
+	if len(paths) == 0 {
+		return nil
+	}
+	if err := sh.keepProposals(); err != nil {
+		return err
+	}
+	data, err := json.Marshal(leftCandidate{RequestHash: ContentHash([]byte(sh.request)), Paths: paths})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(sh.stateDir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(leftCandidatePath(sh.root, sh.slug), data, 0o600)
+}
+
+func (sh *shaping) restoreLeftCandidate(c *leftCandidate) ([]string, error) {
+	var restored []string
+	for _, p := range c.Paths {
+		if !normalPath(p) {
+			continue
+		}
+		private := proposedDir(sh.slug) + p
+		if sh.repo != nil {
+			tracked, err := sh.trackedAtHead(private)
+			if err != nil {
+				return nil, err
+			}
+			if tracked {
+				continue
+			}
+		}
+		data, ok := custodyBytes(sh.root, private)
+		if !ok {
+			continue
+		}
+		if sh.proposed == nil {
+			sh.proposed = map[string]string{}
+		}
+		sh.proposed[p] = string(data)
+		restored = append(restored, p)
+	}
+	if len(restored) > 0 && sh.ev != nil {
+		sh.ev.Record(map[string]any{"event": "candidate_continued", "paths": restored})
+	}
+	return restored, nil
+}

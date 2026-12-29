@@ -321,7 +321,7 @@ func TestClaudeLineupShapeSubmission(t *testing.T) {
 		shpEq(t, "role", task.Role, executor.RoleShape)
 		shpEq(t, "model", task.Model, "claude-opus-5-5")
 		shpEq(t, "effort", task.Effort, "xhigh")
-		shpEq(t, "rounds", task.MaxRounds, 6)
+		shpEq(t, "rounds", task.MaxRounds, 0)
 		wantSchema, _ := json.Marshal(ShaperToolDefinitions(SubmitTool)[0]["parameters"])
 		if string(task.Schema) != string(wantSchema) {
 			t.Fatalf("external schema differs from local submit: %s != %s", task.Schema, wantSchema)
@@ -360,7 +360,7 @@ func TestClaudeLineupShapeSubmission(t *testing.T) {
 		f.useExternalShape()
 		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(map[string]any{"files": []any{map[string]any{"path": "calc.js", "content": "x"}}})}}
 		_, err := f.shapeWith(x, "Add calc.is_even(n).")
-		shpWantError(t, err, "shape", "invalid_output", "the shaper's output was not a valid Intent after 3 attempts", 1)
+		shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 3 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 		if len(x.starts) != 1 || len(x.inputs) != 3 {
 			t.Fatalf("starts %d, rounds %d", len(x.starts), len(x.inputs))
 		}
@@ -892,7 +892,7 @@ func TestClaudeLineupRefinePreservation(t *testing.T) {
 			reason string
 			cap    int
 		}{
-			"a new file":   {[]func(int, string) (executor.RoundResult, error){result(map[string]any{"files": []any{map[string]any{"path": newPath, "content": "module m {}\n"}}})}, "shape", "refinement_invalid", 0},
+			"a new file":   {[]func(int, string) (executor.RoundResult, error){result(map[string]any{"files": []any{map[string]any{"path": newPath, "content": "module m {}\n"}}})}, "candidate", "executor_round_limit", 0},
 			"a constraint": {[]func(int, string) (executor.RoundResult, error){result(map[string]any{"constraint": "needs a new scenario file"})}, "", "", 0},
 			"no structured": {[]func(int, string) (executor.RoundResult, error){func(int, string) (executor.RoundResult, error) {
 				return executor.RoundResult{}, executor.Fail(executor.ReasonProtocol, "none")

@@ -106,7 +106,7 @@ func TestSubmissionRetryExternal(t *testing.T) {
 		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(outside), result(outside), result(outside)}}
 		f.newSession()
 		_, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Request: "x", External: x.external()})
-		shpWantError(t, err, "shape", "invalid_output", "after 3 attempts", 1)
+		shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 3 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 		shpEq(t, "rounds", x.calls, 3)
 		ev := shpNamed(f.events(), "submission_refused")
 		shpEq(t, "refusals", len(ev), 3)
@@ -122,7 +122,7 @@ func TestSubmissionRetryExternal(t *testing.T) {
 		x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(map[string]any{"files": []any{}}), result(map[string]any{"files": []any{}}), result(map[string]any{"files": []any{}})}}
 		f.newSession()
 		_, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Tools: fixtureTools(f.S), Slug: shpSlug, Revise: f.hash0, Request: "x", External: x.external()})
-		shpWantError(t, err, "shape", "refinement_invalid", "after 3 submissions", 1)
+		shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 3 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 		shpEq(t, "rounds", x.calls, 3)
 		ev := shpNamed(f.evidenceEvents(), "submission_refused")
 		shpEq(t, "refusals", len(ev), 3)
@@ -205,7 +205,13 @@ func TestRetryGateTotalCapRefineConversation(t *testing.T) {
 			if external {
 				x := &shapeExec{t: t, rounds: rounds}
 				exit, err = f.refineWith(x, f.hash0)
-				shpEq(t, "rounds", x.calls, 6)
+				shpEq(t, "rounds", x.calls, 5)
+				shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 5 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
+				shpEq(t, "exit", exit, 1)
+				refEqual(t, "preserved", f.pkg(), before)
+				events := shpNamed(f.evidenceEvents(), "submission_refused")
+				shpEq(t, "refusals", len(events), 5)
+				return
 			} else {
 				exit, err = f.refine(f.hash0)
 				shpEq(t, "requests", len(f.Prov.requests()), 6)

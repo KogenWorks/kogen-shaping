@@ -959,6 +959,7 @@ func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks
 	}
 	defer x.close()
 	defer func() { r.ev.Record(x.summary()) }()
+	repeats := readinessRepeats{}
 	var result refineOutcome
 	err = x.runGoal(ctx, "", func(feedback string) (string, error) {
 		if err := interrupted(ctx, r.s); err != nil {
@@ -997,8 +998,15 @@ func (r *refine) converseExternal(ctx context.Context, role project.Role, blocks
 		case refineConstrained:
 			return "", refineConstraint(out.reason)
 		case refineInvalid:
-			if r.countRefusal(out) {
-				e := sys.Fail("shape", "refinement_invalid", fmt.Sprintf("no valid ready correction after %d submissions; the original draft is preserved", submissionRetryLimit), 1)
+			gate := out.gate
+			if gate == "" {
+				gate = "validation"
+			}
+			r.lastGate = gate
+			n := repeats.note(out.diagnostic)
+			r.ev.Record(map[string]any{"event": "submission_refused", "attempt": x.rounds, "gate": gate, "problems": strings.Split(out.diagnostic, "\n"), "consecutive": n, "total": x.rounds})
+			if n >= readinessRepeatLimit {
+				e := executor.RoundLimit(x.rounds)
 				e.Lines = strings.Split(out.diagnostic, "\n")
 				return "", e
 			}

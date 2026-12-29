@@ -28,7 +28,7 @@ func TestExternalShaperHandedTheSameReadinessFailuresStopsAtTheThird(t *testing.
 	}
 	x := &shapeExec{t: t, rounds: rounds}
 	_, err := f.shapeWith(x, "Add calc.is_even(n). Non-integers raise TypeError.")
-	e := shpWantError(t, err, "shape", "invalid_output", "the same readiness failures were returned 3 times", 1)
+	e := shpWantError(t, err, "candidate", "executor_round_limit", "the same readiness failures were returned 3 times", 1)
 	shpContains(t, "stop lines", strings.Join(e.Lines, "\n"), "readiness failures returned for acknowledgment, see .kogen/local/shaping/is-even/observations-")
 	if len(x.inputs) != 3 {
 		t.Fatalf("%d rounds, want shaping to stop at the third identical return", len(x.inputs))

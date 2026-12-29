@@ -38,14 +38,3 @@ func readinessRepeatNotice(count int) string {
 		"what they name returns them again, and returning them %d times stops shaping. Repair the named assertion or step, or acknowledge it "+
 		"as legitimate missing-feature red by resubmitting the exact current artifact.", count, readinessRepeatLimit)
 }
-
-// readinessRepeatStop is the outcome of the shaper being handed identical readiness failures
-// readinessRepeatLimit times: a repeated identical failure, named, instead of the round cap.
-func readinessRepeatStop(attempt, count int, path string) outcome {
-	return outcome{
-		kind: outNoTool,
-		detail: fmt.Sprintf("the same readiness failures were returned %d times without a change to what they name (latest: submission %d); shaping stopped before the round cap",
-			count, attempt),
-		problems: []string{fmt.Sprintf("last submission (attempt %d): readiness failures returned for acknowledgment, see %s", attempt, path)},
-	}
-}

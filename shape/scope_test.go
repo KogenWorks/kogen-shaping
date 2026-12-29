@@ -177,7 +177,7 @@ func TestScopeRefusalIsRecordedBeforeTheDecisionCheckAndStopsWithoutProgress(t *
 	files["files"].([]any)[1].(map[string]any)["content"] = feature
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(files)}}
 	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
-	e := shpWantError(t, err, "intent", "no_progress", "the draft repeats the same refusal", 1)
+	e := shpWantError(t, err, "candidate", "executor_round_limit", "the executor used its 3 rounds without a verified, reviewed candidate; the candidate is left in place", 1)
 	shpEq(t, "exit", exit, 1)
 	shpContains(t, "problems", strings.Join(e.Lines, "\n"), "Scope check: the Intent is estimated at")
 	shpEq(t, "shaper rounds", x.calls, 3)

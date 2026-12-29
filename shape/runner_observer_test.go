@@ -109,7 +109,7 @@ func TestExternalShapeReceivesTheRunnerObserverRefusalAsFeedback(t *testing.T) {
 	f.runnerObserverReport()
 	x := &shapeExec{t: t, rounds: []func(int, string) (executor.RoundResult, error){result(shpFiles()), result(shpFiles()), result(shpFiles())}}
 	exit, err := f.shapeWith(x, "Add calc.is_even(n).")
-	shpWantError(t, err, "intent", "no_progress", "", 1)
+	shpWantError(t, err, "candidate", "executor_round_limit", "", 1)
 	shpEq(t, "exit", exit, 1)
 	shpEq(t, "rounds", x.calls, 3)
 	for i, in := range x.inputs[1:] {
