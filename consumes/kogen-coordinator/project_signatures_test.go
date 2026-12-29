@@ -47,13 +47,14 @@ func TestProjectSignatures(t *testing.T) {
 		_ func(*project.SourceRef) error                                                                      = project.ValidateSource
 		_ func(string, string, *project.Config) error                                                         = project.WritePackageFacts
 
-		_ func(*project.Config) bool                        = (*project.Config).AcceptanceConfigured
-		_ func(*project.Intent) ([]byte, error)             = (*project.Intent).ProtectedDiff
-		_ func(*project.Intent) []string                    = (*project.Intent).StepFiles
-		_ func(project.Role) bool                           = project.Role.External
-		_ func(*project.SourceRef) *project.SourceRef       = (*project.SourceRef).Archived
-		_ func(*project.SourceRef, *project.SourceRef) bool = (*project.SourceRef).Equal
-		_ func(*project.SourceRef) map[string]any           = (*project.SourceRef).Map
+		_ func(*project.Config) bool                                                              = (*project.Config).AcceptanceConfigured
+		_ func(*project.Intent) []string                                                          = (*project.Intent).StepFiles
+		_ func(string) ([]project.ProtectedEdit, []project.ProtectedEditMistake)                  = project.ProtectedEdits
+		_ func(string, string, *project.Config, *project.Intent) ([]project.ProtectedEdit, error) = project.ValidateProtectedEdits
+		_ func(project.Role) bool                                                                 = project.Role.External
+		_ func(*project.SourceRef) *project.SourceRef                                             = (*project.SourceRef).Archived
+		_ func(*project.SourceRef, *project.SourceRef) bool                                       = (*project.SourceRef).Equal
+		_ func(*project.SourceRef) map[string]any                                                 = (*project.SourceRef).Map
 
 		_ string                  = project.Acceptance{}.Run
 		_ string                  = project.Acceptance{}.StepsDir
@@ -63,7 +64,7 @@ func TestProjectSignatures(t *testing.T) {
 		_ string                  = project.Approval{}.Approver
 		_ string                  = project.Approval{}.ApprovedAt
 		_ map[string]any          = project.Approval{}.SourceProvenance
-		_ string                  = project.Approval{}.ProtectedDiffSHA256
+		_ []project.ProtectedEdit = project.Approval{}.AllowedProtected
 		_ string                  = project.Check{}.Name
 		_ string                  = project.Check{}.Run
 		_ string                  = project.Check{}.ParallelGroup

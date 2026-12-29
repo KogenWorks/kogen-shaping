@@ -1,8 +1,6 @@
 package shape
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -161,18 +159,10 @@ func TestProtectedHistoryProblems(t *testing.T) {
 			"\n```\n"
 	}
 
-	replacement := func(path, after string) map[string][]byte {
-		before, err := os.ReadFile(filepath.Join(root, path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		rows := []replacementRow{{path, base64.StdEncoding.EncodeToString(before), base64.StdEncoding.EncodeToString([]byte(after))}}
-		b, err := json.Marshal(rows)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return map[string][]byte{protectedChangesPath("cur"): b}
+	replacement := func(path, _ string) map[string][]byte {
+		return map[string][]byte{".kogen/intents/cur/intent.md": []byte(path)}
 	}
+	_ = replacement
 
 	cases := []struct {
 		name     string
@@ -190,14 +180,14 @@ func TestProtectedHistoryProblems(t *testing.T) {
 		{
 			name:    "undeclared edit is a problem",
 			intent:  "Edit features/steps/setup-merge__steps.js to remove Merge.",
-			wantSub: "submit its complete new content as a file at that path",
+			wantSub: "This change edits protected file features/steps/setup-merge__steps.js: <reason>.",
 		},
 		{
 			name:   "undeclared unchanged mention is refused with no-change option and existing ways out",
 			intent: "features/steps/setup-merge__steps.js stays as it is.",
 			wantSubs: []string{
 				"features/steps/setup-merge__steps.js belongs to an earlier Intent and is named without a declaration",
-				"to change it, submit its complete new content as a file at that path",
+				`to change it, add "This change edits protected file features/steps/setup-merge__steps.js: <reason>."`,
 				`to delete it whole, add the standalone sentence "This change retires features/steps/setup-merge__steps.js."`,
 				"if the text only cites it, name the Intent instead of the file",
 				"if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is",
@@ -219,34 +209,19 @@ func TestProtectedHistoryProblems(t *testing.T) {
 			wantNone: true,
 		},
 		{
-			name:     "declared replacement accepted",
-			intent:   "Edit features/steps/setup-merge__steps.js to remove Merge.",
-			overlay:  replacement("features/steps/setup-merge__steps.js", "// setup without merge\n"),
+			name:     "declared protected edit accepted",
+			intent:   "Edit features/steps/setup-merge__steps.js to remove Merge.\nThis change edits protected file features/steps/setup-merge__steps.js: remove Merge.\n",
 			wantNone: true,
 		},
 		{
-			name:    "replaced and retired is a problem",
-			intent:  "This change retires features/steps/setup-merge__steps.js.\n",
-			overlay: replacement("features/steps/setup-merge__steps.js", "// setup without merge\n"),
-			wantSub: "both replaced in",
+			name:    "allowed for edit and retired is a problem",
+			intent:  "This change retires features/steps/setup-merge__steps.js.\nThis change edits protected file features/steps/setup-merge__steps.js: update.\n",
+			wantSub: "both allowed for edit and retired",
 		},
 		{
-			name:    "retiring a file of an Intent with a replaced file is a problem",
-			intent:  "This change retires .kogen/intents/old-context/acceptance.feature.\n",
-			overlay: replacement("features/steps/old-context__steps.js", "// old without obsolete\n"),
-			wantSub: "replace this file's content instead of retiring it",
-		},
-		{
-			name:     "retiring a file of another Intent than the replaced one is accepted",
-			intent:   "This change retires .kogen/intents/old-context/acceptance.feature.\n",
-			overlay:  replacement("features/steps/setup-merge__steps.js", "// setup without merge\n"),
+			name:     "retiring a file of another Intent than the allowed edit is accepted",
+			intent:   "This change retires .kogen/intents/old-context/acceptance.feature.\nThis change edits protected file features/steps/setup-merge__steps.js: update.\n",
 			wantNone: true,
-		},
-		{
-			name:    "replacement against changed bytes is a problem",
-			intent:  "Add a normal feature.",
-			overlay: map[string][]byte{protectedChangesPath("cur"): []byte(`[{"path":"features/steps/setup-merge__steps.js","before":"eA==","after":"eQ=="}]`)},
-			wantSub: "before bytes do not match the original file",
 		},
 		{
 			name:     "evidence citation ignored",
@@ -273,7 +248,7 @@ func TestProtectedHistoryProblems(t *testing.T) {
 			intent: removalIntent("homeSearchBtn", ""),
 			wantSubs: []string{
 				`.kogen/intents/find-things/acceptance.feature names the removed screen part "homeSearchBtn" at line 13 in scenario "Open search scenarioTitleOnlyId"`,
-				"submit its complete new content as a file at that path in protected-changes.json",
+				`add "This change edits protected file .kogen/intents/find-things/acceptance.feature: <reason>."`,
 				`add the standalone sentence "This change retires .kogen/intents/find-things/acceptance.feature."`,
 				"list it as an accepted difference instead of a removal",
 			},
@@ -283,15 +258,14 @@ func TestProtectedHistoryProblems(t *testing.T) {
 			intent: removalIntent("stepSearchBtn", ""),
 			wantSubs: []string{
 				`features/steps/find-things__steps.js names the removed screen part "stepSearchBtn" at line 1,`,
-				"submit its complete new content as a file at that path in protected-changes.json",
+				`add "This change edits protected file features/steps/find-things__steps.js: <reason>."`,
 				`add the standalone sentence "This change retires features/steps/find-things__steps.js."`,
 				"list it as an accepted difference instead of a removal",
 			},
 		},
 		{
-			name:     "removed identifier in replaced earlier acceptance feature passes even when kept",
-			intent:   removalIntent("homeSearchBtn", ""),
-			overlay:  replacement(".kogen/intents/find-things/acceptance.feature", "Feature: Find things\n  Scenario: Open search\n    Then find-things: \"homeSearchBtn\" is absent\n"),
+			name:     "removed identifier in allowed earlier acceptance feature passes even when kept",
+			intent:   removalIntent("homeSearchBtn", "") + "\nThis change edits protected file .kogen/intents/find-things/acceptance.feature: update assertion.\n",
 			wantNone: true,
 		},
 		{

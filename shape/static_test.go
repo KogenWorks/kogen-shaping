@@ -2,7 +2,6 @@ package shape
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -345,8 +344,6 @@ func TestStaticBaseRunKeepsReplacedFiles(t *testing.T) {
 	f.git("add", "-A")
 	f.git("commit", "-qm", "earlier Intent and helper")
 	f.write(added, "// BAD\n")
-	f.write(project.IntentDir(approveSlug)+"/protected-changes.json", `[{"path":"`+replaced+`","before":"`+
-		base64.StdEncoding.EncodeToString([]byte("original\n"))+`","after":"`+base64.StdEncoding.EncodeToString([]byte("replacement\n"))+`"}]`)
 	cfg, err := project.LoadConfig(f.Root)
 	if err != nil {
 		t.Fatal(err)
@@ -369,9 +366,9 @@ func TestStaticBaseRunKeepsReplacedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "replacement executable added\n" + // the check on the package
-		"original executable \n" + // its base run
-		"replacement executable added\n" // the next check
+	want := "original executable added\n" +
+		"original executable \n" +
+		"original executable added\n"
 	if string(b) != want {
 		t.Errorf("the checks saw\n%s\nwant\n%s", b, want)
 	}

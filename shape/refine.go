@@ -1515,6 +1515,11 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 	} else if len(silProblems) > 0 {
 		return r.refused(attempt, "silencing", strings.Join(silProblems, "\n"))
 	}
+	if peProblems, err := protectedEditsRequestProblems(r.scratch, r.slug, r.cfg, candidate, bound.request, nil); err != nil {
+		return "", refineOutcome{}, err
+	} else if len(peProblems) > 0 {
+		return r.refused(attempt, "protected_edits", strings.Join(peProblems, "\n"))
+	}
 	problems, err := boundaryProblemsAt(r.scratch, r.slug, bound.request)
 	if err != nil {
 		return "", refineOutcome{}, err
@@ -1562,11 +1567,6 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 			return "", refineOutcome{}, err
 		} else if text != "" {
 			return r.refused(attempt, "step_selfcheck", text)
-		}
-		if text, err := checks.replacementLoadCheck(ctx); err != nil {
-			return "", refineOutcome{}, err
-		} else if text != "" {
-			return r.refused(attempt, "replacement_load", text)
 		}
 	}
 	hash, err := checks.packageHash()

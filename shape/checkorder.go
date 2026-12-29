@@ -283,29 +283,19 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 	// A package that passes the early gates is written, as before, so a stopped shaping keeps
 	// its draft; a package that fails one is never written: it may name files it does not own.
 	if !slices.ContainsFunc(held, func(h heldRefusal) bool {
-		return slices.Contains([]string{"intent", "step_ownership", "retained", "publication", "validation", "protected_history", "design_references", "silencing"}, h.gate)
+		return slices.Contains([]string{"intent", "step_ownership", "retained", "publication", "validation", "protected_edits", "protected_history", "design_references", "silencing"}, h.gate)
 	}) {
 		if err := sh.writeAttempt(sortedKeys(sh.proposed)); err != nil {
 			return "", outcome{}, false, err
 		}
 	}
 	if has("publication") {
-		// A publication refusal retains nothing of its submission.
 		if before == nil {
 			before = map[string]string{}
 		}
 		sh.proposed = before
 		if err := sh.keepProposals(); err != nil {
 			return "", outcome{}, false, err
-		}
-		// That includes a withdrawal: the replacement file an earlier round wrote goes back.
-		sidecar := protectedChangesPath(sh.slug)
-		if rows, ok := before[sidecar]; ok {
-			if _, written := sh.originals[sidecar]; written {
-				if err := os.WriteFile(filepath.Join(sh.root, sidecar), []byte(rows), 0o666); err != nil {
-					return "", outcome{}, false, err
-				}
-			}
 		}
 	}
 	// A refused decision must not be written back. This follows the publication reset, so that the
@@ -353,14 +343,6 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 			sh.refused("step_selfcheck", strings.Split(feedback, "\n")[1:])
 			sh.holdText(feedback)
 		}
-	}
-	loadFeedback, err := sh.replacementLoadCheck(ctx)
-	if err != nil {
-		return err
-	}
-	if loadFeedback != "" {
-		sh.refused("replacement_load", strings.Split(loadFeedback, "\n")[1:])
-		sh.holdText(loadFeedback)
 	}
 	// Any held rule refusal still runs static checks, but never calls a model.
 	eligible := len(sh.batch) == 0 && sh.heldRecord == nil

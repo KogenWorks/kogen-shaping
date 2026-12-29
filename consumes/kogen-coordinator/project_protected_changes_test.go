@@ -1,75 +1,51 @@
 package consumes
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"github.com/KogenAI/kogen-coordinator/project"
 )
 
-// TestIntentProtectedDiff pins the exact protected replacement proposal Shape reads for the
-// approval card and binds at confirmation: the exact sidecar bytes for a valid proposal, nil
-// for an absent one, and an error when the proposal is malformed or its before bytes are not
-// the original file. Reading the proposal never changes the target.
-func TestIntentProtectedDiff(t *testing.T) {
-	dir, _ := newProject(t)
-	i := &project.Intent{Root: dir, Slug: slug}
-	if b, err := i.ProtectedDiff(); b != nil || err != nil {
-		t.Fatalf("ProtectedDiff without a sidecar = %q, %v, want nil, nil", b, err)
+func TestIntentProtectedEdits(t *testing.T) {
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
 	}
-	orig, err := os.ReadFile(filepath.Join(dir, project.ConfigPath))
+	git("init", "-q")
+	write(t, dir, ".kogen/project.yaml", "version: 1\nprotect:\n  - guard.txt\n")
+	write(t, dir, "guard.txt", "original\n")
+	write(t, dir, "plain.txt", "plain\n")
+	git("add", "-A")
+	git("commit", "-qm", "init")
+
+	cfg, err := project.LoadConfig(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sidecar := project.IntentDir(slug) + "/protected-changes.json"
-	row := func(before, after string) string {
-		b, err := json.Marshal([]map[string]string{{
-			"path":   project.ConfigPath,
-			"before": base64.StdEncoding.EncodeToString([]byte(before)),
-			"after":  base64.StdEncoding.EncodeToString([]byte(after)),
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(b) + "\n"
+	validText := "# Title\n\nSlug: " + slug + "\n\nThis change edits protected file guard.txt: needed.\n"
+	edits, mistakes := project.ProtectedEdits(validText)
+	if len(mistakes) != 0 || len(edits) != 1 || edits[0].Path != "guard.txt" || edits[0].Reason != "needed" {
+		t.Fatalf("ProtectedEdits = %+v, %+v", edits, mistakes)
 	}
-	valid := row(string(orig), string(orig)+"# replaced\n")
-	write(t, dir, sidecar, valid)
-	commitAll(t, dir, "proposal")
-	b, err := i.ProtectedDiff()
-	if err != nil || string(b) != valid {
-		t.Fatalf("ProtectedDiff = %q, %v, want the exact sidecar bytes %q", b, err, valid)
+	got, err := project.ValidateProtectedEdits(dir, slug, cfg, &project.Intent{Root: dir, Slug: slug, Text: validText})
+	if err != nil || len(got) != 1 || got[0].Path != "guard.txt" {
+		t.Fatalf("ValidateProtectedEdits = %+v, %v", got, err)
 	}
-	if now, err := os.ReadFile(filepath.Join(dir, project.ConfigPath)); err != nil || string(now) != string(orig) {
-		t.Fatalf("reading the proposal changed the target: %q, %v", now, err)
+	if _, err := project.ValidateProtectedEdits(dir, slug, cfg, &project.Intent{
+		Root: dir, Slug: slug,
+		Text: "# Title\n\nSlug: " + slug + "\n\nThis change edits protected file plain.txt: no.\n",
+	}); err == nil {
+		t.Fatalf("ValidateProtectedEdits accepted unprotected path, want error")
 	}
-	for _, c := range []struct{ name, text string }{
-		{"before not the original", row(string(orig)+"# drift\n", string(orig)+"# replaced\n")},
-		{"empty array", "[]\n"},
-		{"no-op replacement", row(string(orig), string(orig))},
-	} {
-		write(t, dir, sidecar, c.text)
-		if b, err := i.ProtectedDiff(); b != nil || err == nil {
-			t.Errorf("%s: ProtectedDiff = %q, %v, want nil and an error", c.name, b, err)
-		}
-	}
-}
-
-// TestParseConfig pins the parser Shape uses for the proposed bytes of a project.yaml
-// replacement: the configured checks with name and command, and an error for invalid text.
-func TestParseConfig(t *testing.T) {
-	cfg, err := project.ParseConfig(projectYAML, project.ConfigPath)
-	if err != nil {
-		t.Fatalf("project.ParseConfig: %v", err)
-	}
-	if len(cfg.Checks) != 2 || cfg.Checks[0].Name != "format" || cfg.Checks[0].Run != `test -z "$(gofmt -l .)"` ||
-		cfg.Checks[1].Name != "go-test" || cfg.Checks[1].Run != "go test ./..." {
-		t.Errorf("ParseConfig checks = %+v, want format and go-test with their commands", cfg.Checks)
-	}
-	if _, err := project.ParseConfig("commands: {}\n", project.ConfigPath); err == nil {
-		t.Error("ParseConfig of text without a version must fail")
+	if _, err := os.Stat(filepath.Join(dir, "guard.txt")); err != nil {
+		t.Fatalf("guard.txt missing: %v", err)
 	}
 }

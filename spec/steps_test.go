@@ -605,8 +605,8 @@ func bindings() []binding {
 			all := slices.Repeat([]any{a[1], want}, n)
 			w.equal("resumed context receipts", digests, all)
 		}),
-		bind(`one context receipt of kind `+quoted+` carries the digest of the repaired request`, func(w *world, a []string) {
-			repaired := "Add calc.is_even(n).\n`settings/app.cfg` is protected: the change must not touch it."
+		bind(`one context receipt of kind `+quoted+` carries the digest of the intact protected request`, func(w *world, a []string) {
+			original := "Add calc.is_even(n). Edit `settings/app.cfg` to enable it."
 			var digests []any
 			for _, e := range w.f.events(".kogen/local/shaping/is-even/events.ndjson") {
 				if e["event"] == "context_inputs" {
@@ -615,7 +615,7 @@ func bindings() []binding {
 					digests = append(digests, e["kind"], r["sha256"])
 				}
 			}
-			w.equal("context receipts", digests, []any{a[0], shape.ContentHash([]byte(repaired))})
+			w.equal("context receipts", digests, []any{a[0], shape.ContentHash([]byte(original))})
 		}),
 		bind(`one refine context receipt carries the digest of the correction`, func(w *world, _ []string) {
 			matches, err := filepath.Glob(filepath.Join(w.f.Root, ".kogen/local/refinements/*/events.ndjson"))
@@ -633,23 +633,16 @@ func bindings() []binding {
 			}
 			w.equal("refine context receipts", digests, []any{"refine", shape.ContentHash([]byte(correction))})
 		}),
-		bind(`the model was told the protected files must not be touched once`, func(w *world, _ []string) {
+		bind(`the model received every protected file demand intact`, func(w *world, _ []string) {
 			first := w.f.Prov.requests()[0]
-			for _, notice := range []string{
-				"`settings/app.cfg` is protected: the change must not touch it.",
-				"`./settings/app.cfg` is protected: the change must not touch it.",
-				"`guard.txt` is protected: the change must not touch it.",
+			for _, demand := range []string{
+				"Edit `settings/app.cfg`",
+				"`settings/app.cfg` must be updated",
+				"Modify `./settings/app.cfg`",
+				"Update `guard.txt`",
 			} {
-				w.contains("first request", first, notice)
-				w.equal("notice count for "+notice, strings.Count(first, notice), 1)
+				w.contains("first request", first, demand)
 			}
-		}),
-		bind(`the model was never told to edit the protected files`, func(w *world, _ []string) {
-			sent := w.sent()
-			w.missing("model requests", sent, "Edit `settings/app.cfg`")
-			w.missing("model requests", sent, "`settings/app.cfg` must be updated")
-			w.missing("model requests", sent, "Modify `./settings/app.cfg`")
-			w.missing("model requests", sent, "Update `guard.txt`")
 		}),
 		bind(`the model kept the negated protected statement and unprotected edit`, func(w *world, _ []string) {
 			first := w.f.Prov.requests()[0]

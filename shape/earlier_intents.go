@@ -24,7 +24,7 @@ func closedShaperInstructions() string {
 		earlierIntentsClosed)
 	return replacePassage(s,
 		" Earlier Intents' acceptance tests made false by a removal",
-		"retirement path unchanged.",
+		"protected-edit allowance and retirement path.",
 		"")
 }
 

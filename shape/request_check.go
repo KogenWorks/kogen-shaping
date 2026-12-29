@@ -7,7 +7,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,9 +51,7 @@ var (
 )
 
 const (
-	requestNameLimit   = 200
-	requestEditVerbs   = `edit|modify|change|update|rewrite|overwrite|replace|delete|remove|append|patch|alter|write|create|add|fix|adjust|extend`
-	requestEditedForms = `edited|modified|changed|updated|rewritten|overwritten|replaced|deleted|removed|appended|patched|altered|written|created|added|fixed|adjusted|extended`
+	requestNameLimit = 200
 )
 
 // requestOutcomeNoise are the words that carry no observable outcome of their own: the same
@@ -158,76 +155,6 @@ func requestPaths(request string) []string {
 	return out
 }
 
-// editDemandRe matches a sentence that demands an edit of the path: an edit verb with the path as
-// its object, or the path followed by what must be done to it.
-func editDemandRe(path string) *regexp.Regexp {
-	p := "`" + regexp.QuoteMeta(path) + "`"
-	return regexp.MustCompile(`(?i)\b(?:` + requestEditVerbs + `)\b[^` + "`" + `\n]{0,40}` + p +
-		`|` + p + `[^` + "`" + `\n.]{0,40}\b(?:` + requestEditedForms + `)\b`)
-}
-
-// repairProtectedDemands removes the sentences that demand an edit of a protected file and puts a
-// line that says the change must not touch it where the first of them stood. It returns the
-// repaired request and the protected files it repaired for, which are empty when nothing changed.
-func repairProtectedDemands(request string, protected []string) (string, []string) {
-	protectedSet := map[string]bool{}
-	for _, p := range protected {
-		protectedSet[p] = true
-	}
-	var named []string
-	for _, token := range requestPaths(request) {
-		if p := strings.TrimPrefix(token, "./"); protectedSet[p] {
-			named = append(named, token)
-		}
-	}
-	var repaired []string
-	lines := strings.Split(request, "\n")
-	var out []string
-	for _, line := range lines {
-		var keep strings.Builder
-		var limits []string
-		rest := line
-		for rest != "" {
-			end := len(rest)
-			if loc := requestSentenceRe.FindStringIndex(rest); loc != nil {
-				end = loc[1]
-			}
-			sentence := rest[:end]
-			rest = rest[end:]
-			demand := ""
-			if !requestNegationRe.MatchString(sentence) {
-				for _, token := range named {
-					if editDemandRe(token).MatchString(sentence) {
-						demand = token
-						break
-					}
-				}
-			}
-			if demand == "" {
-				keep.WriteString(sentence)
-				continue
-			}
-			if !slices.Contains(repaired, demand) {
-				repaired = append(repaired, demand)
-				limits = append(limits, "`"+demand+"` is protected: the change must not touch it.")
-			}
-		}
-		if len(limits) == 0 && keep.String() == line {
-			out = append(out, line)
-			continue
-		}
-		if strings.TrimSpace(keep.String()) != "" {
-			out = append(out, strings.TrimRight(keep.String(), " \t"))
-		}
-		out = append(out, limits...)
-	}
-	if len(repaired) == 0 {
-		return request, nil
-	}
-	return strings.Join(out, "\n"), repaired
-}
-
-// requestFindings are the rewrite lines of the refusing findings of the request, one per finding.
 func requestFindings(root, request string) []string {
 	var lines []string
 	scenarios := requestScenarios(request)
@@ -250,6 +177,10 @@ func requestFindings(root, request string) []string {
 		lines = append(lines, fmt.Sprintf("`Depends-on: %s` names a prerequisite that is not in this checkout's history (no commit carries `Kogen-Intent: %s`): land it first, or remove the line", slug, slug))
 	}
 	lines = append(lines, requestPermissionMistakes(request)...)
+	_, editMistakes := project.ProtectedEdits(request)
+	for _, m := range editMistakes {
+		lines = append(lines, fmt.Sprintf("request line %d: %q must be `This change edits protected file <path>: <reason>.`", m.Line, m.Text))
+	}
 	return lines
 }
 
@@ -308,24 +239,14 @@ func requestRefusal(root, request string) error {
 	return e
 }
 
-func checkRequest(s *sys.Session, root string, cfg *project.Config, request string) (string, error) {
+func checkRequest(_ *sys.Session, root string, cfg *project.Config, request string) (string, error) {
 	if err := requestRefusal(root, request); err != nil {
 		return "", err
 	}
-	protected, err := project.Protected(root, cfg)
-	if err != nil {
+	if _, err := project.Protected(root, cfg); err != nil {
 		return "", err
 	}
-	repaired, files := repairProtectedDemands(request, protected)
-	if len(files) > 0 {
-		quoted := make([]string, len(files))
-		for i, f := range files {
-			quoted[i] = "`" + f + "`"
-		}
-		s.Progress("request repaired: removed the instruction to edit " + strings.Join(quoted, ", ") +
-			", which is protected, and added a line saying the change must not touch it")
-	}
-	return repaired, nil
+	return request, nil
 }
 
 // requestScenarioNames are the scenario names the request declares: each numbered acceptance item

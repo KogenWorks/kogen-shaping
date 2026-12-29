@@ -421,7 +421,7 @@ Feature: Shaping a request
     Given a signed-in project protecting "settings/*.cfg"
     And the shaper submits the package
     When a request that demands an edit of the protected file is shaped
-    Then one context receipt of kind "shape" carries the digest of the repaired request
+    Then one context receipt of kind "shape" carries the digest of the intact protected request
     Given a signed-in project
     And the shaper asks "Should odd numbers raise?" before it submits
     When the request is shaped
@@ -441,17 +441,16 @@ Feature: Shaping a request
     And the model was never asked
 
   @SHP-13
-  Scenario: A demand to edit a protected file is removed
+  Scenario: A demand to edit a protected file reaches shaping intact
     Given a signed-in project protecting "settings/*.cfg" and "guard.txt"
     And the shaper submits the package
     When a request with active, passive, dot-slash, root-file, negated and unprotected file statements is shaped
-    Then the model was told the protected files must not be touched once
-    And the model was never told to edit the protected files
+    Then the model received every protected file demand intact
     And the model kept the negated protected statement and unprotected edit
     Given a signed-in project with one protected file for each edit verb
     And the shaper submits the package
     When a request that demands each edit is shaped
-    Then every demand was replaced by the statement that its file must not be touched
+    Then every edit demand reached the model intact
 
   @SHP-15
   Scenario: A comment permission is accepted for one exact file

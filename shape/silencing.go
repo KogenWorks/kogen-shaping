@@ -1,7 +1,6 @@
 package shape
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,8 +125,7 @@ func cardLines(intentText string, comments bool) []string {
 //   - when compareRequest is true, permission lines in intent.md that do not stand verbatim
 //     (ignoring leading/trailing spaces) in allowedTexts, and permission lines in allowedTexts
 //     missing from intent.md;
-//   - package files (step files, drivers, and the new content of replaced protected files in
-//     protected-changes.json) compared against head with silencing.Compare.
+//   - package files (step files and drivers) compared against head with silencing.Compare.
 func checkPackageSilencing(repo *git.Repo, root, head, slug, intentText string, intent *project.Intent, merged map[string]string, compareRequest bool, allowedTexts []string) ([]string, error) {
 	var problems []string
 	intentPerms, intentMistakes := parsePermissions(intentText)
@@ -188,7 +186,6 @@ func checkPackageSilencing(repo *git.Repo, root, head, slug, intentText string, 
 		project.FeaturePath(slug):                  true,
 		project.ModelPath(slug):                    true,
 		project.IntentDir(slug) + "/controls.json": true,
-		protectedChangesPath(slug):                 true,
 	}
 	for p, body := range merged {
 		if skip[p] {
@@ -196,15 +193,6 @@ func checkPackageSilencing(repo *git.Repo, root, head, slug, intentText string, 
 		}
 		if _, exists := content[p]; !exists {
 			content[p] = body
-		}
-	}
-	if diff, err := protectedDiff(root, slug, ov); err == nil && diff != nil {
-		if rows, err := replacementRows(diff); err == nil {
-			for _, row := range rows {
-				if after, err := base64.StdEncoding.DecodeString(row.After); err == nil {
-					content[row.Path] = string(after)
-				}
-			}
 		}
 	}
 

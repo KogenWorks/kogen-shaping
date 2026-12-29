@@ -72,22 +72,12 @@ func picturePackage(checkout, root, slug string, cfg *project.Config, overlay ma
 		}
 	}
 	paths := slices.Concat(sortedKeys(overlay), removed, standaloneRetirementPaths(string(text)))
-	// An unreadable Intent or replacement file is refused by the checks that read them.
 	if intent, err := project.ReadIntent(root, slug, overlay); err == nil {
 		paths = append(paths, intent.Acceptance...)
 	}
-	diff, err := protectedDiff(root, slug, overlay)
-	if err != nil {
-		return false, nil
-	}
-	if diff != nil {
-		rows, err := replacementRows(diff)
-		if err != nil {
-			return false, err
-		}
-		for _, r := range rows {
-			paths = append(paths, r.Path)
-		}
+	edits, _ := project.ProtectedEdits(string(text))
+	for _, edit := range edits {
+		paths = append(paths, edit.Path)
 	}
 	folder := path.Clean(configuredStepsDir(cfg)) + "/"
 	return !slices.ContainsFunc(paths, func(p string) bool { return strings.HasPrefix(path.Clean(p), folder) }), nil

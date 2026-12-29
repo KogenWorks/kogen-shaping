@@ -115,6 +115,7 @@ var contractReviewInstructions = strings.Join([]string{
 	"Read-only: use only read_file, list_files and search_text, then call " + SubmitContractReviewTool + " once.",
 	"Every requirement must be decidable from the checkout and the Intent: the Review reads only the checkout. In the array outside_checkout report, as {requirement, outside_file, why}, each requirement in the candidate intent.md or acceptance expectation in the candidate acceptance.feature or a step file the Intent lists under Acceptance that can be decided only by reading a file outside the checkout (a host path such as /home/user/fix.patch or a path above the repository root); requirement is {path, quote} with the exact text copied from that candidate file, outside_file the outside file and why the reason. A path mentioned only as background or evidence, or an Intent that states the requirement in its own words, is not a finding. When unsure, report nothing. Answer outside_checkout [] when there is none.",
 	"Answer picture_conflicts [] when there is none or when the input has no section Design references.",
+	"In the array protected_edits report, as {path, quote, why}, each `This change edits protected file <path>: <reason>.` line in the candidate intent.md that allows editing a protected file wider than what the Request asks for (for example, a file the Request forbids changing, a configuration file when no configuration change is requested, or a file not needed by the Request); path is the exact repository-relative path, quote is the exact declaration line copied from intent.md, and why explains how it is wider than the Request. Answer protected_edits [] when there is none.",
 	"An expectation is an assertion, an expected value or output, or a call with its arguments, in the candidate acceptance.feature or in a step file the Intent lists under Acceptance. Report a finding only when the expectation contradicts the candidate intent.md (a rule, table, example or boundary it states) or another acceptance expectation in this candidate, or the original Request, or the behaviour of repository code or text that the candidate does not change and the Intent keeps unchanged (for example an output envelope, a required argument, or a file another command writes).",
 	"Compare expectations across all scenarios against the same finished implementation and the Request, including a file required to change in one scenario and stay unchanged in another. Different fixture inputs can validly give different results; do not report those as conflicts. For a cross-scenario finding name both scenarios in why and quote the conflicting expectation as contract; for a request conflict use contract.path <request> and quote the Request exactly.",
 	"Also report a finding when an expectation in a candidate step file cannot hold because of the same test's own earlier statements or the fixtures it relies on, in exactly three cases: (1) a record or value the test removed or replaced earlier in the same test is used again later (for example a fixture record destroyed at one line and looked up again at a later line); (2) a created or numbered record collides with a uniqueness rule that repository code the Intent keeps unchanged enforces and that the fixtures already occupy (for example a unique index on cards(account_id, number) with fixtures already owning numbers 1-3, or a counter reset that makes the next number repeat one already created); (3) an expected value is computed in a different request or tenant context than the one the checked output is produced in (for example an expected href built outside the untenanted block while the page renders untenanted). Give the expectation as expectation and, as contract, the exact earlier statement from a candidate file in the package (or the exact text of the unchanged repository file) that makes it impossible. A scenario that fails only because the requested feature is missing is not a finding. When unsure, report nothing.",
@@ -188,6 +189,12 @@ func contractReviewSchema() map[string]any {
 		"required":             []any{"file", "picture", "path", "quote", "why"},
 		"additionalProperties": false,
 	}
+	protectedEdit := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{"path": s, "quote": s, "why": s},
+		"required":             []any{"path", "quote", "why"},
+		"additionalProperties": false,
+	}
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -196,8 +203,9 @@ func contractReviewSchema() map[string]any {
 			"invented":          map[string]any{"type": "array", "items": invented}, "guarantees": map[string]any{"type": "array", "items": guarantee}, "failure_modes": map[string]any{"type": "array", "items": mode},
 			"outside_checkout":  map[string]any{"type": "array", "items": outside},
 			"picture_conflicts": map[string]any{"type": "array", "items": picture},
+			"protected_edits":   map[string]any{"type": "array", "items": protectedEdit},
 		},
-		"required":             []any{"findings", "environment", "properties", "invented", "guarantees", "failure_modes", "required_controls", "outside_checkout", "picture_conflicts"},
+		"required":             []any{"findings", "environment", "properties", "invented", "guarantees", "failure_modes", "required_controls", "outside_checkout", "picture_conflicts", "protected_edits"},
 		"additionalProperties": false,
 	}
 }
@@ -620,8 +628,9 @@ type contractConfirmed struct {
 	// outside are the item lines of the confirmed outside-checkout findings, outsideFixes their fix lines.
 	outside, outsideFixes []string
 	// pictures are the item lines of the confirmed picture conflicts.
-	pictures   []string
-	properties []string
+	pictures       []string
+	protectedEdits []string
+	properties     []string
 	// wrong are the lines of the wrong-implementation check, with their headline.
 	wrong         []string
 	wrongHeadline string
@@ -636,12 +645,12 @@ type contractConfirmed struct {
 }
 
 func (c contractConfirmed) empty() bool {
-	return len(c.contradictions) == 0 && len(c.failureModes) == 0 && len(c.environment) == 0 && len(c.outside) == 0 && len(c.pictures) == 0 && len(c.properties) == 0 && len(c.wrong) == 0
+	return len(c.contradictions) == 0 && len(c.failureModes) == 0 && len(c.environment) == 0 && len(c.outside) == 0 && len(c.pictures) == 0 && len(c.protectedEdits) == 0 && len(c.properties) == 0 && len(c.wrong) == 0
 }
 
 // all is every line, contradictions first, as the contradictions record keeps them.
 func (c contractConfirmed) all() []string {
-	return slices.Concat(c.contradictionLines(), c.failureModeLines(), c.environment, interleaveFixes(c.outside, c.outsideFixes), c.pictures, c.properties, c.wrong)
+	return slices.Concat(c.contradictionLines(), c.failureModeLines(), c.environment, interleaveFixes(c.outside, c.outsideFixes), c.pictures, c.protectedEdits, c.properties, c.wrong)
 }
 
 func interleaveFixes(items, fixes []string) []string {
@@ -747,6 +756,9 @@ func contractFeedback(c contractConfirmed) string {
 	}
 	if len(c.pictures) > 0 {
 		out = append(append(out, pictureHeadline(len(c.pictures))), c.pictures...)
+	}
+	if len(c.protectedEdits) > 0 {
+		out = append(append(out, protectedEditHeadline(len(c.protectedEdits))), c.protectedEdits...)
 	}
 	if len(c.properties) > 0 {
 		out = append(append(out, propertyHeadline(countProblemLines(c.properties))), c.properties...)
@@ -1192,7 +1204,15 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 			evidenced = append(evidenced, contractPictureFindingLine(len(evidenced)+1, pictureItems[i]))
 		}
 	}
-	total := len(findings) + len(envFindings) + len(outsideItems) + len(pictureItems)
+	firstProtectedEdit := len(evidenced) + 1
+	protectedEditItems := make([]contractProtectedEditItem, len(args.protectedEdits))
+	for i, f := range args.protectedEdits {
+		protectedEditItems[i] = ev.protectedEditItem(f)
+		if protectedEditItems[i].evidenced {
+			evidenced = append(evidenced, contractProtectedEditFindingLine(len(evidenced)+1, protectedEditItems[i]))
+		}
+	}
+	total := len(findings) + len(envFindings) + len(outsideItems) + len(pictureItems) + len(protectedEditItems)
 	sent := len(evidenced)
 	counted := make([]bool, len(props))
 	for i, p := range props {
@@ -1233,9 +1253,10 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 	lines.addAudit(audited)
 	lines.outside, lines.outsideFixes = applyOutsideVerdicts(outsideItems, firstOutside, verdicts)
 	lines.pictures = applyPictureVerdicts(pictureItems, firstPicture, verdicts)
+	lines.protectedEdits = applyProtectedEditVerdicts(protectedEditItems, firstProtectedEdit, verdicts)
 	lines.properties = append(applyPropertyVerdicts(props, problems, sent+1, verdicts), slices.Concat(repair.refusals, baselineRefusals)...)
 	result := "clean"
-	confirmed := len(lines.contradictions) + len(lines.failureModes) + len(lines.environment) + len(lines.outside) + len(lines.pictures)
+	confirmed := len(lines.contradictions) + len(lines.failureModes) + len(lines.environment) + len(lines.outside) + len(lines.pictures) + len(lines.protectedEdits)
 	if !lines.empty() {
 		result = "refused"
 	}
@@ -1245,14 +1266,15 @@ func (sh *shaping) contractCheckWithSource(ctx context.Context, hash, observatio
 }
 
 type contractAnswer struct {
-	raw         map[string]any
-	findings    []contractFinding
-	environment []contractEnvFinding
-	properties  []propertyReport
-	audit       auditReport
-	outside     []contractOutsideFinding
-	pictures    []contractPictureFinding
-	verdicts    []contractVerdict
+	raw            map[string]any
+	findings       []contractFinding
+	environment    []contractEnvFinding
+	properties     []propertyReport
+	audit          auditReport
+	outside        []contractOutsideFinding
+	pictures       []contractPictureFinding
+	protectedEdits []contractProtectedEditFinding
+	verdicts       []contractVerdict
 }
 
 // parse replaces the whole answer with the one in args.
@@ -1277,6 +1299,12 @@ func (a *contractAnswer) parse(kind string, args map[string]any) error {
 			if v, has := rest["picture_conflicts"]; has {
 				delete(rest, "picture_conflicts")
 				a.pictures, why = parsePictureConflicts(v)
+			}
+		}
+		if why == "" {
+			if v, has := rest["protected_edits"]; has {
+				delete(rest, "protected_edits")
+				a.protectedEdits, why = parseContractProtectedEdits(v)
 			}
 		}
 		if why == "" {

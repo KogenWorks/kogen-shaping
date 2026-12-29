@@ -69,7 +69,7 @@ type controlsImpl struct {
 // controlsUnproven is one unproven scenario entry of a deferred controls.json.
 type controlsUnproven struct {
 	scenario string // plain resolved scenario or outline name
-	needs    string // path of the large tracked file or protected-changes.json entry
+	needs    string // path of the large tracked file or allowed protected edit
 }
 
 // deferredUnprovenFailure records an unproven scenario's first failure line (or needs path when
@@ -125,7 +125,7 @@ type controlsRules struct {
 	protect    []string        // the configured protect patterns
 	checks     []string        // the names of the configured checks
 	blobs      map[string]int  // tracked files of the candidate tree and their byte sizes
-	protected  map[string]bool // paths listed in the Intent's protected-changes.json
+	protected  map[string]bool // paths declared with This change edits protected file in intent.md
 }
 
 var controlsCucumberConfigs = []string{"cucumber.js", "cucumber.cjs", "cucumber.mjs", "cucumber.json", "cucumber.yaml", "cucumber.yml"}
@@ -369,7 +369,7 @@ func parseDeferredControls(top map[string]any, reason string, scenarios []projec
 					}
 				}
 				if !largeTracked && !rules.protected[needs] {
-					problems = append(problems, fmt.Sprintf("- controls.json: unproven entry %d: needs path %q must be a tracked file of the candidate tree larger than %d bytes or listed in protected-changes.json", i+1, needsStr, controlsMaxBytes))
+					problems = append(problems, fmt.Sprintf("- controls.json: unproven entry %d: needs path %q must be a tracked file of the candidate tree larger than %d bytes or declared with \"This change edits protected file <path>: <reason>.\" in intent.md", i+1, needsStr, controlsMaxBytes))
 				}
 				cf.unproven = append(cf.unproven, controlsUnproven{scenario: plain, needs: needs})
 			}
@@ -1925,20 +1925,19 @@ func (sh *shaping) candidateBlobs() map[string]int {
 	return blobs
 }
 
-// controlsProtectedPaths returns the paths listed in the Intent's protected-changes.json
-// (from overlay if non-nil, else from disk).
 func controlsProtectedPaths(root, slug string, overlay map[string][]byte) map[string]bool {
 	out := map[string]bool{}
-	diff, err := protectedDiff(root, slug, overlay)
-	if err != nil || diff == nil {
+	var text string
+	if b, ok := overlay[project.IntentMDPath(slug)]; ok {
+		text = string(b)
+	} else if b, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil {
+		text = string(b)
+	} else {
 		return out
 	}
-	rows, err := replacementRows(diff)
-	if err != nil {
-		return out
-	}
-	for _, r := range rows {
-		out[r.Path] = true
+	edits, _ := project.ProtectedEdits(text)
+	for _, edit := range edits {
+		out[edit.Path] = true
 	}
 	return out
 }

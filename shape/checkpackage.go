@@ -278,6 +278,11 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 	out.add(scopeGate, sh.lintScope(merged, intent, scenarios)...)
 
 	text, _ := sh.lintText(merged, intentPath)
+	if peProblems, err := protectedEditsRequestProblems(sh.root, sh.slug, sh.cfg, intent, sh.request, sh.rounds); err != nil {
+		return nil, err
+	} else {
+		out.add("protected_edits", peProblems...)
+	}
 	if histProblems, undeclared, err := protectedHistory(sh.root, sh.slug, text, overlayOf(merged)); err != nil {
 		return nil, err
 	} else {

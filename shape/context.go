@@ -253,7 +253,7 @@ func contextBlocks(p promptInput) ([]any, error) {
 	if p.closeEarlier {
 		b.WriteString(earlierIntentsClosed)
 	} else {
-		b.WriteString("Files of earlier Intents (every file under another Intent's `.kogen/intents/<other-slug>/` directory and every path listed under another Intent's `Acceptance:` section) are not protected paths for this report: when the request makes an earlier Intent's assertion false, change only those assertions by submitting the file at its own path as `patch` (a small change of an earlier file is best sent as a patch) or as its complete new content, send all changes of earlier files in the same submission as the Intent that names them, and keep every other assertion as strict as it is; delete a file only when everything it tests is removed, with a standalone sentence `This change retires <exact repository-relative path>.`.")
+		b.WriteString("Files of earlier Intents (every file under another Intent's `.kogen/intents/<other-slug>/` directory and every path listed under another Intent's `Acceptance:` section) are not protected paths for this report: when the request makes an earlier Intent's assertion false, keep every other assertion as strict as it is and declare `This change edits protected file <exact repository-relative path>: <reason>.` in `intent.md`; delete a file only when everything it tests is removed, with a standalone sentence `This change retires <exact repository-relative path>.`.")
 	}
 	b.WriteString("\n\n")
 	b.WriteString("Full contract inclusions: exact request, Q&A, README, testing rules and protection/automatic baseline are authoritative and are not clipped.\n")

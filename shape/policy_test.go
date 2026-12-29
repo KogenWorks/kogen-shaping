@@ -216,7 +216,7 @@ func TestShaperOneTimeProofGuidance(t *testing.T) {
 		"## One-time proofs",
 		"empty `Acceptance:`, no `acceptance.feature`",
 		"keeps normal scenarios only for the added or changed behaviour",
-		"protected-replacement and retirement path unchanged",
+		"protected-edit allowance and retirement path",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("shaper instructions missing %q", want)

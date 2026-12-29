@@ -1,11 +1,9 @@
 package shape
 
 import (
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -130,11 +128,10 @@ func proseDirectiveLines(intentText string) []string {
 var evidenceMarkerRe = regexp.MustCompile(`\(evidence:[^)]*\)`)
 
 // protectedHistoryProblems checks what a package declares about earlier Intents' files. A change
-// to one is declared by a replacement row in the Intent's protected-changes.json, a whole
-// deletion by a standalone "This change retires <exact path>." sentence. It returns the problems
-// of an invalid replacement proposal, of a file both replaced and retired, and of an earlier
-// Intent's file the directive prose names without either declaration. overlay supplies the
-// proposal of a package that is not yet on disk.
+// to one is declared by "This change edits protected file <exact path>: <reason>." in intent.md,
+// a whole deletion by a standalone "This change retires <exact path>." sentence. It returns the
+// problems of a file both allowed for edit and retired, and of an earlier Intent's file the
+// directive prose names without either declaration.
 func protectedHistoryProblems(root, slug, intentText string, overlay map[string][]byte) ([]string, error) {
 	problems, _, err := protectedHistory(root, slug, intentText, overlay)
 	return problems, err
@@ -142,42 +139,28 @@ func protectedHistoryProblems(root, slug, intentText string, overlay map[string]
 
 // protectedHistory is protectedHistoryProblems, with the paths it refused as named without a
 // declaration.
-func protectedHistory(root, slug, intentText string, overlay map[string][]byte) (problems, undeclared []string, err error) {
-	replaced := map[string]bool{}
-	diff, err := protectedDiff(root, slug, overlay)
-	if err != nil {
-		problems = append(problems, err.Error())
-	} else if diff != nil {
-		rows, err := replacementRows(diff)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, r := range rows {
-			replaced[r.Path] = true
-		}
+func protectedHistory(root, slug, intentText string, _ map[string][]byte) (problems, undeclared []string, err error) {
+	allowed := map[string]bool{}
+	edits, _ := project.ProtectedEdits(intentText)
+	for _, e := range edits {
+		allowed[e.Path] = true
 	}
 	hist, err := protectedHistoricalFiles(root, slug)
-	if err != nil {
-		return nil, nil, err
-	}
-	kept, err := replacedOwnersCoverage(root, slug, replaced)
 	if err != nil {
 		return nil, nil, err
 	}
 	retired := map[string]bool{}
 	for _, p := range standaloneRetirementPaths(intentText) {
 		retired[p] = true
-		if replaced[p] {
-			problems = append(problems, fmt.Sprintf("%s is both replaced in %s and retired by a sentence; declare one", p, protectedChangesPath(slug)))
-		} else if owner, ok := kept[p]; ok {
-			problems = append(problems, fmt.Sprintf("%s is retired, but Intent %s has a replaced file and keeps all its other files as they are: replace this file's content instead of retiring it, or retire every file of Intent %s and replace none of them", p, owner, owner))
+		if allowed[p] {
+			problems = append(problems, fmt.Sprintf("%s is both allowed for edit and retired by a sentence; declare one", p))
 		}
 	}
 	for _, line := range proseDirectiveLines(intentText) {
 		for _, h := range hist {
-			if namesPath(line, h) && !replaced[h] && !retired[h] {
+			if namesPath(line, h) && !allowed[h] && !retired[h] {
 				undeclared = append(undeclared, h)
-				problems = append(problems, fmt.Sprintf("%s belongs to an earlier Intent and is named without a declaration: to change it, submit its complete new content as a file at that path; to delete it whole, add the standalone sentence \"This change retires %s.\"; if the text only cites it, name the Intent instead of the file; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is", h, h))
+				problems = append(problems, fmt.Sprintf("%s belongs to an earlier Intent and is named without a declaration: to change it, add \"This change edits protected file %s: <reason>.\"; to delete it whole, add the standalone sentence \"This change retires %s.\"; if the text only cites it, name the Intent instead of the file; if it needs no change, leave its path out of the Intent text, also out of sentences that say it stays as it is", h, h, h))
 			}
 		}
 	}
@@ -187,7 +170,7 @@ func protectedHistory(root, slug, intentText string, overlay map[string][]byte) 
 			return nil, nil, err
 		}
 		for _, h := range files {
-			if replaced[h] || retired[h] {
+			if allowed[h] || retired[h] {
 				continue
 			}
 			b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(h)))
@@ -205,7 +188,7 @@ func protectedHistory(root, slug, intentText string, overlay map[string][]byte) 
 			if scenario != "" {
 				where += fmt.Sprintf(" in scenario %q", scenario)
 			}
-			problems = append(problems, fmt.Sprintf("%s names the removed screen part %q at %s, and the picture removes it: to change the file, submit its complete new content as a file at that path in protected-changes.json (it may still contain the identifier, for example to assert the part is gone); to delete it whole, add the standalone sentence \"This change retires %s.\"; if the part stays, list it as an accepted difference instead of a removal", h, id, where, h))
+			problems = append(problems, fmt.Sprintf("%s names the removed screen part %q at %s, and the picture removes it: to change the file, add \"This change edits protected file %s: <reason>.\" (it may still contain the identifier, for example to assert the part is gone); to delete it whole, add the standalone sentence \"This change retires %s.\"; if the part stays, list it as an accepted difference instead of a removal", h, id, where, h, h))
 		}
 	}
 	slices.Sort(problems)
@@ -475,105 +458,6 @@ func namesPath(line, p string) bool {
 		}
 		rest = rest[end:]
 	}
-}
-
-func protectedChangesPath(slug string) string {
-	return project.IntentDir(slug) + "/protected-changes.json"
-}
-
-// protectedDiff is the ProtectedDiff of a proposed package. An empty replacement file in the
-// overlay is a withdrawal that check_package does not retain: the copy still in the checkout
-// does not count.
-func protectedDiff(root, slug string, overlay map[string][]byte) ([]byte, error) {
-	if b, ok := overlay[protectedChangesPath(slug)]; ok && len(b) == 0 {
-		return nil, nil
-	}
-	return (&project.Intent{Root: root, Slug: slug, Overlay: overlay}).ProtectedDiff()
-}
-
-type replacementRow struct {
-	Path   string `json:"path"`
-	Before string `json:"before"`
-	After  string `json:"after"`
-}
-
-func replacementRows(data []byte) ([]replacementRow, error) {
-	var rows []replacementRow
-	if err := json.Unmarshal(data, &rows); err != nil {
-		return nil, err
-	}
-	return rows, nil
-}
-
-// applyEarlierFilePatch applies a unified diff patch for one file of an earlier Intent
-// against its checkout bytes inside a temporary directory without modifying the checkout.
-// A non-empty reason reports a patch refusal; unsafe distinguishes an unsafe patch result
-// (such as replacing the file with a symlink) from a patch that does not apply or changes
-// nothing. err is reserved for unexpected I/O failures.
-func applyEarlierFilePatch(root, relPath, patch string) (content, reason string, unsafe bool, err error) {
-	before, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relPath)))
-	if err != nil {
-		return "", "cannot read the file to patch: " + err.Error(), false, nil
-	}
-	tmp, err := os.MkdirTemp("", "kogen-patch-*")
-	if err != nil {
-		return "", "", false, err
-	}
-	defer os.RemoveAll(tmp)
-
-	target := filepath.Join(tmp, filepath.FromSlash(relPath))
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return "", "", false, err
-	}
-	if err := os.WriteFile(target, before, 0o600); err != nil {
-		return "", "", false, err
-	}
-	if !strings.HasSuffix(patch, "\n") {
-		patch += "\n"
-	}
-	include := "--include=" + strings.NewReplacer(`\`, `\\`, "*", `\*`, "?", `\?`, "[", `\[`).Replace(relPath)
-	git := func(args ...string) (string, error) {
-		cmd := exec.Command("git", append([]string{"apply", "--recount", include}, args...)...)
-		cmd.Dir = tmp
-		cmd.Env = append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(tmp))
-		cmd.Stdin = strings.NewReader(patch)
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	out, err := git("--numstat", "-")
-	if err != nil {
-		msg := strings.TrimSpace(out)
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", msg, false, nil
-	}
-	if strings.TrimSpace(out) == "" {
-		return "", "the patch has no change to that file", false, nil
-	}
-	out, err = git("-")
-	if err != nil {
-		msg := strings.TrimSpace(out)
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", msg, false, nil
-	}
-	st, err := os.Lstat(target)
-	if err != nil {
-		return "", "patch did not leave the target file in place: " + err.Error(), false, nil
-	}
-	if !st.Mode().IsRegular() {
-		return "", "patch must leave a regular file in place", true, nil
-	}
-	after, err := os.ReadFile(target)
-	if err != nil {
-		return "", "patch did not leave the target file in place: " + err.Error(), false, nil
-	}
-	if string(after) == string(before) {
-		return "", "the patch has no change to that file", false, nil
-	}
-	return string(after), "", false, nil
 }
 
 // retiredCardLines lists, for the approval card, every earlier Intent's file the Intent retires.

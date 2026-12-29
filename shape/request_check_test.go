@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KogenAI/kogen-coordinator/project"
 )
 
 func TestRequestFindingsOutcomes(t *testing.T) {
@@ -69,15 +71,35 @@ func TestRequestNamingAFileNotInTheCheckoutIsNotRefused(t *testing.T) {
 	}
 }
 
-func TestRepairProtectedDemands(t *testing.T) {
-	protected := []string{"guard.txt"}
-	got, files := repairProtectedDemands("Add x to `calc.js`. Then edit `guard.txt` to record it.\nSee `guard.txt`.\nDo not edit `guard.txt`.\n", protected)
-	want := "Add x to `calc.js`.\n`guard.txt` is protected: the change must not touch it.\nSee `guard.txt`.\nDo not edit `guard.txt`.\n"
-	if got != want || len(files) != 1 {
-		t.Errorf("repaired %q (%v), want %q", got, files, want)
+func TestCheckRequestPreservesProtectedEdits(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
 	}
-	if got, files := repairProtectedDemands("Edit `other.txt`.\n", protected); got != "Edit `other.txt`.\n" || files != nil {
-		t.Errorf("unprotected file changed: %q %v", got, files)
+	git("init", "-q")
+	if err := os.WriteFile(filepath.Join(root, "guard.txt"), []byte("original\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	cfg := &project.Config{Protect: []string{"guard.txt"}}
+	req := "Add x to `calc.js`. Then edit `guard.txt` to record it.\nSee `guard.txt`.\nDo not edit `guard.txt`.\n"
+	got, err := checkRequest(nil, root, cfg, req)
+	if err != nil {
+		t.Fatalf("checkRequest: got error %v, want nil", err)
+	}
+	if got != req {
+		t.Fatalf("checkRequest: got %q, want %q", got, req)
+	}
+	malformed := "This change edits protected guard.txt without colon\n"
+	findings := requestFindings(root, malformed)
+	if len(findings) == 0 {
+		t.Fatalf("requestFindings: got none for malformed line, want refusal")
 	}
 }
 

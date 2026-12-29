@@ -3,7 +3,6 @@ package shape
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -220,7 +219,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 				return 0, err
 			}
 			if len(histProblems) > 0 {
-				e := sys.Fail("intent", "protected_changes", strings.Join(histProblems, "\n"), 1)
+				e := sys.Fail("intent", "protected_edits", strings.Join(histProblems, "\n"), 1)
 				e.Lines = histProblems
 				return 0, e
 			}
@@ -314,18 +313,18 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		return 0, sys.Fail("intent", "not_ready", "approval changed during readiness; run the card again", 1)
 	}
 
-	// The exact protected replacement proposal, validated against the original checkout and
-	// Intent (never the readiness scratch copy); an error refuses the card and the approval.
-	protectedDiff, err := (&project.Intent{Root: root, Slug: slug}).ProtectedDiff()
+	intent, err := project.LoadIntent(root, slug)
 	if err != nil {
-		return 0, sys.Fail("intent", "protected_changes", err.Error(), 1)
+		return 0, err
 	}
-	var protectedLines []string
-	if protectedDiff != nil {
-		if protectedLines, err = protectedCardLines(protectedDiff); err != nil {
-			return 0, sys.Fail("intent", "protected_changes", err.Error(), 1)
+	allowedProtected, err := project.ValidateProtectedEdits(root, slug, cfg, intent)
+	if err != nil {
+		if e, ok := sys.AsError(err); ok {
+			return 0, e
 		}
+		return 0, sys.Fail("intent", "protected_edits", err.Error(), 1)
 	}
+	protectedLines := allowedProtectedCardLines(allowedProtected)
 	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil {
 		retiredLines, err := retiredCardLines(root, slug, string(intentBytes))
 		if err != nil {
@@ -375,13 +374,9 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		return 5, nil
 	}
 
-	protectedSHA := ""
-	if protectedDiff != nil {
-		protectedSHA = ContentHash(protectedDiff)
-	}
 	if err := approvePublish(ctx, s, in, rd, ready, publication{
 		source: source, pinned: pinned, approval: approval, previous: previous, readErr: readErr,
-		protectedSHA: protectedSHA,
+		allowedProtected: allowedProtected,
 	}, approver, sha); err != nil {
 		return 0, err
 	}
@@ -401,11 +396,11 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 // receipt the existing marker pins, the existing marker and its bytes as read, and the SHA-256
 // of the exact protected replacement proposal shown on the card (empty without a sidecar).
 type publication struct {
-	source, pinned *project.SourceRef
-	approval       *project.Approval
-	previous       []byte
-	readErr        error
-	protectedSHA   string
+	source, pinned   *project.SourceRef
+	approval         *project.Approval
+	previous         []byte
+	readErr          error
+	allowedProtected []project.ProtectedEdit
 }
 
 func sameFile(a []byte, aErr error, b []byte, bErr error) bool {
@@ -478,13 +473,13 @@ func approvePublish(ctx context.Context, s *sys.Session, in ApproveInput, rd *ve
 		return err
 	}
 	bytesToWrite, err := project.EncodeApproval(project.Approval{
-		Slug:                slug,
-		SHA256:              sha,
-		Base:                ready.Head,
-		Approver:            approver,
-		ApprovedAt:          time.Now().UTC().Truncate(time.Second).Format("2006-01-02T15:04:05Z"),
-		SourceProvenance:    published.Map(),
-		ProtectedDiffSHA256: p.protectedSHA,
+		Slug:             slug,
+		SHA256:           sha,
+		Base:             ready.Head,
+		Approver:         approver,
+		ApprovedAt:       time.Now().UTC().Truncate(time.Second).Format("2006-01-02T15:04:05Z"),
+		SourceProvenance: published.Map(),
+		AllowedProtected: p.allowedProtected,
 	})
 	if err != nil {
 		return err
@@ -776,60 +771,4 @@ func approveSameGroup(a, b verify.ScenarioResult) bool {
 		return false
 	}
 	return *a.OutlineLine == *b.OutlineLine
-}
-
-// protectedCardLines renders the validated protected-changes.json proposal for the card:
-// each decoded path with the full exact old-to-new diff, the final-newline state of both
-// sides named, and for a project.yaml replacement the resulting configured checks parsed
-// from the proposed bytes only; none of them runs.
-func protectedCardLines(diff []byte) ([]string, error) {
-	var rows []struct {
-		Path   string `json:"path"`
-		Before string `json:"before"`
-		After  string `json:"after"`
-	}
-	if err := json.Unmarshal(diff, &rows); err != nil {
-		return nil, err
-	}
-	lines := []string{"Protected replacements"}
-	for _, row := range rows {
-		old, err := base64.StdEncoding.DecodeString(row.Before)
-		if err != nil {
-			return nil, err
-		}
-		replacement, err := base64.StdEncoding.DecodeString(row.After)
-		if err != nil {
-			return nil, err
-		}
-		lines = append(lines, "  - "+row.Path)
-		lines = append(lines, protectedDiffSide("before", "-", old)...)
-		lines = append(lines, protectedDiffSide("after", "+", replacement)...)
-		if row.Path == project.ConfigPath {
-			cfg, err := project.ParseConfig(string(replacement), project.ConfigPath)
-			if err != nil {
-				return nil, err
-			}
-			lines = append(lines, "    Resulting checks (not run):")
-			for _, ch := range cfg.Checks {
-				lines = append(lines, "      - "+ch.Name+": "+ch.Run)
-			}
-		}
-	}
-	return lines, nil
-}
-
-// protectedDiffSide shows one complete side of a replacement: every line prefixed, and
-// whether the bytes end with a final newline named, so the exact bytes are visible.
-func protectedDiffSide(label, prefix string, b []byte) []string {
-	state := "no final newline"
-	if bytes.HasSuffix(b, []byte("\n")) {
-		state = "ends with a final newline"
-	}
-	lines := []string{"    " + label + " (" + state + "):"}
-	if len(b) > 0 {
-		for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
-			lines = append(lines, "      "+prefix+" "+l)
-		}
-	}
-	return lines
 }

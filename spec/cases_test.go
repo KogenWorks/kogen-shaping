@@ -748,15 +748,16 @@ func caseBindings() []binding {
 			}
 			w.shape(text)
 		}),
-		bind(`every demand was replaced by the statement that its file must not be touched`, func(w *world, _ []string) {
+		bind(`every edit demand reached the model intact`, func(w *world, _ []string) {
 			first := w.f.Prov.requests()
 			if len(first) == 0 {
 				w.t.Fatal("the model was never asked")
 			}
-			for _, v := range append(slices.Clone(editVerbs), editedForms...) {
-				w.equal("statements for "+v, strings.Count(first[0], "`settings/"+v+"-it.cfg` is protected: the change must not touch it."), 1)
-				w.missing("first request", first[0], "`settings/"+v+"-it.cfg` now.")
-				w.missing("first request", first[0], "`settings/"+v+"-it.cfg` must be")
+			for _, v := range editVerbs {
+				w.contains("first request", first[0], "`settings/"+strings.ToLower(v)+"-it.cfg` now.")
+			}
+			for _, v := range editedForms {
+				w.contains("first request", first[0], "`settings/"+v+"-it.cfg` must be "+v+".")
 			}
 		}),
 

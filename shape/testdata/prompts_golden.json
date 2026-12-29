@@ -12,8 +12,8 @@
     "sha256": "609239de11f9dd8cf8465bb58e9f32392b3d46c3a72c2fb0af1f2e3b9f5be500"
   },
   "shaper": {
-    "bytes": 38024,
-    "sha256": "571239081b80045d848543c60e6c8942a252bef079a237a140397f56af3b7264"
+    "bytes": 37856,
+    "sha256": "ff56803068f7840d69efe6157cc3773ab46b4af20d6762454e40dadbb4db9ce4"
   },
   "shaper-context-guidance": {
     "bytes": 1125,

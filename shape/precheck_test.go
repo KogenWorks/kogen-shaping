@@ -142,7 +142,7 @@ func TestShapeFilesWithoutIntentInEveryRoundAreAnIncompletePackage(t *testing.T)
 		files   map[string]any
 	}{
 		{"a step file", false, preFiles(preFile(preStepPath, shpSteps))},
-		{"a replacement of an earlier Intent's file", true, replacementOf(oldCalcSteps, preOldChanged)},
+		{"a feature file", false, preFiles(preFile(preFeaturePath, shpFeature))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parallel(t)

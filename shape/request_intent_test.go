@@ -709,7 +709,7 @@ func TestModelIntentKeepsOneTimeProofsAndHistoryCheck(t *testing.T) {
 		f.write(project.IntentMDPath(shpSlug), "# Update old\n\nSlug: "+shpSlug+"\nModel: not applicable — pure edit\nAcceptance:\n- .kogen/intents/"+shpSlug+"/acceptance.feature\n\nChange features/steps/old-work__steps.js directly.\n\n## Decisions\n- Edit it. (source: request)\n\n## Feasibility\n- none\n")
 		f.write(project.FeaturePath(shpSlug), "Feature: update\n\n  Scenario: check\n    Then "+shpSlug+": ok\n")
 		exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: shpSlug, By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)})
-		if e := approveWantError(t, err, "intent", "protected_changes", "", 1); exit != e.Exit || !strings.Contains(e.Detail, "features/steps/old-work__steps.js") {
+		if e := approveWantError(t, err, "intent", "protected_edits", "", 1); exit != e.Exit || !strings.Contains(e.Detail, "features/steps/old-work__steps.js") {
 			t.Fatalf("model Intent undeclared historical file: exit %d, err %v", exit, err)
 		}
 	})

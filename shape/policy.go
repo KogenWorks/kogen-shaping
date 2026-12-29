@@ -98,7 +98,7 @@ func shaperToolDefinition(name string) map[string]any {
 		return checkPackageDef()
 	case ProposeFilesTool:
 		return fun(name,
-			"Retain complete owned Intent or step files without checking them. Each file supplies path and exactly one of content (whole text), patch (unified diff of an earlier Intent's file; a small change of an earlier file is best sent as a patch), or from_probe (a successful captured output handle from this invocation). Use captured output for programmatically generated controls.json or other large proof artifacts without retyping repository files. Same path/protection rules as submit. Proposals accumulate privately; malformed or unsafe mixed calls retain nothing. End with submit to check the complete package.",
+			"Retain complete owned Intent or step files without checking them. Each file supplies path and exactly one of content (whole text) or from_probe (a successful captured output handle from this invocation). Use captured output for programmatically generated controls.json or other large proof artifacts without retyping repository files. Same path/protection rules as submit. Proposals accumulate privately; malformed or unsafe mixed calls retain nothing. End with submit to check the complete package.",
 			map[string]any{"files": proposalFileInputs()}, "files")
 	case SubmitTool:
 		return submitDef()
@@ -115,10 +115,6 @@ func submitFileInputs() map[string]any {
 			"properties": map[string]any{
 				"path":    str(),
 				"content": str(),
-				"patch": map[string]any{
-					"type":        "string",
-					"description": "Unified diff of one file of an earlier Intent, applied to its checkout bytes instead of content. A small change of an earlier file is best sent as a patch. All changes of earlier files belong in the same submission as the Intent that names them.",
-				},
 			},
 			"required": []any{"path"},
 		},

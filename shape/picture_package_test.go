@@ -1,7 +1,6 @@
 package shape
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -265,22 +264,14 @@ func TestPicturePackageFactsCountEveryChangeUnderTheStepsFolder(t *testing.T) {
 	f.git("add", "-A")
 	f.git("commit", "-qm", "earlier Intent")
 	for _, tc := range []struct {
-		name, replaced, before string
-		want                   bool
+		name, replaced string
+		want           bool
 	}{
-		{"a replacement outside the steps folder", oldFeature, pictureFeature, true},
-		{"a replacement under the steps folder", pictureShared, pictureSharedSteps, false},
+		{"a protected edit outside the steps folder", oldFeature, true},
+		{"a protected edit under the steps folder", pictureShared, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			encode := base64.StdEncoding.EncodeToString
-			rows, err := json.Marshal([]replacementRow{{Path: tc.replaced, Before: encode([]byte(tc.before)), After: encode([]byte(tc.before + "\n"))}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			overlay := overlayOf(map[string]string{pictureIntentPath: intent, protectedChangesPath(shpSlug): string(rows)})
-			if _, err := protectedDiff(f.Root, shpSlug, overlay); err != nil {
-				t.Fatalf("setup: got %v, want an accepted replacement", err)
-			}
+			overlay := overlayOf(map[string]string{pictureIntentPath: "This change edits protected file " + tc.replaced + ": update expectation.\n\n" + intent})
 			got, err := picturePackage(f.Root, f.Root, shpSlug, cfg, overlay, nil)
 			if err != nil || got != tc.want {
 				t.Fatalf("got %v %v, want %v", got, err, tc.want)

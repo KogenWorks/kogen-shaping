@@ -2,7 +2,6 @@ package shape
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -73,8 +72,8 @@ func TestParseControls(t *testing.T) {
 		{"deferred with correct and protected-changes unproven", []byte(`{"deferred":"needs protected","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"features/steps/old__steps.js"}]}`), nil},
 		{"deferred without correct when all scenarios are unproven", []byte(`{"deferred":"too large","unproven":[{"scenario":"Add keeps working","needs":"big.dat"},{"scenario":"Mul <a> times <b>","needs":"big.dat"}]}`), nil},
 		{"deferred without correct when only some scenarios are unproven", []byte(`{"deferred":"too large","unproven":[{"scenario":"Add keeps working","needs":"big.dat"}]}`), []string{bareDeferredErr}},
-		{"deferred unproven needs small tracked file is refused", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"small.dat"}]}`), []string{`- controls.json: unproven entry 1: needs path "small.dat" must be a tracked file of the candidate tree larger than 65536 bytes or listed in protected-changes.json`}},
-		{"deferred unproven needs file at exact 65536 limit is refused", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"edge.dat"}]}`), []string{`- controls.json: unproven entry 1: needs path "edge.dat" must be a tracked file of the candidate tree larger than 65536 bytes or listed in protected-changes.json`}},
+		{"deferred unproven needs small tracked file is refused", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"small.dat"}]}`), []string{`- controls.json: unproven entry 1: needs path "small.dat" must be a tracked file of the candidate tree larger than 65536 bytes or declared with "This change edits protected file <path>: <reason>." in intent.md`}},
+		{"deferred unproven needs file at exact 65536 limit is refused", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Add keeps working","needs":"edge.dat"}]}`), []string{`- controls.json: unproven entry 1: needs path "edge.dat" must be a tracked file of the candidate tree larger than 65536 bytes or declared with "This change edits protected file <path>: <reason>." in intent.md`}},
 		{"deferred unproven unknown scenario is refused", []byte(`{"deferred":"too large","correct":{"files":{"calc.js":"y"}},"unproven":[{"scenario":"Missing","needs":"big.dat"}]}`), []string{`- controls.json: unproven entry 1: scenario "Missing" is not a scenario of acceptance.feature`}},
 		{"deferred with a blank reason", []byte(`{"deferred":"  "}`), []string{deferredProblem}},
 		{"deferred with an empty reason", []byte(`{"deferred":""}`), []string{deferredProblem}},
@@ -789,7 +788,7 @@ func TestDeferredControlsSkipTheControlRuns(t *testing.T) {
 			t.Fatalf("deferredSummary = %q", summary)
 		}
 	})
-	t.Run("deferred unproven path in protected-changes.json is accepted", func(t *testing.T) {
+	t.Run("deferred unproven path in protected edits is accepted", func(t *testing.T) {
 		raw, _ := json.Marshal(map[string]any{
 			"deferred": "needs protected change",
 			"correct":  map[string]any{"files": map[string]any{"calc.js": controlsCalc("add")}},
@@ -797,16 +796,8 @@ func TestDeferredControlsSkipTheControlRuns(t *testing.T) {
 		})
 		f, sh := controlsReal(t, with(string(raw)))
 		f.withOldCalc()
-		before := f.read(oldCalcSteps)
-		rows, err := json.Marshal([]replacementRow{{
-			Path:   oldCalcSteps,
-			Before: base64.StdEncoding.EncodeToString([]byte(before)),
-			After:  base64.StdEncoding.EncodeToString([]byte("const { Then } = require('@cucumber/cucumber');\nThen('old-calc: add', function () {});\n")),
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		f.write(protectedChangesPath(shpSlug), string(rows))
+		intentPath := project.IntentMDPath(shpSlug)
+		f.write(intentPath, strings.Replace(f.read(intentPath), "## Decisions", "This change edits protected file "+oldCalcSteps+": update old scenario.\n\n## Decisions", 1))
 		confirmed, err := sh.wrongImplementationCheck(context.Background(), "h1")
 		if err != nil || !confirmed.empty() {
 			t.Fatalf("confirmed = %+v, err %v", confirmed, err)
