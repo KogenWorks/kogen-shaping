@@ -405,33 +405,6 @@ func bindings() []binding {
 			w.f.git("remote", "add", "origin", "https://example.invalid/org/"+a[0]+".git")
 			w.f.git("commit", "-q", "--allow-empty", "-m", "Land prerequisite\n\nKogen-Intent: landed-intent")
 		}),
-		start(`a signed-in project with Studio rules that cannot be read`, func(w *world, _ []string) {
-			w.project(ready)
-			w.f.write(".kogen/studio-rules.yaml", "version: 1\nurl: http://127.0.0.1:1\nworkspace_id: w\nproduct_id: p\nrepo: r\ntoken_env: SPEC_STUDIO_TOKEN\non_unavailable: unavailable\n")
-			w.f.git("add", "-A")
-			w.f.git("commit", "-qm", "rules")
-		}),
-		start(`a signed-in project with Studio rules whose token is missing`, func(w *world, _ []string) {
-			w.project(ready)
-			w.f.write(".kogen/studio-rules.yaml", "version: 1\nurl: https://studio.example.invalid\nworkspace_id: w\nproduct_id: p\nrepo: r\ntoken_env: SPEC_ABSENT_STUDIO_TOKEN\non_unavailable: unavailable\n")
-			w.f.git("add", "-A")
-			w.f.git("commit", "-qm", "rules no token")
-		}),
-		start(`a signed-in project with Studio rules cached for a question round`, func(w *world, _ []string) {
-			w.project(ready)
-			w.f.Env = append(w.f.Env, "SPEC_STUDIO_TOKEN=spec-token")
-			w.f.write(".kogen/studio-rules.yaml", "version: 1\nurl: http://127.0.0.1:1\nworkspace_id: w\nproduct_id: p\nrepo: r\ntoken_env: SPEC_STUDIO_TOKEN\non_unavailable: unavailable\n")
-			w.f.git("add", "-A")
-			w.f.git("commit", "-qm", "rules cached")
-			scopeHash := shape.ContentHash([]byte("w\x00p\x00r"))
-			emptyHash := shape.ContentHash([]byte("[]"))
-			snap := fmt.Sprintf(`{"authority":"advisory","scope":{"workspace_id":"w","product_id":"p","repo":"r"},"rules":[],"content_hash":"sha256:%s","retrieved_at":"2026-12-27T00:00:00Z"}`, emptyHash)
-			w.f.write(".kogen/local/studio-rules/"+scopeHash+".json", snap)
-		}),
-		bind(`the Studio rules cache is removed and the answer `+quoted+` is shaped`, func(w *world, a []string) {
-			os.RemoveAll(filepath.Join(w.f.Root, ".kogen/local/studio-rules"))
-			w.shape(a[0] + "\n")
-		}),
 		bind(`the shaper submits the package`, func(w *world, _ []string) { w.script(packageTurns()...) }),
 		bind(`the shaper submits a package that permits comments in `+quoted, func(w *world, a []string) {
 			sub := filesSubmission()
@@ -538,7 +511,6 @@ func bindings() []binding {
 			w.equal("exit status of "+w.told(), strconv.Itoa(w.exit), a[0])
 		}),
 		bind(`shaping is refused as `+quoted, func(w *world, a []string) { w.refusal("", a[0]) }),
-		bind(`shaping is refused in class `+quoted, func(w *world, a []string) { w.refusal(a[0], "") }),
 		bind(`shaping is refused in class `+quoted+` as `+quoted, func(w *world, a []string) { w.refusal(a[0], a[1]) }),
 		bind(`the user is told `+quoted, func(w *world, a []string) { w.contains("output", w.told(), a[0]) }),
 		bind(`the user is told the wait exceeded 30 minutes`, func(w *world, _ []string) {
@@ -566,15 +538,6 @@ func bindings() []binding {
 				}
 			}
 			w.equal("refine response budgets", budgets, []any{a[0]})
-		}),
-		bind(`a studio_rules_refused event is recorded`, func(w *world, _ []string) {
-			found := 0
-			for _, e := range w.f.events(".kogen/local/shaping/is-even/events.ndjson") {
-				if e["event"] == "studio_rules_refused" {
-					found++
-				}
-			}
-			w.equal("studio_rules_refused count", found, 1)
 		}),
 		bind(`the package files hold exactly the submitted text`, func(w *world, _ []string) {
 			want := w.want

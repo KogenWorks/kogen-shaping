@@ -1302,7 +1302,6 @@ func (sh *shaping) contractCall(ctx context.Context, kind, input string, picture
 		instructions = contractPictureInstructions(instructions)
 		readOnly = append(readOnly, tools.ViewImageTool)
 	}
-	instructions = sh.withRules(instructions)
 	var answer contractAnswer
 	goal := answerGoal{tool: submit, invalid: errors.New, parse: func(args map[string]any) error { return answer.parse(kind, args) }}
 	// first is the valid answer given before the question to open a picture: it counts when the

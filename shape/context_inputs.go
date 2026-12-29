@@ -1,10 +1,8 @@
 package shape
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"net"
 	"net/http"
 	"slices"
@@ -60,19 +58,6 @@ func documentInput(path, head, body string, available bool) inputEntry {
 	return includedInput("document", id, inputRevision(head), body)
 }
 
-func scalarRevision(raw json.RawMessage) any {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var value any
-	if dec.Decode(&value) == nil {
-		switch value.(type) {
-		case string, bool, json.Number:
-			return value
-		}
-	}
-	return nil
-}
-
 // legacyPinnedDocuments recovers the pinned document bodies from a transcript saved
 // before checkpoints carried assembly metadata. It never consults today's README.
 func legacyPinnedDocuments(transcript []any, request, head string) []inputEntry {
@@ -107,8 +92,8 @@ func legacyPinnedDocuments(transcript []any, request, head string) []inputEntry 
 	}
 }
 
-func contextManifest(request, revision string, pinned, advisory []inputEntry) inputManifest {
-	entries := append(slices.Clone(pinned), advisory...)
+func contextManifest(request, revision string, pinned []inputEntry) inputManifest {
+	entries := slices.Clone(pinned)
 	compare := func(a, b inputEntry) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
 	}

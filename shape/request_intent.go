@@ -692,7 +692,7 @@ func writeRequestIntent(ctx context.Context, s *sys.Session, in ShapeInput, repo
 	if err != nil {
 		return 0, err
 	}
-	if in.DispatchRequest != "" && in.DispatchRequest != in.Request {
+	if in.Revise == "" && in.DispatchRequest != "" && in.DispatchRequest != in.Request {
 		return 0, sys.Fail("knowledge", "request_changed", "this knowledge job belongs to another request. Restore the original request or dispatch a new job", 3)
 	}
 	if strings.TrimSpace(in.Request) == "" {

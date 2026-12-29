@@ -28,7 +28,6 @@ import (
 	"github.com/KogenAI/kogen-coordinator/durable"
 	"github.com/KogenAI/kogen-coordinator/git"
 	"github.com/KogenAI/kogen-coordinator/project"
-	"github.com/KogenAI/kogen-coordinator/rules"
 	"github.com/KogenAI/kogen-executor/agent"
 	"github.com/KogenAI/kogen-executor/executor"
 	"github.com/KogenAI/kogen-loop/provider"
@@ -311,16 +310,6 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 			return 0, err
 		}
 	}
-	// The Studio rules are loaded for every run, before any readiness work or model call, and
-	// never held between runs.
-	boundary := "run"
-	if answering {
-		boundary = "answer"
-	}
-	studio, err := loadStudioRules(ctx, s, root, ev, boundary, rules.Options{Now: in.Now})
-	if err != nil {
-		return 0, err
-	}
 	if len(cfg.Checks) == 0 {
 		s.Progress("warning: commands.checks is empty; Builds will not run your tests")
 	}
@@ -339,7 +328,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	}
 	sh = &shaping{s: s, in: in, repo: repo, root: root, slug: slug, cfg: cfg, role: cfg.Models["shape"], ev: ev, ext: ext, extMax: extMax,
 		rd: rd, client: client, stateDir: stateDir, originals: map[string]original{}, proposed: map[string]string{},
-		ledger: ledger, round: len(st.Rounds) + 1, rules: studio, budget: budget, evidence: attachment,
+		ledger: ledger, round: len(st.Rounds) + 1, budget: budget, evidence: attachment,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
 		pictureChecked: map[string]bool{}, pictureRefused: map[string][]string{},
 		dropInvented: true, keepStaticCopy: true}
@@ -931,8 +920,6 @@ type shaping struct {
 	// ext is the executor of an external shape role (nil: the native shaper).
 	ext    executor.Executor
 	extMax int
-	// rules is the Studio rule snapshot this run loaded; nil without Studio configuration.
-	rules *studioRules
 	// evidence is the verified evidence manifest bound to this run; nil without one.
 	evidence *evidenceAttachment
 
@@ -1270,12 +1257,8 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		}
 	} else {
 		var usage provider.Usage
-		var advisory []inputEntry
-		if sh.rules != nil {
-			advisory = sh.rules.inputs
-		}
 		sh.client = withInputTransport(sh.client)
-		dispatch := inputDispatch{ev: sh.ev, kind: "shape", identity: sh.cacheID, manifest: contextManifest(st.Request, st.RequestRevision, pinned, advisory)}
+		dispatch := inputDispatch{ev: sh.ev, kind: "shape", identity: sh.cacheID, manifest: contextManifest(st.Request, st.RequestRevision, pinned)}
 		res, usage, err = sh.converse(ctx, input, st.Checkpoint != nil, &dispatch)
 		if err != nil {
 			if e, ok := sys.AsError(err); ok && e.Class == "provider" {
@@ -1492,7 +1475,7 @@ func (sh *shaping) converse(ctx context.Context, input []any, resume bool, dispa
 		sh.ev.Record(event)
 
 		req := conversationRequest(provider.Request{
-			Role: ProviderRole(sh.role), Instructions: sh.withRules(ShaperInstructions()), Input: input, Tools: sh.toolDefs,
+			Role: ProviderRole(sh.role), Instructions: ShaperInstructions(), Input: input, Tools: sh.toolDefs,
 			Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
 		}, sh.cacheID)
 		turns.apply(&req)
@@ -1726,8 +1709,8 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 	if closeEarlier {
 		instructions = closedShaperInstructions()
 	}
-	stable := sh.withRules(instructions) + "\n\n" + externalBriefMinutes(sh.budgetValue()) + "\n\n" + blocksText(blocks)
-	guidance := ContentHash([]byte(sh.withRules(ShaperInstructions()) + "\x00" + knowledgeDigest))
+	stable := instructions + "\n\n" + externalBriefMinutes(sh.budgetValue()) + "\n\n" + blocksText(blocks)
+	guidance := ContentHash([]byte(ShaperInstructions() + "\x00" + knowledgeDigest))
 	ex := sh.ext
 	// Without a saved conversation, which only a restartable question reaches, the brief carries
 	// the request, the question and its answer to a new one.

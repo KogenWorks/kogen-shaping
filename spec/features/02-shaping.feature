@@ -453,36 +453,6 @@ Feature: Shaping a request
     When a request that demands each edit is shaped
     Then every demand was replaced by the statement that its file must not be touched
 
-  @SHP-14
-  Scenario: Unreachable Studio rules stop shaping before any model call
-    Given a signed-in project with Studio rules that cannot be read
-    And the shaper submits the package
-    When the request is shaped
-    Then shaping exits 3
-    And shaping is refused in class "rules"
-    And a studio_rules_refused event is recorded
-    And no intent is published
-    And the model was never asked
-    And every malformed Studio rules file refuses the request with exit 3 and no model call
-    Given a signed-in project with Studio rules whose token is missing
-    And the shaper submits the package
-    When the request is shaped
-    Then shaping exits 3
-    And shaping is refused in class "rules"
-    And a studio_rules_refused event is recorded
-    And no intent is published
-    And the model was never asked
-    Given a signed-in project with Studio rules cached for a question round
-    And the shaper asks "Should odd numbers raise?" before it submits
-    When the request is shaped
-    Then shaping exits 5
-    When the Studio rules cache is removed and the answer "1: a" is shaped
-    Then shaping exits 3
-    And shaping is refused in class "rules"
-    And a studio_rules_refused event is recorded
-    And no intent is published
-    And the second run asked the model nothing
-
   @SHP-15
   Scenario: A comment permission is accepted for one exact file
     Given a signed-in project

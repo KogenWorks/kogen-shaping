@@ -544,29 +544,6 @@ func caseBindings() []binding {
 		bind(`the checking model answers with a null list of contradictions`, func(w *world, _ []string) {
 			w.script(answer(call("k1", "submit_request_check", map[string]any{"request_contradictions": nil})))
 		}),
-		start(`every malformed Studio rules file refuses the request with exit 3 and no model call`, func(w *world, _ []string) {
-			const good = "version: 1\nurl: http://127.0.0.1:1\nworkspace_id: w\nproduct_id: p\nrepo: r\ntoken_env: SPEC_STUDIO_TOKEN\non_unavailable: unavailable\n"
-			for _, text := range []string{strings.Replace(good, "version: 1", "version: 2", 1), good + "unknown_field: true\n", strings.Replace(good, "url: http://127.0.0.1:1\n", "", 1), good + "broken: [\n"} {
-				w.project(ready)
-				w.f.write(".kogen/studio-rules.yaml", text)
-				w.f.git("add", "-A")
-				w.f.git("commit", "-qm", "rules")
-				w.script(packageTurns()...)
-				w.shape(request)
-				w.equal("exit status", w.exit, 3)
-				w.refusal("environment", "project_config_invalid")
-				w.equal("model requests", len(w.f.Prov.requests()), 0)
-				w.equal("intent.md exists", w.exists(intentPath), false)
-				refused := 0
-				for _, e := range w.f.events(".kogen/local/shaping/is-even/events.ndjson") {
-					if e["event"] == "studio_rules_refused" {
-						refused++
-					}
-				}
-				w.equal("studio_rules_refused events", refused, 1)
-				w.settled(text)
-			}
-		}),
 		bind(`the shaper asks in two rounds before a provider failure and then submits`, func(w *world, _ []string) {
 			w.script(ask("q1", yesNo("Should odd numbers raise?")), ask("q2", yesNo("Should zero be even?")), failTurn())
 			w.script(packageTurns()...)

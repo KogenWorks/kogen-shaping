@@ -368,7 +368,7 @@ func (r *refine) run(ctx context.Context) (exit int, err error) {
 		changes, ready, err = r.converseExternal(ctx, role, blocks)
 	} else {
 		r.client = withInputTransport(r.client)
-		dispatch := inputDispatch{ev: r.ev, kind: "refine", identity: r.cacheID, manifest: contextManifest(r.in.Request, r.in.RequestRevision, pinned, nil)}
+		dispatch := inputDispatch{ev: r.ev, kind: "refine", identity: r.cacheID, manifest: contextManifest(r.in.Request, r.in.RequestRevision, pinned)}
 		changes, ready, usage, err = r.converse(ctx, role, defs, input, &dispatch)
 	}
 	if err != nil {

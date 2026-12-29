@@ -182,3 +182,42 @@ func TestShapeRevisionRecoversPendingPublicationAfterProcessLoss(t *testing.T) {
 	refText(t, "HEAD", f.Repo.Head(), head)
 	refText(t, "index", f.index(), index)
 }
+
+func TestRequestIntentReviseAllowsDispatchRequest(t *testing.T) {
+	f := newShpFx(t)
+	orig := shapedRequest("Add calc.is_even(n).")
+	f.newSession()
+	exit, err := Shape(context.Background(), f.S, ShapeInput{
+		Project: f.Root, Slug: shpSlug, Request: orig, Tools: fixtureTools(f.S), Client: f.Client,
+	})
+	if exit != 0 || err != nil {
+		t.Fatalf("initial prose request intent: got exit %d, err %v, want exit 0, err nil", exit, err)
+	}
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := project.Baseline(f.Root, shpSlug, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := project.Hash(f.Root, paths)
+
+	f.newSession()
+	exit, err = Shape(context.Background(), f.S, ShapeInput{
+		Project: f.Root, Slug: shpSlug, DispatchRequest: orig, Request: "Different request text.",
+		Tools: fixtureTools(f.S), Client: f.Client,
+	})
+	shpEq(t, "non-revise mismatched dispatch exit", exit, 3)
+	shpWantError(t, err, "knowledge", "request_changed", "belongs to another request", 3)
+
+	f.newSession()
+	exit, err = Shape(context.Background(), f.S, ShapeInput{
+		Project: f.Root, Slug: shpSlug, Revise: hash, DispatchRequest: orig, Request: "Correction prose.",
+		Tools: fixtureTools(f.S), Client: f.Client,
+	})
+	if exit != 0 || err != nil {
+		t.Fatalf("revise prose request intent: got exit %d, err %v, want exit 0, err nil", exit, err)
+	}
+	shpContains(t, "updated intent", f.read(".kogen/intents/is-even/intent.md"), "Correction prose.")
+}

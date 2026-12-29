@@ -64,8 +64,7 @@ The manifest has `version` (1), `request` (opaque `revision` or null, effective 
 `kind`, `id`, `revision`, `sha256`, `disposition`, `reason` and `supplied_sha256`. Digests are lowercase
 SHA-256. Document IDs hash `repo:` plus relative path or `evidence:` plus bundle-relative name.
 Repository revisions identify capture HEAD, not committed content. Unknown revisions or digests
-are null. Advisory rule IDs and scalar revisions are retained; rule digests cover rendered JSON
-lines without the delimiter. Summaries use stable IDs for the bounded Refine lists.
+are null. Summaries use stable IDs for the bounded Refine lists.
 
 Full inputs use `selected/included`. References with a verified digest but no supplied body use
 `skipped/reference_only`; unavailable pinned bodies use `skipped/not_available` with a null digest.

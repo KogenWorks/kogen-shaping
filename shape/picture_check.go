@@ -187,7 +187,7 @@ func (sh *shaping) pictureCheck(ctx context.Context, hash string) ([]string, err
 }
 
 func (sh *shaping) pictureCheckCall(ctx context.Context, input string, pictures *contractPictures) ([]contractPictureFinding, string, error) {
-	instructions := sh.withRules(pictureCheckInstructions)
+	instructions := pictureCheckInstructions
 	var findings []contractPictureFinding
 	goal := answerGoal{
 		tool:    SubmitPictureCheckTool,
