@@ -1775,6 +1775,9 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		}
 		switch out.kind {
 		case outInvalid:
+			if sh.lastGate == controlsCompileGate {
+				x.max++
+			}
 			if sh.retryStopped {
 				result = out
 				return "", stopped
@@ -2225,7 +2228,7 @@ func (sh *shaping) recordRefusals(held []heldRefusal) {
 	if first.path != "" {
 		event["path"] = first.path
 	}
-	if first.gate != "question_check" {
+	if first.gate != "question_check" && first.gate != controlsCompileGate {
 		if sh.retry.limit == 0 {
 			sh.retry.limit = submissionRetryLimit
 		}
@@ -2679,7 +2682,11 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 			}
 			sh.contractRefused[hash] = confirmed
 			sh.contractLines = lines
-			sh.refusedWithPath(contractGate, lines, confirmed.path)
+			gate := contractGate
+			if confirmed.compileFailed {
+				gate = controlsCompileGate
+			}
+			sh.refusedWithPath(gate, lines, confirmed.path)
 			return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, nil
 		}
 		if sh.contractChecked == nil {

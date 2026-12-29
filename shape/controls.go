@@ -1672,7 +1672,7 @@ func (sh *shaping) wrongImplementationCheck(ctx context.Context, hash string) (c
 		if plan.seconds > 0 {
 			seconds = plan.seconds
 		}
-		confirmed = contractConfirmed{wrong: lines, wrongHeadline: wrongHeadline(countProblemLines(lines), sh.slug, seconds)}
+		confirmed = contractConfirmed{wrong: lines, wrongHeadline: wrongHeadline(countProblemLines(lines), sh.slug, seconds), compileFailed: plan.compileFailed}
 	} else if plan.deferred {
 		result = "deferred"
 	}
@@ -1814,7 +1814,8 @@ type controlsPlan struct {
 	deferred       bool
 	deferredReason string
 	// reference are the lines that name a failing reference; nil unless the correct run failed.
-	reference []string
+	reference     []string
+	compileFailed bool
 }
 
 // controlsCheckRuns counts the runs of configured checks: each named check once with the
@@ -1994,6 +1995,60 @@ func controlsCheckNames(cfg *project.Config) []string {
 	return out
 }
 
+const controlsCompileGate = "controls_compile"
+
+func controlsCompileCheck(cfg *project.Config) (project.Check, bool) {
+	if cfg == nil {
+		return project.Check{}, false
+	}
+	for _, want := range []string{"compile", "build"} {
+		for _, c := range cfg.Checks {
+			if normalizeWhitespace(c.Name) == want && strings.TrimSpace(c.Run) != "" {
+				return c, true
+			}
+		}
+	}
+	return project.Check{}, false
+}
+
+func controlsCompileFailureLine(check project.Check, result controlsRunResult) string {
+	return fmt.Sprintf("- controls.json: the correct implementation failed to compile: check %q (%q) exited with status %d%s; fix the correct implementation so that it compiles", check.Name, check.Run, result.checkStatus, controlsSetupTail(result.checkOutput))
+}
+
+func (sh *shaping) controlsCompileCorrect(ctx context.Context, correct controlsOverlay, deadline time.Time, started *int) (line string, compileFailed, cutOff bool, err error) {
+	check, ok := controlsCompileCheck(sh.cfg)
+	if !ok {
+		return "", false, false, nil
+	}
+	sh.progress(fmt.Sprintf("kogen: compile check: correct implementation (%q)", check.Name))
+	*started++
+	result, err := sh.controlsRunCheck(ctx, check.Run, deadline, correct)
+	if err != nil {
+		var setup *controlsSetupError
+		if errors.As(err, &setup) {
+			line, cutOff, checkErr := sh.controlsCorrectSetupFailure(ctx, deadline, setup)
+			if checkErr != nil {
+				return "", false, false, checkErr
+			}
+			if cutOff {
+				return "", false, true, nil
+			}
+			return line, false, false, nil
+		}
+		return "", false, false, err
+	}
+	if result.cutOff {
+		return "", false, true, nil
+	}
+	if result.patch != nil {
+		return fmt.Sprintf("- controls.json: the correct implementation: %s: the patch does not apply to the candidate tree: %s%s", result.patch.path, result.patch.reason, result.patch.failed), false, false, nil
+	}
+	if result.checkStatus != 0 {
+		return controlsCompileFailureLine(check, result), true, false, nil
+	}
+	return "", false, false, nil
+}
+
 // controlsCheckCommand is the command of the configured check of cfg that name names.
 func controlsCheckCommand(cfg *project.Config, name string) string {
 	for _, c := range cfg.Checks {
@@ -2128,6 +2183,14 @@ func (sh *shaping) controlsDeferredCheck(ctx context.Context, cf *controlsFile, 
 	plan.seconds, plan.runs = seconds, 1
 	begin := sh.ev.clock()
 	deadline := begin.Add(timeCap)
+	if line, compileFailed, cutOff, err := sh.controlsCompileCorrect(ctx, cf.correct, deadline, started); err != nil {
+		return nil, nil, plan, err
+	} else if cutOff {
+		return []string{fmt.Sprintf("- time cap: the correct implementation's run did not finish within %d seconds", seconds)}, []controlsEvidence{}, plan, nil
+	} else if line != "" {
+		plan.compileFailed = compileFailed
+		return []string{line}, []controlsEvidence{}, plan, nil
+	}
 	sh.progress("kogen: wrong-implementation check: run 1 of 1 (correct implementation)")
 	*started++
 	result, err := sh.controlsRun(ctx, scenarios, false, deadline, cf.correct)
@@ -2336,6 +2399,17 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	var batched time.Duration
 	// extra counts the completed runs of the configured checks with the correct implementation.
 	extra, checksRan := 0, false
+	if deadline.Sub(sh.ev.clock()) <= 0 {
+		return timeLine(0), evidence, plan, nil
+	}
+	if line, compileFailed, cutOff, err := sh.controlsCompileCorrect(ctx, cf.correct, deadline, started); err != nil {
+		return nil, nil, plan, err
+	} else if cutOff {
+		return timeLine(0), evidence, plan, nil
+	} else if line != "" {
+		plan.compileFailed = compileFailed
+		return []string{line}, evidence, plan, nil
+	}
 	for i := 0; i < 1+len(cf.wrong); {
 		if deadline.Sub(sh.ev.clock()) <= 0 {
 			return timeLine(i + extra), evidence, plan, nil

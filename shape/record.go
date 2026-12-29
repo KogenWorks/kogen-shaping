@@ -534,6 +534,20 @@ func (t *roundGateTracker) build(out outcome) []map[string]any {
 		}
 		order = expanded
 	}
+	if t.results[controlsCompileGate] != "" {
+		expanded := make([]string, 0, len(order))
+		for _, name := range order {
+			if name == "contract_review" {
+				expanded = append(expanded, controlsCompileGate)
+				continue
+			}
+			expanded = append(expanded, name)
+		}
+		if _, ok := t.times[controlsCompileGate]; !ok {
+			t.times[controlsCompileGate] = t.times["contract_review"]
+		}
+		order = expanded
+	}
 	for _, sub := range []string{"unwritten_tests", "runner_observer", "step_file_collision", "preparation", "unpassable_step"} {
 		if t.results[sub] != "" {
 			expanded := make([]string, 0, len(order)+1)

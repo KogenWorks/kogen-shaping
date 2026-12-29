@@ -639,9 +639,10 @@ type contractConfirmed struct {
 	// in its feedback and are not among its problem lines.
 	reference []string
 	// invented is true when the contradictions hold an invented_contract refusal of this review.
-	invented   bool
-	incomplete bool
-	path       string
+	invented      bool
+	incomplete    bool
+	compileFailed bool
+	path          string
 }
 
 func (c contractConfirmed) empty() bool {
@@ -912,7 +913,11 @@ func (sh *shaping) contractRefusal(hash string) (string, outcome, bool) {
 	}
 	lines := confirmed.all()
 	sh.contractLines = lines
-	sh.refusedWithPath(contractGate, lines, confirmed.path)
+	gate := contractGate
+	if confirmed.compileFailed {
+		gate = controlsCompileGate
+	}
+	sh.refusedWithPath(gate, lines, confirmed.path)
 	return contractFeedback(confirmed), outcome{kind: outInvalid, problems: lines}, true
 }
 
