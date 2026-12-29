@@ -904,6 +904,7 @@ type shaping struct {
 	in         ShapeInput
 	repo       *git.Repo
 	root       string
+	ledgerRoot string
 	slug       string
 	cfg        *project.Config
 	role       project.Role

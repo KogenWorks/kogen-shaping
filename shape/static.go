@@ -255,13 +255,14 @@ func newlyLocated(paths []string, output, base string) []string {
 
 // staticGateRunner runs the gate for one session and checkout.
 type staticGateRunner struct {
-	s        *sys.Session
-	repo     *git.Repo
-	rd       *verify.Readiness
-	cfg      *project.Config
-	root     string
-	slug     string
-	progress func(string)
+	s          *sys.Session
+	repo       *git.Repo
+	rd         *verify.Readiness
+	cfg        *project.Config
+	root       string
+	ledgerRoot string
+	slug       string
+	progress   func(string)
 	// judged receives the lines of failed checks; Shape sets it to print them without its elapsed-time suffix.
 	judged   func(string)
 	redact   *verify.Redactor
@@ -778,6 +779,31 @@ type staticStarted struct {
 	timedOutAfter time.Duration
 }
 
+func staticCheckEnv(s *sys.Session, tools verify.Tools) (map[string]string, *sys.Session) {
+	env := tools.Env()
+	if s == nil {
+		return env, nil
+	}
+	for _, entry := range s.Env {
+		if k, _, ok := strings.Cut(entry, "="); ok && k == "FORCE_COLOR" {
+			return env, s
+		}
+	}
+	if env == nil {
+		env = map[string]string{}
+	}
+	env["NO_COLOR"] = "1"
+	keyEnv := make([]string, 0, len(s.Env)+1)
+	for _, entry := range s.Env {
+		if k, _, ok := strings.Cut(entry, "="); ok && k == "NO_COLOR" {
+			continue
+		}
+		keyEnv = append(keyEnv, entry)
+	}
+	keyEnv = append(keyEnv, "NO_COLOR=1")
+	return env, sys.NewWith(keyEnv, s.Cwd)
+}
+
 // run checks the candidate tree: sha is the hash of the package it holds.
 func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*staticRun, error) {
 	run := &staticRun{Head: head, Tree: tree, SHA256: sha, Files: []staticFile{}, Checks: []staticCheck{}}
@@ -803,7 +829,66 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		run.Outcome = staticNone
 		return run, nil
 	}
+	var tools verify.Tools
+	if g.rd != nil {
+		tools = g.rd.Tools
+	}
+	checkEnv, keySession := staticCheckEnv(g.s, tools)
+	ledgerRoot := g.ledgerRoot
+	if ledgerRoot == "" {
+		ledgerRoot = g.root
+	}
+	hostHome := ""
+	if tree != "" && keySession != nil && keySession.Getenv("KOGEN_BASELINE_REUSE") != "off" {
+		if h := keySession.Getenv("HOME"); h != "" && filepath.IsAbs(h) {
+			hostHome = h
+		}
+	}
+	var hostEnvs []string
+	var hostSnapReady bool
+	var hostSnap verify.ReuseSnapshot
+	hostSnapKey := func(command string) string {
+		if !hostSnapReady {
+			hostSnap = verify.NewReuseSnapshot(keySession, tools, tree, g.root)
+			hostSnapReady = true
+		}
+		return hostSnap.Key(command)
+	}
+	if hostHome != "" {
+		toolchain := verify.ToolchainIdentity(verify.CommandEnv(keySession, tools))
+		hostEnvs = make([]string, len(g.cfg.Checks))
+		for i, c := range g.cfg.Checks {
+			hostEnvs[i] = verify.CheckEnvironment(toolchain, c)
+		}
+	}
 	keys := g.reusePasses(run)
+	if hostHome != "" {
+		for i := range run.Checks {
+			c := &run.Checks[i]
+			if c.Reused {
+				continue
+			}
+			key := verify.CheckKey(c.Name, c.Run, tree, hostEnvs[i])
+			path := verify.HostCheckLedgerPath(hostHome, ledgerRoot, key)
+			if path == "" {
+				continue
+			}
+			if _, err := os.Stat(path); err != nil {
+				continue
+			}
+			if rec, ok := verify.HostCheckLedgerFind(hostHome, ledgerRoot, g.cfg.Checks[i], tree, hostEnvs[i], hostSnapKey(c.Run)); ok {
+				zero := 0
+				c.Status = staticPassed
+				c.Exit = &zero
+				c.Output = g.bounded(rec.Output)
+				c.Reused, c.WallMS, c.BaseWallMS = true, 0, 0
+				if keys[i].tree != "" && g.passes != nil {
+					g.passes[keys[i]] = staticPass{*c, g.round}
+				}
+				g.progress(fmt.Sprintf("kogen: static check %s reused from host ledger", c.Name))
+			}
+		}
+	}
 	selected = selected[:0]
 	for _, c := range run.Checks {
 		if !c.Reused {
@@ -900,9 +985,11 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 			others = append(others, p)
 		}
 	}
-	opts := sys.Options{Timeout: staticCheckTimeout, KillGroupOnExit: true}
+	opts := sys.Options{Env: checkEnv, Timeout: staticCheckTimeout, KillGroupOnExit: true}
 	baseTree := ""
 	var toRepeat []int
+	newlyPassed := map[int]string{}
+	usedWithout := false
 
 	evaluateResult := func(i int, c *staticCheck, res sys.Result, reportUnavailable bool) error {
 		exit := res.Status
@@ -917,8 +1004,11 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		}
 		if res.Status == 0 {
 			c.Status = staticPassed
-			if keys[i].tree != "" {
+			if keys[i].tree != "" && g.passes != nil {
 				g.passes[keys[i]] = staticPass{*c, g.round}
+			}
+			if hostHome != "" {
+				newlyPassed[i] = g.redact.Redact(res.Output)
 			}
 			g.progress(fmt.Sprintf("kogen: static check %s passed", c.Name))
 			return nil
@@ -931,6 +1021,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		}
 		baseline, baseReused := g.base.lookup(c.Name, c.Run, baseTree)
 		if !baseReused {
+			usedWithout = true
 			baseStart := time.Now()
 			if err := without(dir, shaped, nil, func() (err error) {
 				baseline, err = staticRunCommand(ctx, g.s, c.Run, dir, opts)
@@ -978,7 +1069,14 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	// so a base run never changes the copy under a running command.
 	for first, next := 0, 0; first < len(run.Checks); first = next {
 		group := g.cfg.Checks[first].ParallelGroup
-		for next = first + 1; group != "" && next < len(run.Checks) && g.cfg.Checks[next].ParallelGroup == group; next++ {
+		for next = first + 1; next < len(run.Checks); next++ {
+			if group != "" {
+				if g.cfg.Checks[next].ParallelGroup != group {
+					break
+				}
+			} else if !verify.IndependentGo(g.cfg.Checks[first].Run, g.s) || g.cfg.Checks[next].ParallelGroup != "" || !verify.IndependentGo(g.cfg.Checks[next].Run, g.s) {
+				break
+			}
 		}
 		started := make([]*staticStarted, next-first) // nil: reused or skipped
 		var wg sync.WaitGroup
@@ -1080,6 +1178,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 				}
 				baseline, baseReused := g.base.lookup(c.Name, c.Run, baseTree)
 				if !baseReused {
+					usedWithout = true
 					baseStart := time.Now()
 					baseShapingStart := g.shapingNow()
 					if err := without(dir, shaped, nil, func() (err error) {
@@ -1105,6 +1204,37 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 				} else {
 					g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}] = staticTimeoutMemo{round: g.round, preexisting: false}
 					run.timeoutRefusal = append(run.timeoutRefusal, staticTimeoutRefusal{name: c.Name})
+				}
+			}
+		}
+	}
+
+	if hostHome != "" && len(newlyPassed) > 0 && !usedWithout {
+		afterToolchain := verify.ToolchainIdentity(verify.CommandEnv(keySession, tools))
+		envsStable := true
+		for i, c := range g.cfg.Checks {
+			if verify.CheckEnvironment(afterToolchain, c) != hostEnvs[i] {
+				envsStable = false
+				break
+			}
+		}
+		if envsStable {
+			if entries, err := g.repo.TreeEntries(tree); err == nil && g.verifyKeptCopy(dir, entries) == nil {
+				writeSnap := verify.NewReuseSnapshot(keySession, tools, tree, dir)
+				for i := range g.cfg.Checks {
+					out, ok := newlyPassed[i]
+					if !ok || run.Checks[i].Status != staticPassed || run.Checks[i].Reused {
+						continue
+					}
+					c := g.cfg.Checks[i]
+					verify.HostCheckLedgerWrite(hostHome, ledgerRoot, verify.CheckLedgerRecord{
+						Name:        c.Name,
+						Command:     c.Run,
+						Tree:        tree,
+						Environment: hostEnvs[i],
+						Output:      out,
+						Snapshot:    writeSnap.Key(c.Run),
+					})
 				}
 			}
 		}
@@ -1193,6 +1323,7 @@ func (sh *shaping) staticChecks(ctx context.Context, hash string) (string, outco
 		return "", outcome{}, err
 	}
 	g := newStaticGateRunner(sh.s, sh.repo, sh.rd, sh.cfg, sh.root, sh.slug, sh.progress)
+	g.ledgerRoot = sh.ledgerRoot
 	g.judged = sh.bareProgress
 	g.keepCopy, g.kept = sh.keepStaticCopy, sh.staticKept
 	if sh.staticPasses == nil {

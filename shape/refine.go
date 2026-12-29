@@ -1383,7 +1383,7 @@ func (r *refine) checkSubmission(ctx context.Context, attempt int, writes, touch
 func (r *refine) acceptanceChecks() *shaping {
 	if r.checks == nil {
 		r.checks = &shaping{
-			s: r.s, repo: r.scratchR, root: r.scratch, slug: r.slug, cfg: r.cfg, role: r.cfg.Models["shape"],
+			s: r.s, repo: r.scratchR, root: r.scratch, ledgerRoot: r.root, slug: r.slug, cfg: r.cfg, role: r.cfg.Models["shape"],
 			ev: r.ev, rd: r.scratchD, client: r.client, ext: r.ext, extMax: r.extMax,
 			started: r.ev.clock(), proposed: r.proposed,
 			contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
