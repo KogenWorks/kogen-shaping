@@ -1782,6 +1782,9 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		if err != nil {
 			return "", err
 		}
+		if err := sh.saveRoundFiles(x.rounds, args); err != nil {
+			return "", err
+		}
 		sh.priorInvalid = sh.retry.consecutive
 		sh.lastModelMS, sh.lastModelUnknown = x.lastModelMS, x.lastModelUnknown
 		text, out, err := sh.submit(ctx, args)
@@ -1931,6 +1934,33 @@ func (sh *shaping) keepProposals() error {
 			return err
 		}
 		if err := os.WriteFile(dest, []byte(sh.proposed[p]), 0o666); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (sh *shaping) saveRoundFiles(round int, args map[string]any) error {
+	list, ok := args["files"].([]any)
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	dir := filepath.Join(sh.stateDir, "shape-rounds", strconv.Itoa(round))
+	for _, entry := range list {
+		m, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		p, pok := m["path"].(string)
+		c, cok := m["content"].(string)
+		if !pok || !cok || !normalPath(p) {
+			continue
+		}
+		dest := filepath.Join(dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, []byte(c), 0o644); err != nil {
 			return err
 		}
 	}
