@@ -162,6 +162,23 @@ func (sh *shaping) stepSelfcheck(ctx context.Context) (string, error) {
 				}
 			}
 		}
+		loadFailed := map[string]bool{}
+		for _, l := range raw.Loads {
+			if l.Error != "" {
+				loadFailed[l.File] = true
+			}
+		}
+		var loadableOwn []string
+		for _, f := range own {
+			if !loadFailed[f] {
+				loadableOwn = append(loadableOwn, f)
+			}
+		}
+		blocking, err := blockingServerItems(ctx, node, sh.root, sh.s.Env, loadableOwn)
+		if err != nil {
+			return "", err
+		}
+		items = append(items, blocking...)
 	}
 	if _, err := os.Stat(filepath.Join(sh.root, ".kogen/local/knowledge/shape.md")); err == nil {
 		for _, path := range intent.StepFiles() {
