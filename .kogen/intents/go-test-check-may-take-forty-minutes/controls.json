@@ -1,0 +1,13 @@
+{
+  "deferred": "The only file changed by this request is .kogen/project.yaml, which controls.json may not replace because it is a protected file under .kogen/.",
+  "unproven": [
+    {
+      "scenario": "go-test check runs with a 40-minute timeout",
+      "needs": ".kogen/project.yaml"
+    },
+    {
+      "scenario": "Only the go-test command line changes in project.yaml",
+      "needs": ".kogen/project.yaml"
+    }
+  ]
+}
