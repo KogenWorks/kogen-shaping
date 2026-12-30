@@ -237,6 +237,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	}
 	var ledger *decisionLedger
 	var left *leftCandidate
+	var resumed *roundResume
 	if st == nil {
 		// The request check runs before anything is removed, set up or asked of a model.
 		request, err := checkRequest(s, root, cfg, in.Request)
@@ -267,6 +268,19 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 				return 0, draftDiagnostic(root, slug, "exists", slug+" is already shaped", 5, nil, nil)
 			}
 		}
+		if left == nil && cfg.Models["shape"].External() {
+			var why string
+			resumed, why = loadRoundResume(stateDir, root, slug, request, repo.Head())
+			if resumed != nil {
+				if resumed.baseMoved {
+					s.Progress(fmt.Sprintf("kogen: resuming from round %d (after saved round %d); base commit moved from %s to %s, running all checks again on the new base", resumed.round+1, resumed.round, shortCommit(resumed.baseHead), shortCommit(resumed.newBase)))
+				} else {
+					s.Progress(fmt.Sprintf("kogen: resuming from round %d (after saved round %d)", resumed.round+1, resumed.round))
+				}
+			} else if why != "" {
+				s.Progress(fmt.Sprintf("kogen: starting from round 1: %s", why))
+			}
+		}
 		if err := clearShapePass(root, slug); err != nil {
 			return 0, err
 		}
@@ -282,7 +296,11 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		if sourcePath == "" {
 			sourcePath = "-"
 		}
-		st = &state{Request: request, RequestRevision: in.RequestRevision, SourcePath: sourcePath, Rounds: []map[string]any{}, Origin: map[string]any{
+		rounds := []map[string]any{}
+		if resumed != nil && len(resumed.answers) > 0 {
+			rounds = cloneAnswerRounds(resumed.answers)
+		}
+		st = &state{Request: request, RequestRevision: in.RequestRevision, SourcePath: sourcePath, Rounds: rounds, Origin: map[string]any{
 			"head": origin.Head, "tree": origin.Tree, "configuration": origin.Configuration,
 		}}
 	} else {
@@ -335,6 +353,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	sh = &shaping{s: s, in: in, repo: repo, root: root, slug: slug, cfg: cfg, role: cfg.Models["shape"], ev: ev, ext: ext, extMax: extMax,
 		rd: rd, client: client, stateDir: stateDir, originals: map[string]original{}, proposed: map[string]string{},
 		leftCandidate: left,
+		resumed:       resumed,
 		ledger:        ledger, round: len(st.Rounds) + 1, budget: budget, evidence: attachment,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
 		pictureChecked: map[string]bool{}, pictureRefused: map[string][]string{},
@@ -927,6 +946,7 @@ type shaping struct {
 	client        *provider.Client
 	stateDir      string
 	leftCandidate *leftCandidate
+	resumed       *roundResume
 	// ext is the executor of an external shape role (nil: the native shaper).
 	ext    executor.Executor
 	extMax int
@@ -1180,7 +1200,24 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if sh.leftCandidate != nil {
+		if sh.resumed != nil {
+			for _, p := range sortedKeys(sh.resumed.files) {
+				sh.proposed[p] = sh.resumed.files[p]
+				if !slices.Contains(restored, p) {
+					restored = append(restored, p)
+				}
+			}
+			sort.Strings(restored)
+			sh.ev.Record(map[string]any{
+				"event":      "round_resumed",
+				"round":      sh.resumed.round,
+				"next_round": sh.resumed.round + 1,
+				"base_moved": sh.resumed.baseMoved,
+				"old_base":   sh.resumed.baseHead,
+				"new_base":   sh.resumed.newBase,
+				"paths":      sortedKeys(sh.resumed.files),
+			})
+		} else if sh.leftCandidate != nil {
 			continued, err := sh.restoreLeftCandidate(sh.leftCandidate)
 			if err != nil {
 				return 0, err
@@ -1232,7 +1269,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 			return 0, err
 		}
 	}
-	blocks, err := contextBlocks(promptInput{screen: screen, sentences: sentences, closeEarlier: closeEarlier, knowledgeDigest: &knowledgeDigest, root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, evidence: sh.evidence,
+	blocks, err := contextBlocks(promptInput{screen: screen, sentences: sentences, closeEarlier: closeEarlier, knowledgeDigest: &knowledgeDigest, root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, resumed: sh.resumed, evidence: sh.evidence,
 		head: nav["revision"].(map[string]any)["head"].(string), inputs: capture})
 	if err != nil {
 		return 0, err
@@ -1298,6 +1335,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 
 	switch res.kind {
 	case outInvalid:
+		removeRoundCheckpoint(sh.stateDir)
 		if sh.incomplete {
 			e := sys.Fail("shape", "incomplete_package", fmt.Sprintf("blocked: the shaper could not complete the package within %d attempts", submissionRetryLimit), 1)
 			gap := sh.incompleteRefusal
@@ -1332,10 +1370,12 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		e.Lines = append(append(slices.Clone(res.problems), sh.earliestLines()...), sh.refusalCountsLines()...)
 		return 0, e
 	case outNoTool:
+		removeRoundCheckpoint(sh.stateDir)
 		e := sys.Fail("shape", "invalid_output", res.detail, 1)
 		e.Lines = res.problems
 		return 0, e
 	case outQuestions:
+		removeRoundCheckpoint(sh.stateDir)
 		round := map[string]any{"questions": questionList(res.questions), "answers": map[string]any{}}
 		st.Rounds = append(st.Rounds, round)
 		if sh.ext == nil {
@@ -1357,6 +1397,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		}
 		return printQuestions(sh.s, sh.slug, list), nil
 	case outBlocked:
+		removeRoundCheckpoint(sh.stateDir)
 		return sh.printBlocked(res), nil
 	}
 
@@ -1390,6 +1431,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	}
 	os.Remove(filepath.Join(sh.stateDir, "state.json"))
 	os.Remove(filepath.Join(sh.stateDir, leftCandidateFile))
+	removeRoundCheckpoint(sh.stateDir)
 	os.Remove(filepath.Join(sh.stateDir, questionsFile))
 	os.Remove(filepath.Join(sh.stateDir, contractContradictionsFile))
 	var added []string
@@ -1767,6 +1809,18 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		}
 		feedback = completeAnswer(st.Rounds[len(st.Rounds)-1])
 		sh.s.Progress("kogen: continuing the saved external Shape conversation with the completed answers")
+	} else if sh.resumed != nil {
+		x.rounds = sh.resumed.round
+		feedbackText = sh.resumed.feedback
+		feedback = sh.resumed.feedback
+		if sh.resumed.baseMoved {
+			note := fmt.Sprintf("The base commit moved from %s to %s since round %d; every check runs again on the new base before anything is published.", shortCommit(sh.resumed.baseHead), shortCommit(sh.resumed.newBase), sh.resumed.round)
+			if feedback != "" {
+				feedback = note + "\n\n" + feedback
+			} else {
+				feedback = note
+			}
+		}
 	}
 	repeats := readinessRepeats{}
 	proofSizeNoted := map[string]bool{}
@@ -1868,10 +1922,14 @@ func (sh *shaping) converseExternal(ctx context.Context, blocks []any, st *state
 		if err != nil {
 			return "", err
 		}
+		if err := sh.saveRoundCheckpoint(x.rounds, text, st.Rounds); err != nil {
+			return "", err
+		}
 		feedbackText = text
 		return text + "\n\nCumulative proposal manifest: " + string(enc), nil
 	})
 	if e, ok := sys.AsError(err); ok && e.Reason == "executor_round_limit" {
+		removeRoundCheckpoint(sh.stateDir)
 		if !repeatStop && sh.passed != nil {
 			out, err := sh.handOver(outcome{})
 			return out, x, err

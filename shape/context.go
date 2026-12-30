@@ -98,6 +98,7 @@ type promptInput struct {
 	// then the project's step sentences that carry no Intent name.
 	screen    bool
 	sentences []string
+	resumed   *roundResume
 }
 
 // roundsText is the shaper's earlier questions and the caller's answers, one `Round <k>:` block
@@ -248,6 +249,14 @@ func contextBlocks(p promptInput) ([]any, error) {
 		fmt.Fprintf(&b, "Draft paths editable through Shape recovery: %s\n", InspectStrings(sortedKeys(recovery)))
 		fmt.Fprintf(&b, "Helpers already restored as current proposals from byte-identical accepted private custody: %s\n", InspectStrings(p.restored))
 		b.WriteString("This is recovery of a retained, unapproved draft. The original request and settled answers remain the product authority; this draft is a proposal, not additional product scope. Correct unrequested additions against that authority, preserving genuinely settled choices and using the standing decision ledger when a revision is needed. Its own Intent artifacts and slug-owned acceptance helpers may be repaired through propose_files and submit; the automatic baseline freezes the finished package for Build only after approval. Do not report a protected-edit blocker for repairing this unapproved draft. Configured protect patterns, project configuration and other Intents' artifacts remain protected. The restored helpers are already retained; submit them only if changing them. Other declared helpers must be read and resubmitted, even when unchanged. No prior readiness or approval is restored: the complete candidate is checked again.\n")
+	} else if p.resumed != nil {
+		if len(p.restored) > 0 {
+			fmt.Fprintf(&b, "Helpers already restored as current proposals from byte-identical accepted private custody: %s\n", InspectStrings(p.restored))
+		}
+		fmt.Fprintf(&b, "Resuming from round %d (after saved round %d) for this same request. These draft files are already retained as current proposals; submit only the corrections needed to finish. No prior readiness or approval is restored: the complete candidate is checked again.\n", p.resumed.round+1, p.resumed.round)
+		if p.resumed.baseMoved {
+			fmt.Fprintf(&b, "The base commit moved from %s to %s; every check runs again on the new base before anything is published.\n", shortCommit(p.resumed.baseHead), shortCommit(p.resumed.newBase))
+		}
 	} else if len(p.restored) > 0 {
 		fmt.Fprintf(&b, "Helpers already restored as current proposals from byte-identical accepted private custody: %s\n", InspectStrings(p.restored))
 		b.WriteString("Continuing from a candidate left in place by an earlier attempt for this same request. These files are already retained as current proposals; submit only the corrections needed to finish. No prior readiness or approval is restored: the complete candidate is checked again.\n")
