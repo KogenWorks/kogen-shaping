@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -560,6 +561,95 @@ func TestRequestIntentFallsThroughToModelForProtectedPaths(t *testing.T) {
 				t.Fatalf("stderr missing fallthrough notice for %q:\n%s", tc.wantPath, f.Stderr)
 			}
 		})
+	}
+}
+
+func TestRequestIntentIgnoresProtectedPathsLeftAlone(t *testing.T) {
+	const config = "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: sh accept.sh, steps_dir: acc/steps}\nprotect: [calc.js, go.sum, 'vendor/']\n"
+	fixture := func(t *testing.T) *shpFx {
+		f := newShpFx(t)
+		f.write(".kogen/project.yaml", config)
+		f.write(".kogen/intents/old-work/acceptance.feature", "Feature: old\n")
+		f.write("acc/steps/old-work__steps.js", "\n")
+		f.git("add", "-A")
+		f.git("commit", "-qm", "protect")
+		return f
+	}
+	sections := func(problem, need string) string {
+		return "## Problem\n\n" + problem + "\n\n## Need\n\n" + need + "\n\n## Acceptance\n\n- `is_even(4)` returns true for four.\n"
+	}
+	t.Run("no model", func(t *testing.T) {
+		for name, request := range map[string]string{
+			"evidence marker":     sections("Pinned (evidence: .kogen/intents/old-work/acceptance.feature; calc.js:3).", "Add a helper."),
+			"do not touch a list": sections("No helper.", "Add it. Do not touch calc.js, `go.sum` or vendor/lib.txt."),
+			"two sentences":       sections("No helper.", "Do not change calc.js. Never edit go.sum."),
+			"list item":           sections("No helper.", "Add it.\n\n- Must not modify calc.js and go.sum."),
+			"unchanged line":      sections("No helper.", "Add it.\n\nUnchanged: calc.js, go.sum."),
+		} {
+			t.Run(name, func(t *testing.T) {
+				f := fixture(t)
+				if exit, err := f.shape(request); exit != 0 || err != nil {
+					t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
+				}
+				if len(f.Prov.requests()) != 0 || !isRequestIntentFile(f.Root, shpSlug) {
+					t.Fatalf("a path left alone triggered model Shape; stderr:\n%s", f.Stderr)
+				}
+			})
+		}
+	})
+	f := fixture(t)
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matched := func(request string) []string {
+		got, err := matchedProtectedPaths(nil, f.Root, shpSlug, cfg, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	real := "Do not touch cli/go.mod, cli/go.sum, cli/loop-pin.json or cli/third_party/kogen-loop."
+	if got := editableText(real); strings.Contains(got, "cli/") {
+		t.Errorf("%q: kept %q", real, got)
+	}
+	const config2 = ".kogen/project.yaml"
+	for _, tc := range []struct{ request, want string }{
+		{"This change retires .kogen/intents/old-work/acceptance.feature.", ".kogen/intents/old-work/acceptance.feature"},
+		{"Edit acc/steps/old-work__steps.js.", "acc/steps/old-work__steps.js"},
+		{"The bug is in calc.js.", "calc.js"},
+		{"Do not touch calc.js. And go.sum.", "go.sum"},
+		{"Do not change behaviour. And calc.js.", "calc.js"},
+		{"Do not touch a/b? Or calc.js.", "calc.js"},
+		{"Do not touch **calc.js**. And **go.sum**.", "go.sum"},
+		{"Without touching go.sum, calc.js\nshould return 0.", "calc.js"},
+		{"Do not touch go.sum and calc.js\nshould return 0.", "calc.js"},
+		{"Do not touch go.sum or vendor/a.test.js\nshould pass.", "vendor/a.test.js"},
+		{"If it fails we\ndo not edit calc.js.", "calc.js"},
+		{"Do the following only if asked:\nNever edit calc.js.", "calc.js"},
+		{"Unchanged: every file except " + config2 + ".", config2},
+		{"Unchanged: go.sum, apart from calc.js.", "calc.js"},
+		{"Unchanged: go.sum, but edit calc.js.", "calc.js"},
+		{"Unchanged: go.sum, and edit calc.js.", "calc.js"},
+		{"Unchanged: go.sum — update calc.js instead.", "calc.js"},
+		{"Unchanged: go.sum: update calc.js.", "calc.js"},
+		{"Unchanged: go.sum. Register it in calc.js.", "calc.js"},
+		{"Unchanged: go.sum,\nThis change retires calc.js.", "calc.js"},
+		{"Cannot add the check without changing " + config2 + ".", config2},
+		{"It fails without editing calc.js.", "calc.js"},
+		{"Do not ship without modifying " + config2 + ".", config2},
+		{"Never merge without changing calc.js.", "calc.js"},
+		{"If we do not edit " + config2 + ", the race check never runs.", config2},
+		{"Do not touch " + config2 + " except to add the race check.", config2},
+		{"Do not edit calc.js unless needed.", "calc.js"},
+		{"Do not touch calc.js", "calc.js"},
+		{"    Do not touch calc.js.", "calc.js"},
+		{"```\nDo not touch calc.js.\n```", "calc.js"},
+		{"See (evidence: go.sum) and edit calc.js.", "calc.js"},
+	} {
+		if got := matched(tc.request); !slices.Contains(got, tc.want) {
+			t.Errorf("%q: matched %v, want %s", tc.request, got, tc.want)
+		}
 	}
 }
 

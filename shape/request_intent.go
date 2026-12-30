@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -27,6 +28,16 @@ var trailingJoiners = map[string]bool{"a": true, "an": true, "the": true, "of": 
 	"so": true, "yet": true, "if": true, "while": true, "because": true}
 
 const shapedCheckWords = 5
+
+const leftAlonePath = "(?:[\\w@*+-]*(?:[./]+[\\w@*+-]+)+/?|[\\w@*+-]+/)"
+
+const leftAloneList = "(?:`" + leftAlonePath + "`|" + leftAlonePath + ")(?:(?:\\s*,\\s*(?:(?:and|or|nor)\\s+)?|\\s+(?:and|or|nor)\\s+)(?:`" + leftAlonePath + "`|" + leftAlonePath + "))*"
+
+var (
+	sentenceEndRe       = regexp.MustCompile("[.!?][)\\]\"'*_`]*(\\s+|$)")
+	leftAloneSentenceRe = regexp.MustCompile("^(?:Do not|Don't|Must not|Never) (?:touch|change|edit|modify) " + leftAloneList + "\\.\\s*$")
+	leftUnchangedRe     = regexp.MustCompile("^Unchanged: " + leftAloneList + "[.;](\\s+|$)")
+)
 
 func shapedHeading(line string) (int, string, bool) {
 	s := strings.TrimLeft(line, " ")
@@ -84,6 +95,65 @@ func isCheckText(text string, listItem bool) bool {
 	}
 	parts := strings.SplitN(text, "`", 3)
 	return listItem || len(parts) == 3 && strings.TrimSpace(parts[1]) != ""
+}
+
+func editableText(request string) string {
+	lines := strings.Split(request, "\n")
+	fence, finished := "", true
+	for i, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		text, listItem := listItemText(line)
+		if !listItem {
+			text = line
+		}
+		code := fence != "" || strings.HasPrefix(line, "\t") || strings.HasPrefix(line, "    ")
+		if fence != "" {
+			if closesFence(line, fence) {
+				fence = ""
+			}
+		} else if marker, ok := fenceMarker(line); ok {
+			fence, code = marker, true
+		}
+		if !code {
+			if kept := leftUnchangedRe.ReplaceAllString(line, ""); kept != line {
+				line = kept
+			} else {
+				line = line[:len(line)-len(text)] + withoutLeftAlone(text, finished)
+			}
+		}
+		finished = fence == "" && endsBlock(strings.TrimRight(lines[i], "\r"))
+		lines[i] = evidenceMarkerRe.ReplaceAllString(line, " ")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func endsBlock(line string) bool {
+	if strings.TrimSpace(line) == "" || isDivider(line) {
+		return true
+	}
+	if _, _, ok := shapedHeading(line); ok {
+		return true
+	}
+	if _, ok := shapedLabel(line); ok {
+		return true
+	}
+	if _, ok := fenceMarker(line); ok {
+		return true
+	}
+	ends := sentenceEndRe.FindAllStringIndex(line, -1)
+	return len(ends) > 0 && ends[len(ends)-1][1] == len(line)
+}
+
+func withoutLeftAlone(text string, finished bool) string {
+	var kept strings.Builder
+	start := 0
+	for _, end := range append(sentenceEndRe.FindAllStringIndex(text, -1), []int{len(text), len(text)}) {
+		if sentence := text[start:end[1]]; start == 0 && !finished || !leftAloneSentenceRe.MatchString(sentence) {
+			kept.WriteString(sentence)
+		}
+		start = end[1]
+	}
+	return kept.String()
 }
 
 func isShapedRequest(request string) bool {
@@ -321,7 +391,7 @@ func matchedProtectedPaths(repo *git.Repo, root, slug string, cfg *project.Confi
 			matched = append(matched, p)
 		}
 	}
-	for _, raw := range requestPathTokens(request) {
+	for _, raw := range requestPathTokens(editableText(request)) {
 		if !hasAlphaNum(raw) {
 			continue
 		}
