@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/KogenAI/kogen-coordinator/git"
 	"github.com/KogenAI/kogen-coordinator/project"
@@ -21,11 +20,6 @@ const (
 	requestModelLine = "Model: not applicable — the request is the whole contract"
 	requestSection   = "## Request"
 )
-
-var trailingJoiners = map[string]bool{"a": true, "an": true, "the": true, "of": true, "in": true, "on": true, "to": true, "for": true,
-	"with": true, "and": true, "or": true, "but": true, "at": true, "by": true, "from": true, "into": true, "about": true, "as": true,
-	"over": true, "under": true, "between": true, "through": true, "without": true, "within": true, "against": true, "nor": true,
-	"so": true, "yet": true, "if": true, "while": true, "because": true}
 
 const shapedCheckWords = 5
 
@@ -266,6 +260,10 @@ func canWriteRequestIntent(s *sys.Session, repo *git.Repo, root, slug, request s
 	}
 	if len(matched) > 0 {
 		s.Progress("kogen: request names protected path " + strings.Join(matched, ", ") + "; shaping with model")
+		return false, nil
+	}
+	if _, ok := requestTitle(request); !ok {
+		s.Progress("kogen: request has no valid imperative title; shaping with model")
 		return false, nil
 	}
 	return true, nil
@@ -613,35 +611,17 @@ func matchProtectGlob(pat, s string) bool {
 	return match(0, 0)
 }
 
-func requestTitle(slug, request string) string {
+func requestTitle(request string) (string, bool) {
 	first, _, _ := strings.Cut(strings.TrimSpace(request), "\n")
-	first = strings.TrimRight(strings.TrimSpace(strings.TrimLeft(first, "# ")), ".:")
-	if strings.Contains(first, " ") && !strings.ContainsAny(first, "`:") && len(titleProblems(first)) == 0 {
-		return capitalize(first)
+	first = strings.TrimRight(strings.TrimSpace(strings.TrimLeft(first, "# ")), ".")
+	if first == "" || !strings.Contains(first, " ") || len(titleProblems(first)) > 0 {
+		return "", false
 	}
-	words := strings.FieldsFunc(slug, func(r rune) bool { return r == '-' })
-	for len(words) > 1 && (titleLength(strings.Join(words, " ")) > 50 || trailingJoiners[words[len(words)-1]]) {
-		words = words[:len(words)-1]
-	}
-	if len(words) == 0 {
-		return "Change"
-	}
-	if trailingJoiners[words[len(words)-1]] {
-		words = append(words, "change")
-	}
-	return capitalize(strings.Join(words, " "))
+	return first, true
 }
 
-func capitalize(s string) string {
-	r := []rune(s)
-	if len(r) > 0 {
-		r[0] = unicode.ToUpper(r[0])
-	}
-	return string(r)
-}
-
-func requestIntentText(slug, request string) string {
-	return "# " + requestTitle(slug, request) + "\n\n" +
+func requestIntentText(slug, title, request string) string {
+	return "# " + title + "\n\n" +
 		"Slug: " + slug + "\n" +
 		requestModelLine + "\n" +
 		"Acceptance:\n\n" +
@@ -776,7 +756,7 @@ func writeRequestIntent(ctx context.Context, s *sys.Session, in ShapeInput, repo
 	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
 		return 0, readErr
 	}
-	text := requestIntentText(slug, in.Request)
+	var text string
 	var source *project.SourceRef
 	if in.Revise != "" {
 		if !refineHashPattern.MatchString(in.Revise) {
@@ -792,13 +772,20 @@ func writeRequestIntent(ctx context.Context, s *sys.Session, in ShapeInput, repo
 			return 0, err
 		}
 		text = strings.TrimRight(string(existing), "\n") + "\n\n### Correction\n\n" + demoteHeadings(in.Request) + "\n"
-	} else if readErr == nil {
-		tracked, err := repo.OK("ls-files", "--", project.IntentDir(slug))
-		if err != nil {
-			return 0, err
+	} else {
+		title, ok := requestTitle(in.Request)
+		if !ok {
+			return 0, sys.Fail("request", "invalid_title", "title: missing valid imperative title; "+titleRepair, 2)
 		}
-		if tracked != "" || !review.IsRequestIntent(string(existing)) {
-			return 0, draftDiagnostic(root, slug, "exists", slug+" is already shaped", 5, nil, nil)
+		text = requestIntentText(slug, title, in.Request)
+		if readErr == nil {
+			tracked, err := repo.OK("ls-files", "--", project.IntentDir(slug))
+			if err != nil {
+				return 0, err
+			}
+			if tracked != "" || !review.IsRequestIntent(string(existing)) {
+				return 0, draftDiagnostic(root, slug, "exists", slug+" is already shaped", 5, nil, nil)
+			}
 		}
 	}
 	origin, err := project.CaptureOrigin(root, cfg)

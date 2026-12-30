@@ -393,23 +393,36 @@ func TestScreenScriptUsesModelShapeAndApproveSurvivesClearedCitedDir(t *testing.
 
 func TestRequestTitleJoinerSlugAndWhitespaceRequest(t *testing.T) {
 	longFirst := "Implement the very long feature description that definitely exceeds fifty characters in total length."
-	for _, slug := range []string{"from-the", "without"} {
-		f := newShpFx(t)
-		exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: slug, Request: shapedRequest(longFirst)})
-		if exit != 0 || err != nil {
-			t.Fatalf("shape %s: %d %v", slug, exit, err)
-		}
-		cfg, err := project.LoadConfig(f.Root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		baseline, err := project.Baseline(f.Root, slug, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if exit, err := Approve(context.Background(), f.S, ApproveInput{Project: f.Root, Slug: slug, Hash: project.Hash(f.Root, baseline), By: "Fixture <fixture@example.invalid>", Tools: fixtureTools(f.S)}); exit != 0 || err != nil {
-			t.Fatalf("approve %s: %d %v\nintent:\n%s", slug, exit, err, f.read(project.IntentMDPath(slug)))
-		}
+	for _, tc := range []struct {
+		name    string
+		slug    string
+		request string
+	}{
+		{name: "long first line", slug: "from-the", request: shapedRequest(longFirst)},
+		{name: "bare slug", slug: "without", request: shapedRequest("without")},
+		{name: "colon in title", slug: "colon-case", request: shapedRequest("Fix: handle colon")},
+		{name: "backtick in title", slug: "tick-case", request: shapedRequest("Fix `calc` helper")},
+		{name: "lowercase start", slug: "lower-case", request: shapedRequest("add a helper")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if title, ok := requestTitle(tc.request); ok || title != "" {
+				t.Fatalf("requestTitle(%q) = (%q, %v), want (\"\", false)", tc.request, title, ok)
+			}
+			f := newShpFx(t,
+				shpSubmit("q1", map[string]any{"questions": []any{shpQuestion("What imperative title describes this change?", "Add a helper", "Update the helper")}}),
+				shpUI(1),
+			)
+			exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: tc.slug, Request: tc.request})
+			if exit != 5 || err != nil {
+				t.Fatalf("shape %s: %d %v\nstderr:\n%s", tc.slug, exit, err, f.Stderr)
+			}
+			if len(f.Prov.requests()) == 0 || f.exists(project.IntentMDPath(tc.slug)) {
+				t.Fatalf("request %s was not routed to model to supply an imperative title", tc.slug)
+			}
+			if !strings.Contains(f.Stderr.String(), "no valid imperative title; shaping with model") {
+				t.Fatalf("stderr missing title fallthrough notice:\n%s", f.Stderr)
+			}
+		})
 	}
 	f := newShpFx(t)
 	exit, err := Shape(context.Background(), f.S, ShapeInput{Project: f.Root, Slug: "blank-req", Request: "  \n\t  "})
@@ -576,7 +589,7 @@ func TestRequestIntentIgnoresProtectedPathsLeftAlone(t *testing.T) {
 		return f
 	}
 	sections := func(problem, need string) string {
-		return "## Problem\n\n" + problem + "\n\n## Need\n\n" + need + "\n\n## Acceptance\n\n- `is_even(4)` returns true for four.\n"
+		return "Add a helper.\n\n## Problem\n\n" + problem + "\n\n## Need\n\n" + need + "\n\n## Acceptance\n\n- `is_even(4)` returns true for four.\n"
 	}
 	t.Run("no model", func(t *testing.T) {
 		for name, request := range map[string]string{
@@ -658,7 +671,7 @@ func TestRequestIntentIgnoresNonMatchingPathSubstrings(t *testing.T) {
 	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks: [{name: unit, run: 'true'}]\n  acceptance: {run: sh accept.sh, steps_dir: features/steps}\nprotect: [calc.js, 'vendor/']\n")
 	f.git("add", "-A")
 	f.git("commit", "-qm", "protect")
-	req := "Handle **a**, *in*, **web/page.txt**, **edit web/page.txt**., `mycalc.js`, `calc.js.bak`, `my_calc.js`, `project.yaml.example`, `not_project.yaml`, `vendor`, `.kogen/intents/unknown/intent.md`, `features/steps/unrelated_helper.js`, user@example.invalid, @alice and `@deprecated` without failing."
+	req := "Handle non-matching substrings.\n\nHandle **a**, *in*, **web/page.txt**, **edit web/page.txt**., `mycalc.js`, `calc.js.bak`, `my_calc.js`, `project.yaml.example`, `not_project.yaml`, `vendor`, `.kogen/intents/unknown/intent.md`, `features/steps/unrelated_helper.js`, user@example.invalid, @alice and `@deprecated` without failing."
 	if exit, err := f.shape(shapedRequest(req)); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v\nstderr:\n%s", exit, err, f.Stderr)
 	}
@@ -808,7 +821,7 @@ func TestModelIntentKeepsOneTimeProofsAndHistoryCheck(t *testing.T) {
 func TestARequestNamingAProvenCommitNeedsNoModel(t *testing.T) {
 	f := newShpFx(t)
 	block := "```kogen-commit\nlab/change " + strings.Repeat("a", 40) + "\n```"
-	if exit, err := f.shape("Apply the proven change to `.kogen/project.yaml`.\n\n" + block); exit != 0 || err != nil {
+	if exit, err := f.shape("Apply the proven change\n\nTarget: `.kogen/project.yaml`.\n\n" + block); exit != 0 || err != nil {
 		t.Fatalf("shape: %d %v\n%s", exit, err, f.Stderr)
 	}
 	text := f.read(project.IntentMDPath(shpSlug))

@@ -96,6 +96,12 @@ func (p *shpProvider) serve(w http.ResponseWriter, r *http.Request) {
 			if p.contractWire != nil {
 				step = p.contractWire(call)
 			}
+		} else if slices.Contains(shpToolNames(req), SubmitTitleCheckTool) {
+			call := shpCall("title-check", SubmitTitleCheckTool, map[string]any{"imperative": true, "why": "starts with an imperative verb"})
+			step = shpAnswer(call)
+			if p.contractWire != nil {
+				step = p.contractWire(call)
+			}
 		} else if decisionRequest(req) {
 			call := shpCall("decision-check", SubmitDecisionCheckTool, map[string]any{"items": []any{}})
 			step = shpAnswer(call)
@@ -241,7 +247,7 @@ func (p *shpProvider) literalRequests() []map[string]any {
 func (p *shpProvider) requests() []map[string]any {
 	var out []map[string]any
 	for _, r := range p.allRequests() {
-		if contractKind(r) == "" && !decisionRequest(r) && !literalRequest(r) && !slices.Contains(shpToolNames(r), exampleTool) {
+		if contractKind(r) == "" && !decisionRequest(r) && !literalRequest(r) && !slices.Contains(shpToolNames(r), exampleTool) && !slices.Contains(shpToolNames(r), SubmitTitleCheckTool) {
 			out = append(out, r)
 		}
 	}
@@ -273,7 +279,7 @@ func (p *shpProvider) rawRequests() []shpRaw {
 	defer p.mu.Unlock()
 	var out []shpRaw
 	for i, r := range p.raws {
-		if contractKind(p.reqs[i]) == "" && !decisionRequest(p.reqs[i]) && !literalRequest(p.reqs[i]) {
+		if contractKind(p.reqs[i]) == "" && !decisionRequest(p.reqs[i]) && !literalRequest(p.reqs[i]) && !slices.Contains(shpToolNames(p.reqs[i]), SubmitTitleCheckTool) {
 			out = append(out, r)
 		}
 	}

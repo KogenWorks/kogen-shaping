@@ -205,6 +205,12 @@ func (p *scripted) RoundTrip(r *http.Request) (*http.Response, error) {
 		} else {
 			t = answer(call("example-check", "submit_example_check", map[string]any{"items": []any{}}))
 		}
+	case toolNamed(req, "submit_title_check"):
+		if p.failChecker == "submit_title_check" {
+			t, failed = p.failWith, true
+		} else {
+			t = answer(call("title-check", "submit_title_check", map[string]any{"imperative": true, "why": "starts with an imperative verb"}))
+		}
 	case toolNamed(req, "submit_contract_review"):
 		if p.failChecker == "submit_contract_review" {
 			t, failed = p.failWith, true

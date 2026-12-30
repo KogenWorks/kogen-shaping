@@ -206,6 +206,13 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		}
 	}
 	if intentBytes, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug))); err == nil {
+		if first, _, _ := strings.Cut(string(intentBytes), "\n"); strings.HasPrefix(first, "# ") {
+			if tProblems := titleProblems(strings.TrimSpace(strings.TrimPrefix(first, "# "))); len(tProblems) > 0 {
+				e := sys.Fail("intent", "invalid_title", strings.Join(tProblems, "\n"), 1)
+				e.Lines = tProblems
+				return 0, e
+			}
+		}
 		if review.IsRequestIntent(string(intentBytes)) {
 			_, mistakes := silencing.Permissions(string(intentBytes))
 			if silProblems := permissionMistakeLines("intent.md", mistakes); len(silProblems) > 0 {

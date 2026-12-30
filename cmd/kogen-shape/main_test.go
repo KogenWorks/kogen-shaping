@@ -253,7 +253,7 @@ func TestCommandShapesByRequest(t *testing.T) {
 		return code, doc, stderr.String()
 	}
 
-	const shaped = "## Problem\n\nNo helper.\n\n## Need\n\nAdd it.\n\n## Acceptance\n\n- The command `true` passes here.\n"
+	const shaped = "Add a helper.\n\n## Problem\n\nNo helper.\n\n## Need\n\nAdd it.\n\n## Acceptance\n\n- The command `true` passes here.\n"
 	code, doc, stderr := runShape("unshaped-req", "Add a helper function.\n")
 	if code != 4 || doc.ExitCode != 4 || doc.Intent != nil || !strings.Contains(stderr, "shaping with model") {
 		t.Fatalf("an unshaped request should go to the model (exit 4 without login), got %d %+v\nstderr: %s", code, doc, stderr)
@@ -271,7 +271,7 @@ func TestCommandShapesByRequest(t *testing.T) {
 	}
 
 	code, doc, stderr = runShape("shaped-req", shaped, "KOGEN_SHAPE_REQUEST_INTENT=yes")
-	if code != 0 || doc.ExitCode != 0 || doc.Intent == nil || !strings.Contains(doc.Intent.Content, "\n## Request\n\n### Problem\n") {
+	if code != 0 || doc.ExitCode != 0 || doc.Intent == nil || !strings.Contains(doc.Intent.Content, "\n## Request\n\nAdd a helper.\n\n### Problem\n") {
 		t.Fatalf("shaped request: %d %+v\nstderr: %s", code, doc, stderr)
 	}
 }

@@ -1128,8 +1128,12 @@ func shpTitled(title, decision string) map[string]any {
 func TestTitleProblems(t *testing.T) {
 	parallel(t)
 	for _, title := range []string{
-		"Add an is-even check", "Explain the already-shaped Intent refusal",
-		strings.Repeat("x", 49), strings.Repeat("x", 50),
+		"Add an is-even check",
+		"Explain the already-shaped Intent refusal",
+		"Require imperative commit titles",
+		"Treat stored brand identity as approved",
+		"Debounce the search field",
+		strings.Repeat("X", 49), strings.Repeat("X", 50),
 	} {
 		if got := titleProblems(title); len(got) != 0 {
 			t.Errorf("titleProblems(%q) = %v", title, got)
@@ -1140,11 +1144,19 @@ func TestTitleProblems(t *testing.T) {
 		got := titleProblems(title)
 		if len(got) != 1 || !strings.HasPrefix(got[0], "title:") ||
 			!strings.Contains(got[0], detail) || !strings.Contains(got[0], "50 characters") ||
-			!strings.Contains(got[0], "complete imperative phrase of at most 50 characters") {
+			!strings.Contains(got[0], "complete imperative phrase of at most 50 characters") ||
+			!strings.Contains(got[0], "capitalized imperative verb") ||
+			!strings.Contains(got[0], "trailing period") ||
+			!strings.Contains(got[0], "backtick") {
 			t.Errorf("titleProblems(%q) = %v", title, got)
 		}
 	}
-	check(strings.Repeat("x", 51), "exceeds")
+	check("", "empty")
+	check(strings.Repeat("X", 51), "exceeds")
+	check("require imperative commit titles", "capital")
+	check("Add an is-even check.", "period")
+	check("Fix: handle missing input", "\":\"")
+	check("Fix `is_even` helper", "backtick")
 	for _, word := range strings.Fields("the a an of in on to for with and or but at by from into about as over under between through without within against nor so yet if while because") {
 		check("Add support "+word, word)
 		check("Add support "+strings.ToUpper(word)+"?!", word)

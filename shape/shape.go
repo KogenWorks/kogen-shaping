@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/KogenAI/kogen-coordinator/durable"
 	"github.com/KogenAI/kogen-coordinator/git"
@@ -3858,12 +3859,29 @@ func titleLength(s string) int {
 	return n
 }
 
+const titleRepair = "start with a capitalized imperative verb and use a complete imperative phrase of at most 50 characters without a trailing period, \":\", or backtick"
+
 // titleProblems checks submitted titles without changing them.
 func titleProblems(title string) []string {
 	var problems []string
-	const repair = "use a complete imperative phrase of at most 50 characters"
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
+		return []string{"title: is empty; " + titleRepair}
+	}
 	if titleLength(title) > 50 {
-		problems = append(problems, "title: exceeds the 50 characters limit; "+repair)
+		problems = append(problems, "title: exceeds the 50 characters limit; "+titleRepair)
+	}
+	if r, _ := utf8.DecodeRuneInString(trimmed); !unicode.IsUpper(r) {
+		problems = append(problems, "title: does not start with a capital letter; "+titleRepair)
+	}
+	if strings.HasSuffix(trimmed, ".") {
+		problems = append(problems, "title: ends with a period; "+titleRepair)
+	}
+	if strings.Contains(title, ":") {
+		problems = append(problems, "title: contains \":\"; "+titleRepair)
+	}
+	if strings.Contains(title, "`") {
+		problems = append(problems, "title: contains a backtick; "+titleRepair)
 	}
 	words := strings.Fields(strings.TrimRightFunc(title, unicode.IsPunct))
 	if len(words) > 0 {
@@ -3872,7 +3890,7 @@ func titleProblems(title string) []string {
 		case "the", "a", "an", "of", "in", "on", "to", "for", "with", "and", "or", "but",
 			"at", "by", "from", "into", "about", "as", "over", "under", "between", "through",
 			"without", "within", "against", "nor", "so", "yet", "if", "while", "because":
-			problems = append(problems, fmt.Sprintf("title: ends with %q, an article, preposition or conjunction (50 characters limit); %s", last, repair))
+			problems = append(problems, fmt.Sprintf("title: ends with %q, an article, preposition or conjunction (50 characters limit); %s", last, titleRepair))
 		}
 	}
 	return problems
