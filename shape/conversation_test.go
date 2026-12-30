@@ -47,6 +47,7 @@ func TestAShapeConversationKeepsOneCacheIdentityForEveryRequest(t *testing.T) {
 			decisions = append(decisions, e["id"])
 		} else if e["owner"] == "literal-check" {
 			literals = append(literals, e["id"])
+		} else if e["owner"] == "title-check" {
 		} else {
 			others = append(others, e)
 		}

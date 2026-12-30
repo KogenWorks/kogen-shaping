@@ -319,11 +319,14 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	cache := verify.NewBuildCache() // build outputs shared by this run's fresh trees; removed at its end
 	defer cache.Close()
 	rd := &verify.Readiness{Root: root, Repo: repo, Config: cfg, Tools: tools, Evidence: ev, BoundShapeAcceptance: true, Cache: cache}
-	if err := runInitialSetup(ctx, s, rd, root, ev); err != nil {
+	broken, err := tolerateSetup(s, root, runInitialSetup(ctx, s, rd, root, ev), st.Request)
+	if err != nil {
 		return 0, err
 	}
-	if err := ev.Timed("preparation", func() error { return verify.RequireRunner(ctx, s, tools, root, cfg) }); err != nil {
-		return 0, err
+	if broken == "" {
+		if err := ev.Timed("preparation", func() error { return verify.RequireRunner(ctx, s, tools, root, cfg) }); err != nil {
+			return 0, err
+		}
 	}
 	client := in.Client
 	if client == nil {
@@ -335,7 +338,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		ledger:        ledger, round: len(st.Rounds) + 1, budget: budget, evidence: attachment,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
 		pictureChecked: map[string]bool{}, pictureRefused: map[string][]string{},
-		dropInvented: true, keepStaticCopy: true}
+		dropInvented: true, keepStaticCopy: true, setupBroken: broken}
 	defer sh.releaseStaticKept()
 	if answering {
 		currentConfig, err := project.LoadConfig(root)
@@ -1042,7 +1045,8 @@ type shaping struct {
 	// lastObservationsPath is the observations file of the last readiness check, relative to the root.
 	lastObservationsPath string
 	lastFresh            bool // the last certify ran readiness
-	picture              bool // the current submission is a picture package
+	picture              bool
+	setupBroken          string
 	roundGates           *roundGateTracker
 	lastModelMS          int64
 	lastModelUnknown     bool // lastModelMS is an external round's span, not a model time
@@ -1232,6 +1236,9 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		head: nav["revision"].(map[string]any)["head"].(string), inputs: capture})
 	if err != nil {
 		return 0, err
+	}
+	if sh.setupBroken != "" {
+		blocks = append(blocks, map[string]any{"type": "input_text", "text": sh.setupBroken})
 	}
 	sh.request = st.Request
 	sh.earlier = roundsText(st.Rounds)
@@ -2674,6 +2681,7 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	if sh.picture, err = picturePackage(sh.root, sh.root, sh.slug, sh.cfg, overlayOf(sh.proposed), nil); err != nil {
 		return "", outcome{}, err
 	}
+	sh.picture = sh.picture || sh.setupBroken != ""
 	if lines := sh.submissionControlsRunCap(); !sh.picture && len(lines) > 0 {
 		confirmed := contractConfirmed{wrong: lines, wrongHeadline: wrongHeadline(countProblemLines(lines), sh.slug, int(controlsTimeCap/time.Second))}
 		sh.contractLines = lines

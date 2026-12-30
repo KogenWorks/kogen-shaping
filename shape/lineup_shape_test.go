@@ -80,6 +80,10 @@ func isPictureCheckTask(t executor.Task) bool {
 	return strings.Contains(string(t.Schema), `"picture_conflicts"`) && !isContractTask(t)
 }
 
+func isTitleCheckTask(t executor.Task) bool {
+	return strings.Contains(string(t.Schema), `"imperative"`)
+}
+
 func (x *shapeExec) Describe() executor.Descriptor {
 	rc := executor.RoleCapabilities{Resume: executor.ResumeNone, Continuation: true, Usage: executor.UsageHarness, Structured: true, MaxRounds: x.cap,
 		Images: x.images, Limitations: []string{"no Shape workers", "no Kogen scratch probe"}}
@@ -101,7 +105,7 @@ func (x *shapeExec) Start(_ context.Context, t executor.Task, emit executor.Sink
 		x.literalStarts = append(x.literalStarts, t)
 	} else if isPictureCheckTask(t) {
 		x.pictureCheckStarts = append(x.pictureCheckStarts, t)
-	} else {
+	} else if !isTitleCheckTask(t) {
 		x.starts = append(x.starts, t)
 	}
 	x.seq++
@@ -123,6 +127,14 @@ func (s *shapeSession) Handle() executor.Handle {
 func (s *shapeSession) Close() error { return nil }
 func (s *shapeSession) Round(_ context.Context, in executor.Input) (executor.RoundResult, error) {
 	s.n++
+	if isTitleCheckTask(s.task) {
+		res, err := result(map[string]any{"imperative": true, "why": "starts with an imperative verb"})(s.n, s.task.Root)
+		if err != nil {
+			return executor.RoundResult{}, err
+		}
+		res.Ending, res.Handle = executor.EndFinish, s.Handle()
+		return res, nil
+	}
 	if isLiteralTask(s.task) {
 		s.x.mu.Lock()
 		s.x.literalCalls++
@@ -1061,6 +1073,8 @@ func TestExecutorRoundTiming(t *testing.T) {
 				case "executor-literal-1":
 					literal++
 					shpEq(t, "literal model_ms", e["model_ms"], nil)
+				case "executor-title-1":
+					shpEq(t, "title model_ms", e["model_ms"], nil)
 				default:
 					t.Fatalf("session %v", e["session"])
 				}

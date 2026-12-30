@@ -92,7 +92,8 @@ type refine struct {
 	allowed     []string
 	revision    *shapeRevision
 	observation string // the original's observations text
-	unrun       bool   // the original is a picture package: no readiness run observed it
+	unrun       bool
+	setupBroken string
 	measure     ContextMeasure
 	attempts    int
 
@@ -686,6 +687,18 @@ func (r *refine) originalReadiness(ctx context.Context) (err error) {
 	if r.unrun, err = picturePackage(r.root, r.root, r.slug, r.cfg, nil, nil); err != nil || r.unrun {
 		return err
 	}
+	bound, err := r.contractReviewSource()
+	if err != nil {
+		return err
+	}
+	if requests := append(r.repairSources(bound), bound.request); len(requestedRepairLines(requests)) > 0 {
+		if r.setupBroken, err = tolerateSetup(r.s, r.root, r.rd.Setup(ctx, r.s, r.root, true), requests...); err != nil {
+			return err
+		}
+		if r.unrun = r.setupBroken != ""; r.unrun {
+			return nil
+		}
+	}
 	cached := r.rd.Cached(r.s, r.slug)
 	if cached != nil {
 		b, err := os.ReadFile(filepath.Join(r.root, ".kogen/local/readiness", r.slug+".json"))
@@ -899,6 +912,9 @@ func (r *refine) context(inputs *[]inputEntry) ([]any, error) {
 	observed := "Exact retained readiness result: " + filepath.Join(r.evidence, "original-readiness-observations.json") + "\n" + r.observation
 	if r.unrun {
 		observed = noScenarioRan
+		if r.setupBroken != "" {
+			observed += "\n" + r.setupBroken
+		}
 	}
 	dynamic := "# Original baseline observations\n" + observed + "\n" + selected + "\n"
 	return provider.ContractBlocks(b.String(), dynamic), nil
@@ -1397,9 +1413,18 @@ func (r *refine) acceptanceChecks() *shaping {
 			contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
 			pictureChecked: map[string]bool{}, pictureRefused: map[string][]string{},
 			providerErr: func(e *sys.Error) error { return e },
+			setupBroken: r.setupBroken,
 		}
 	}
 	return r.checks
+}
+
+func (r *refine) repairSources(bound contractReviewSource) []string {
+	sources := append(slices.Clone(bound.corrections), bound.correction)
+	if r.source == nil {
+		sources = append(sources, r.intent.Text)
+	}
+	return sources
 }
 
 // contractReviewSource reads only the bound receipt at the existing source location.
@@ -1528,7 +1553,7 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 	} else if len(peProblems) > 0 {
 		return r.refused(attempt, "protected_edits", strings.Join(peProblems, "\n"))
 	}
-	problems, err := boundaryProblemsAt(r.scratch, r.slug, bound.request)
+	problems, err := boundaryProblemsAt(r.scratch, r.slug, bound.request, r.repairSources(bound)...)
 	if err != nil {
 		return "", refineOutcome{}, err
 	}
@@ -1567,7 +1592,7 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 			return r.refused(attempt, scopeGate, text)
 		}
 	}
-	if picture {
+	if picture || r.setupBroken != "" {
 		return r.checkPicture(ctx, attempt, paths, tree)
 	}
 	if r.revision != nil {
@@ -1584,7 +1609,7 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 	if confirmed, ok := checks.contractRefused[hash]; ok {
 		return r.refused(attempt, contractGate, contractFeedback(confirmed))
 	}
-	if r.revision != nil {
+	if r.revision != nil && r.setupBroken == "" {
 		text, out, err := checks.staticChecks(ctx, hash)
 		if err != nil {
 			return "", refineOutcome{}, err
@@ -1708,7 +1733,7 @@ func (r *refine) checkPicture(ctx context.Context, attempt int, paths []string, 
 		return "", refineOutcome{}, err
 	}
 	problems := feasibilityUnproven(r.scratch, intent)
-	if len(scenarios) > 0 {
+	if len(scenarios) > 0 && r.setupBroken == "" {
 		checks := r.acceptanceChecks()
 		node, cucumber := checks.stepTool(r.tools.Node, "KOGEN_NODE"), checks.stepTool(r.tools.Cucumber, "KOGEN_CUCUMBER")
 		feedback, err := stepMatch(ctx, node, cucumber, r.scratch, configuredStepsDir(r.cfg), r.s.Env, r.slug, scenarios)
@@ -1741,13 +1766,15 @@ func (r *refine) checkPicture(ctx context.Context, attempt int, paths []string, 
 	if err != nil {
 		return "", refineOutcome{}, err
 	}
-	if lines, ok := checks.pictureRefused[hash]; ok {
-		return r.refused(attempt, pictureCheckGate, pictureHeadline(len(lines))+"\n"+strings.Join(lines, "\n"))
-	}
-	if lines, err := checks.pictureCheck(ctx, hash); err != nil {
-		return "", refineOutcome{}, err
-	} else if len(lines) > 0 {
-		return r.refused(attempt, pictureCheckGate, strings.Join(lines, "\n"))
+	if r.setupBroken == "" {
+		if lines, ok := checks.pictureRefused[hash]; ok {
+			return r.refused(attempt, pictureCheckGate, pictureHeadline(len(lines))+"\n"+strings.Join(lines, "\n"))
+		}
+		if lines, err := checks.pictureCheck(ctx, hash); err != nil {
+			return "", refineOutcome{}, err
+		} else if len(lines) > 0 {
+			return r.refused(attempt, pictureCheckGate, strings.Join(lines, "\n"))
+		}
 	}
 	changes, err := r.candidateChanges(attempt, paths)
 	if err != nil {

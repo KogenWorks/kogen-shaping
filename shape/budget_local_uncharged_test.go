@@ -200,7 +200,7 @@ func TestBudgetChargesOnlyTheShaper(t *testing.T) {
 			add(150 * time.Second)
 		case contractKind(req) == SubmitContractReviewTool:
 			add(200 * time.Second)
-		case contractKind(req) == "" && !literalRequest(req) && !slices.Contains(shpToolNames(req), exampleTool):
+		case contractKind(req) == "" && !literalRequest(req) && !titleCheckRequest(req) && !slices.Contains(shpToolNames(req), exampleTool):
 			if shaper < 3 {
 				add(200 * time.Second)
 			}

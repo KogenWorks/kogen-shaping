@@ -415,7 +415,7 @@ func (sh *shaping) lintScope(merged map[string]string, intent *project.Intent, s
 // review requires it when the request asks for properties a step can observe. A picture package
 // has no contract review: nothing is noted or judged.
 func (sh *shaping) lintControls(out *packageLint, merged map[string]string, intent *project.Intent) error {
-	if picture, err := picturePackage(sh.root, sh.root, sh.slug, sh.cfg, overlayOf(merged), nil); err != nil || picture {
+	if picture, err := picturePackage(sh.root, sh.root, sh.slug, sh.cfg, overlayOf(merged), nil); err != nil || picture || sh.setupBroken != "" {
 		return err
 	}
 	rel := project.IntentDir(sh.slug) + "/controls.json"

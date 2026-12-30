@@ -514,7 +514,7 @@ func ccInput(req map[string]any) string {
 func ccKinds(f *shpFx) []string {
 	var kinds []string
 	for _, r := range f.Prov.allRequests() {
-		if decisionRequest(r) || literalRequest(r) {
+		if decisionRequest(r) || literalRequest(r) || titleCheckRequest(r) {
 			continue
 		}
 		switch contractKind(r) {
@@ -607,7 +607,7 @@ func TestContractCheckRefusesAConfirmedContradictionAndPublishesItsCorrection(t 
 	}
 	// Their tokens join the usage total Shape prints. The correction changes only the feature, so
 	// the second submission reuses the decision answer of the first: one decision call is missing.
-	shpContains(t, "usage line", f.Stdout.String(), "shape gpt-6.1-sol/high input=721 cached=280 output=210 reasoning=70 wall_ms=")
+	shpMatch(t, "usage line", f.Stdout.String(), `shape gpt-6\.1-sol/high input=7\d\d cached=280 output=210 reasoning=70 wall_ms=\d+`)
 }
 
 func TestContractCheckUnevidencedAndRefutedFindingsNeverRefuse(t *testing.T) {

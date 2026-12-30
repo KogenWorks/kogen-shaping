@@ -337,13 +337,21 @@ func explicitBoundaryProblems(request, feature string) []string {
 	return problems
 }
 
-func boundaryProblemsAt(root, slug, request string) ([]string, error) {
+func boundaryProblemsAt(root, slug, request string, corrections ...string) ([]string, error) {
+	intent, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug)))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	var repair []string
+	if err == nil {
+		repair = setupRepairProblems(string(intent), append([]string{request}, corrections...))
+	}
 	b, err := os.ReadFile(filepath.Join(root, project.FeaturePath(slug)))
 	if os.IsNotExist(err) {
-		return nil, nil // Readiness reports a missing feature.
+		return repair, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return explicitBoundaryProblems(request, string(b)), nil
+	return append(repair, explicitBoundaryProblems(request, string(b))...), nil
 }

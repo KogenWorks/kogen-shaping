@@ -96,7 +96,7 @@ func (p *shpProvider) serve(w http.ResponseWriter, r *http.Request) {
 			if p.contractWire != nil {
 				step = p.contractWire(call)
 			}
-		} else if slices.Contains(shpToolNames(req), SubmitTitleCheckTool) {
+		} else if titleCheckRequest(req) {
 			call := shpCall("title-check", SubmitTitleCheckTool, map[string]any{"imperative": true, "why": "starts with an imperative verb"})
 			step = shpAnswer(call)
 			if p.contractWire != nil {
@@ -190,6 +190,20 @@ func contractKind(req map[string]any) string {
 	return ""
 }
 
+func titleCheckRequest(req map[string]any) bool {
+	list, _ := req["tools"].([]any)
+	for _, t := range list {
+		m, _ := t.(map[string]any)
+		if fn, ok := m["function"].(map[string]any); ok {
+			m = fn
+		}
+		if m["name"] == SubmitTitleCheckTool {
+			return true
+		}
+	}
+	return false
+}
+
 // decisionRequest is whether the request offers submit_decision_check: a decision check request.
 func decisionRequest(req map[string]any) bool {
 	list, _ := req["tools"].([]any)
@@ -247,7 +261,7 @@ func (p *shpProvider) literalRequests() []map[string]any {
 func (p *shpProvider) requests() []map[string]any {
 	var out []map[string]any
 	for _, r := range p.allRequests() {
-		if contractKind(r) == "" && !decisionRequest(r) && !literalRequest(r) && !slices.Contains(shpToolNames(r), exampleTool) && !slices.Contains(shpToolNames(r), SubmitTitleCheckTool) {
+		if contractKind(r) == "" && !decisionRequest(r) && !literalRequest(r) && !slices.Contains(shpToolNames(r), exampleTool) && !titleCheckRequest(r) {
 			out = append(out, r)
 		}
 	}
@@ -279,7 +293,7 @@ func (p *shpProvider) rawRequests() []shpRaw {
 	defer p.mu.Unlock()
 	var out []shpRaw
 	for i, r := range p.raws {
-		if contractKind(p.reqs[i]) == "" && !decisionRequest(p.reqs[i]) && !literalRequest(p.reqs[i]) && !slices.Contains(shpToolNames(p.reqs[i]), SubmitTitleCheckTool) {
+		if contractKind(p.reqs[i]) == "" && !decisionRequest(p.reqs[i]) && !literalRequest(p.reqs[i]) && !titleCheckRequest(p.reqs[i]) {
 			out = append(out, r)
 		}
 	}
