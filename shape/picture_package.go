@@ -144,7 +144,7 @@ func feasibilityUnproven(root string, intent *project.Intent) []string {
 	if verify.Valid(root, intent, []verify.Obligation(nil)) {
 		return nil
 	}
-	return []string{"intent.md declares Feasibility evidence, and a picture package has no readiness run to prove it: write `- none` under ## Feasibility"}
+	return []string{"intent.md declares Feasibility evidence, and no scenario runs before Build to prove it: write `- none` under ## Feasibility"}
 }
 
 // pictureModelCheck checks a declared model on its own, in a fresh copy of the candidate tree so
@@ -180,14 +180,14 @@ func pictureModelCheck(ctx context.Context, s *sys.Session, repo *git.Repo, tool
 
 // pictureApproval is the readiness of a picture package at approval: the Intent lint and feature
 // parse, the step match and the model check. Its result holds no scenario result.
-func pictureApproval(ctx context.Context, s *sys.Session, in ApproveInput, repo *git.Repo, cfg *project.Config) (*verify.Ready, error) {
+func pictureApproval(ctx context.Context, s *sys.Session, in ApproveInput, repo *git.Repo, cfg *project.Config, broken string) (*verify.Ready, error) {
 	root, slug := repo.Dir, in.Slug
 	intent, scenarios, _, err := checkIntentPackage(root, slug, nil)
 	if err != nil {
 		return nil, err
 	}
 	problems := feasibilityUnproven(root, intent)
-	if len(scenarios) > 0 {
+	if len(scenarios) > 0 && broken == "" {
 		node, cucumber := in.Tools.Node, in.Tools.Cucumber
 		if node == "" {
 			node = s.Getenv("KOGEN_NODE")

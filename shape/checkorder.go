@@ -330,7 +330,7 @@ func (sh *shaping) ruleChecks(title []string, before map[string]string) (string,
 func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash string) error {
 	sh.progress("kogen: checking step code")
 	// A picture package has no step code of its own: its steps are only matched.
-	if sh.picture {
+	if sh.picture && sh.setupBroken == "" {
 		if err := sh.matchPictureSteps(ctx); err != nil {
 			return err
 		}
@@ -354,7 +354,7 @@ func (sh *shaping) postSubmitChecks(ctx context.Context, intent, evidence, hash 
 	var wg sync.WaitGroup
 	if eligible {
 		var picture func(context.Context) ([]string, error)
-		if sh.picture {
+		if sh.picture && sh.setupBroken == "" {
 			picture = func(ctx context.Context) ([]string, error) {
 				return sh.pictureCheck(context.WithValue(ctx, modelPublicationKey{}, &publications[3]), hash)
 			}

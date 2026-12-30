@@ -191,7 +191,7 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 			return 0, err
 		}
 		allowedSources = append(append(allowedSources, bound.request), bound.corrections...)
-		problems, err := boundaryProblemsAt(root, slug, bound.request)
+		problems, err := boundaryProblemsAt(root, slug, bound.request, bound.corrections...)
 		if err != nil {
 			return 0, err
 		}
@@ -248,9 +248,22 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		return 0, err
 	}
 	oneTimeIntent, _, oneTimeOnly := isOneTimeOnlyIntent(root, slug, nil)
+	var broken string
+	if !picture && !oneTimeOnly {
+		intent, err := os.ReadFile(filepath.Join(root, project.IntentMDPath(slug)))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return 0, err
+		}
+		if len(setupRepairLines(string(intent))) > 0 {
+			if broken, err = tolerateSetup(s, root, rd.Setup(ctx, s, root, true), string(intent)); err != nil {
+				return 0, err
+			}
+			picture = broken != ""
+		}
+	}
 	var ready *verify.Ready
 	if picture {
-		if ready, err = pictureApproval(ctx, s, in, repo, cfg); err != nil {
+		if ready, err = pictureApproval(ctx, s, in, repo, cfg, broken); err != nil {
 			return 0, err
 		}
 	} else if oneTimeOnly {
@@ -681,6 +694,9 @@ func approveCard(s *sys.Session, slug, sha, approver string, ready *verify.Ready
 	s.Puts("Acceptance")
 	if picture {
 		s.Puts("  " + noScenarioRan)
+	}
+	for _, l := range setupRepairLines(ready.Intent.Text) {
+		s.Puts("  " + l)
 	}
 	for i := 0; i < len(ready.Scenarios); {
 		first := ready.Scenarios[i]

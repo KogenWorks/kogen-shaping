@@ -191,12 +191,17 @@ func (sh *shaping) stepSelfcheck(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	obs, err := sh.observerItems(ctx, intent)
-	if err != nil {
-		return "", err
+	if sh.setupBroken == "" {
+		obs, err := sh.observerItems(ctx, intent)
+		if err != nil {
+			return "", err
+		}
+		items = append(items, obs...)
 	}
-	items = append(items, obs...)
 
+	if sh.setupBroken != "" {
+		excuseMissingModules(items)
+	}
 	all, ok := make([]any, 0, len(items)), true
 	for _, it := range items {
 		m := map[string]any{"check": it.Check, "target": it.Target, "ok": it.OK, "detail": it.Detail}

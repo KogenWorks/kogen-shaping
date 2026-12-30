@@ -117,6 +117,20 @@ In a project with `scripts/screen` and a cited picture, the shaper's task text l
 step sentences that carry no Intent name. A package that needs a step file of its own is checked as
 every other package is.
 
+## Repairing a failing setup
+
+A request repairs a failing `commands.setup` with the standalone line `This change repairs setup:
+<reason>.`, read as Build reads it (not in a code block or an HTML comment). When setup fails in
+Shape, `--revise` or approval and the request holds that line, the shaper is told the failing
+command and its output, and the runner check, readiness run, static checks, control runs, contract
+review, observer commands and missing-module step-load errors are skipped; approval and `--revise`
+of a package that is checked again match no steps. Intent lint, Feasibility (`- none`), the model
+check and the decision, literal and example checks stay, and the card says `No scenario ran before
+Build.` and shows the line. `intent.md` must hold exactly the request's setup-repair lines. A request
+without the line stops with `environment/setup_failed`. A project with an executable
+`scripts/screen` and a cited picture is treated as if the line were absent. A setup that passes is
+shaped as usual.
+
 ## Reading Shape controls
 
 The summary line `Wrong-implementation control` reports the optional stand-in
