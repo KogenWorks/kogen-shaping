@@ -96,9 +96,11 @@ type promptInput struct {
 	closeEarlier bool
 	// screen is whether the checkout holds a screen script and a cited picture; sentences are
 	// then the project's step sentences that carry no Intent name.
-	screen    bool
-	sentences []string
-	resumed   *roundResume
+	screen        bool
+	sentences     []string
+	resumed       *roundResume
+	principles    string
+	hasPrinciples bool
 }
 
 // roundsText is the shaper's earlier questions and the caller's answers, one `Round <k>:` block
@@ -166,6 +168,9 @@ func contextBlocks(p promptInput) ([]any, error) {
 		return nil, err
 	}
 	b.WriteString("# Request\n\n" + p.state.Request + "\n\n")
+	if p.hasPrinciples {
+		appendPrinciplesSection(&b, p.principles)
+	}
 	if names := requestScenarioNames(p.state.Request); len(names) > 0 {
 		b.WriteString("acceptance.feature declares one Scenario for each of these names, copied exactly:\n")
 		for _, n := range names {

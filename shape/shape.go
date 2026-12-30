@@ -171,6 +171,10 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 			return 0, err
 		}
 	}
+	principles, hasPrinciples, err := loadPrinciples(repo)
+	if err != nil {
+		return 0, err
+	}
 	// A shaping record directory makes an Intent a Shape draft. This run's own evidence
 	// creates the directory, so whether one existed is read before that.
 	hadRecord := shapingRecordDir(root, slug)
@@ -355,6 +359,7 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 		leftCandidate: left,
 		resumed:       resumed,
 		ledger:        ledger, round: len(st.Rounds) + 1, budget: budget, evidence: attachment,
+		principles: principles, hasPrinciples: hasPrinciples,
 		contractSessions: map[string]int{}, contractChecked: map[string]bool{}, contractRefused: map[string]contractConfirmed{},
 		pictureChecked: map[string]bool{}, pictureRefused: map[string][]string{},
 		dropInvented: true, keepStaticCopy: true, setupBroken: broken}
@@ -951,7 +956,9 @@ type shaping struct {
 	ext    executor.Executor
 	extMax int
 	// evidence is the verified evidence manifest bound to this run; nil without one.
-	evidence *evidenceAttachment
+	evidence      *evidenceAttachment
+	principles    string
+	hasPrinciples bool
 
 	// budget is the charged time this shaping has; zero is the default budget.
 	budget        *big.Int
@@ -1270,6 +1277,7 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 		}
 	}
 	blocks, err := contextBlocks(promptInput{screen: screen, sentences: sentences, closeEarlier: closeEarlier, knowledgeDigest: &knowledgeDigest, root: sh.root, slug: sh.slug, cfg: sh.cfg, state: st, protected: protected, selected: selected, ledger: sh.ledger, current: sh.checkoutDigest, restored: restored, resumed: sh.resumed, evidence: sh.evidence,
+		principles: sh.principles, hasPrinciples: sh.hasPrinciples,
 		head: nav["revision"].(map[string]any)["head"].(string), inputs: capture})
 	if err != nil {
 		return 0, err

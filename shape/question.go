@@ -40,12 +40,31 @@ Answer by calling ` + SubmitQuestionCheckTool + `.`
 // questionClasses are the classes of the question check; the first two reach the user.
 var questionClasses = []any{"ui_ux", "handoff", "answered", "decided", "technical", "product_policy", "environment", "environment_prerequisite", "repository_fact"}
 
+func questionClassesFor(hasPrinciples bool) []any {
+	if !hasPrinciples {
+		return questionClasses
+	}
+	return append(slices.Clone(questionClasses), "principle_conflict")
+}
+
+func questionInstructionsFor(hasPrinciples bool) string {
+	if !hasPrinciples {
+		return questionInstructions
+	}
+	base := strings.TrimSuffix(questionInstructions, "\nAnswer by calling "+SubmitQuestionCheckTool+".")
+	return base + "\n- principle_conflict: a conflict between the request and a standing rule in PRINCIPLES.md that names that principle; this reaches the user even though it is not an interface or handoff choice.\nAnswer by calling " + SubmitQuestionCheckTool + "."
+}
+
 func questionSchema() map[string]any {
+	return questionSchemaFor(questionClasses)
+}
+
+func questionSchemaFor(classes []any) map[string]any {
 	item := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"number":   map[string]any{"type": "integer"},
-			"class":    map[string]any{"type": "string", "enum": questionClasses},
+			"class":    map[string]any{"type": "string", "enum": classes},
 			"why":      map[string]any{"type": "string"},
 			"decision": map[string]any{"type": "string"},
 		},
@@ -61,10 +80,14 @@ func questionSchema() map[string]any {
 }
 
 func questionToolDef() map[string]any {
+	return questionToolDefFor(questionClasses)
+}
+
+func questionToolDefFor(classes []any) map[string]any {
 	return map[string]any{
 		"type": "function", "name": SubmitQuestionCheckTool, "strict": true,
 		"description": "Submit the question check: one item per question with its number, class and reason.",
-		"parameters":  questionSchema(),
+		"parameters":  questionSchemaFor(classes),
 	}
 }
 
@@ -141,6 +164,10 @@ func wholeNumber(v any) (int, bool) {
 
 // parseQuestionCheck is the answer's items, one for each question 1 to count, in question order.
 func parseQuestionCheck(args map[string]any, count int) ([]questionItem, error) {
+	return parseQuestionCheckWithClasses(args, count, questionClasses)
+}
+
+func parseQuestionCheckWithClasses(args map[string]any, count int, classes []any) ([]questionItem, error) {
 	list, ok := args["items"].([]any)
 	if !ok {
 		return nil, questionInvalid("items must be a list")
@@ -158,7 +185,7 @@ func parseQuestionCheck(args map[string]any, count int) ([]questionItem, error) 
 		if raw, has := m["decision"]; has {
 			decision, okD = raw.(string)
 		}
-		if !okN || !okC || !okW || !okD || !slices.Contains(questionClasses, any(class)) {
+		if !okN || !okC || !okW || !okD || !slices.Contains(classes, any(class)) {
 			return nil, questionInvalid("an item is malformed")
 		}
 		items = append(items, questionItem{number: n, class: class, why: why, decision: decision})
@@ -230,6 +257,9 @@ func (sh *shaping) questionClassify(ctx context.Context, questions []map[string]
 	if cited != "" {
 		baseInput += "\n\n# Cited evidence\n\n" + cited
 	}
+	if sh.hasPrinciples {
+		baseInput += "\n\n# Project principles (" + principlesFile + ")\n\n" + sh.principles
+	}
 
 	var firstReason, retryLine string
 	redactor := verify.NewRedactor(sh.s.Env, sh.s.Getenv("HOME"))
@@ -275,7 +305,7 @@ func (sh *shaping) questionClassify(ctx context.Context, questions []map[string]
 func (sh *shaping) questionClassifyExternal(ctx context.Context, input string, count int) (items []questionItem, rawAnswer string, invalidErr, err error) {
 	sh.questionChecks++
 	x, err := startExternal(ctx, sh.ext, sh.extMax, sh.repo, sh.root, sh.s.Getenv("HOME"),
-		fmt.Sprintf("%s/executor-question-%d", sh.ev.Dir, sh.questionChecks), sh.slug, sh.role, questionInstructions+"\n\n"+input, "", mustJSON(questionSchema()), sh.ev, sh.evidence, nil)
+		fmt.Sprintf("%s/executor-question-%d", sh.ev.Dir, sh.questionChecks), sh.slug, sh.role, questionInstructionsFor(sh.hasPrinciples)+"\n\n"+input, "", mustJSON(questionSchemaFor(questionClassesFor(sh.hasPrinciples))), sh.ev, sh.evidence, nil)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -300,7 +330,7 @@ func (sh *shaping) questionClassifyExternal(ctx context.Context, input string, c
 	if err != nil {
 		return nil, rawAnswer, questionInvalid("not a JSON object"), nil
 	}
-	items, err = parseQuestionCheck(args, count)
+	items, err = parseQuestionCheckWithClasses(args, count, questionClassesFor(sh.hasPrinciples))
 	if err != nil {
 		return nil, rawAnswer, err, nil
 	}
@@ -316,8 +346,8 @@ func (sh *shaping) questionClassifyNative(ctx context.Context, input string, cou
 	}
 	cacheID := startConversation(sh.ev, "question-check")
 	req := conversationRequest(provider.Request{
-		Role: ProviderRole(sh.role), Instructions: questionInstructions,
-		Input: []any{map[string]any{"role": "user", "content": input}}, Tools: []any{questionToolDef()},
+		Role: ProviderRole(sh.role), Instructions: questionInstructionsFor(sh.hasPrinciples),
+		Input: []any{map[string]any{"role": "user", "content": input}}, Tools: []any{questionToolDefFor(questionClassesFor(sh.hasPrinciples))},
 		Scope: sh.ev.Dir, Context: map[string]any{"phase": "shape", "role": "shape", "slug": sh.slug},
 	}, cacheID)
 	call := sh.ev.BeginCall("shape", "", revision.Map(), "question check", sh.role).Sized(sh.client, req)
@@ -343,7 +373,7 @@ func (sh *shaping) questionClassifyNative(ctx context.Context, input string, cou
 		b, _ := json.Marshal(resp.Items)
 		rawAnswer = string(b)
 	}
-	items, err = parseQuestionCheck(calls[0].Args(), count)
+	items, err = parseQuestionCheckWithClasses(calls[0].Args(), count, questionClassesFor(sh.hasPrinciples))
 	if err != nil {
 		return nil, rawAnswer, err, nil
 	}
@@ -507,7 +537,7 @@ func (sh *shaping) questionGate(ctx context.Context, questions []map[string]any)
 				continue
 			}
 		}
-		if it.class == "ui_ux" || it.class == "handoff" {
+		if it.class == "ui_ux" || it.class == "handoff" || (sh.hasPrinciples && it.class == "principle_conflict") {
 			asked++
 			evidenced = false
 			continue
