@@ -981,7 +981,7 @@ func TestWrongImplementationCheckRefusesAWrongImplementationWhoseSetupFails(t *t
 	if len(confirmed.wrong) != 1 || confirmed.wrong[0] != want {
 		t.Fatalf("wrong = %q, want %q", confirmed.wrong, want)
 	}
-	if strings.Contains(f.Stderr.String(), "internal_error") || strings.Count(f.Stderr.String(), "wrong-implementation check: run ") != 2 {
+	if strings.Contains(f.Stderr.String(), "internal_error") || strings.Count(f.Stderr.String(), "wrong-implementation check: run ") != 3 {
 		t.Fatalf("progress %s", f.Stderr.String())
 	}
 	events := shpNamed(f.events(), "wrong_implementation_check")

@@ -247,9 +247,9 @@ func TestStarvedControlIsRepeatedAlone(t *testing.T) {
 			// The marker exists only once the batch run of swaps-name has given up.
 			setup: "! { grep -q 'variant: swaps-name' label.js && test -e AUX/gave-up-swaps-name; }",
 			want: []string{`- controls.json: wrong implementation "swaps-name" could not be set up: setup command "SETUP" exited with status 1; ` +
-				`choose a wrong implementation that installs and runs, so the acceptance itself rejects it`},
-			starts: map[string]int{"swaps-name": 1, "never-boots": 1}, runs: 5,
-			evidence: map[string]string{"drops-postcode": parcelPostcode}},
+				`choose a wrong implementation that installs and runs, so the acceptance itself rejects it`, hook},
+			starts: map[string]int{"swaps-name": 1, "never-boots": 2}, runs: 6,
+			evidence: map[string]string{"drops-postcode": parcelPostcode, "never-boots": "a hook<a hook"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -293,7 +293,7 @@ func TestStarvedControlIsRepeatedAlone(t *testing.T) {
 			// run of the batch had ended and no two of them overlapped.
 			repeats := tt.runs - 1 - len(tt.wrong)
 			if tt.setup != "" {
-				repeats = 0 // the only repeat ended in setup
+				repeats = 1
 			}
 			tail := trace[len(trace)-2*repeats:]
 			for i := 0; i < len(tail); i += 2 {

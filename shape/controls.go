@@ -1370,6 +1370,10 @@ func countProblemLines(lines []string) int {
 // for, given the run results of every implementation (index 0 is the correct one, which ran the
 // whole feature; each wrong one ran only its witness).
 func controlsJudgeAll(props []controlsProp, cf *controlsFile, scenarios []project.Scenario, feature []string, runs []controlsRunResult, stepFiles []string) []string {
+	return controlsJudgeAllSkipping(props, cf, scenarios, feature, runs, stepFiles, nil)
+}
+
+func controlsJudgeAllSkipping(props []controlsProp, cf *controlsFile, scenarios []project.Scenario, feature []string, runs []controlsRunResult, stepFiles []string, skip []bool) []string {
 	var lines []string
 	for _, p := range props {
 		inP := map[int]bool{}
@@ -1377,10 +1381,15 @@ func controlsJudgeAll(props []controlsProp, cf *controlsFile, scenarios []projec
 			inP[k] = true
 		}
 		satisfied := false
+		hasSkipped := false
 		var reasons []string
 		for wi, w := range cf.wrong {
 			if w.check != "" {
 				if p.report.kind != "kept" || w.property != normalizeWhitespace(p.report.property) {
+					continue
+				}
+				if wi < len(skip) && skip[wi] {
+					hasSkipped = true
 					continue
 				}
 				if why := controlsCheckJudge(w, runs[wi+1]); why != "" {
@@ -1397,6 +1406,10 @@ func controlsJudgeAll(props []controlsProp, cf *controlsFile, scenarios []projec
 				}
 			}
 			if len(instances) == 0 {
+				continue
+			}
+			if wi < len(skip) && skip[wi] {
+				hasSkipped = true
 				continue
 			}
 			run := runs[wi+1]
@@ -1424,7 +1437,7 @@ func controlsJudgeAll(props []controlsProp, cf *controlsFile, scenarios []projec
 		if satisfied {
 			continue
 		}
-		unnamed := len(reasons) == 0
+		unnamed := len(reasons) == 0 && !hasSkipped
 		if unnamed {
 			reasons = []string{controlsUnnamedReason(p.report.kind)}
 		}
@@ -2326,9 +2339,14 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		}
 		return sh.controlsDeferredCheck(ctx, cf, scenarios, feature, base, started)
 	}
+	emptyRequired := false
 	for _, req := range sh.requiredControls {
 		if len(cf.wrong) == 0 {
-			return []string{"- required executable controls: supply a nonempty qualifying wrong set"}, []controlsEvidence{}, plan, nil
+			if !emptyRequired {
+				lines = append(lines, "- required executable controls: supply a nonempty qualifying wrong set")
+				emptyRequired = true
+			}
+			continue
 		}
 		for _, name := range req.names {
 			if !slices.ContainsFunc(cf.wrong, func(w controlsImpl) bool { return w.name == name }) {
@@ -2336,13 +2354,9 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			}
 		}
 	}
+	lines = append(lines, controlsRunCap(cf)...)
+	lines = append(lines, controlsCheckEntryLines(cf, sh.reviewProps)...)
 	if len(lines) > 0 {
-		return lines, []controlsEvidence{}, plan, nil
-	}
-	if lines := controlsRunCap(cf); len(lines) > 0 {
-		return lines, []controlsEvidence{}, plan, nil
-	}
-	if lines := controlsCheckEntryLines(cf, sh.reviewProps); len(lines) > 0 {
 		return lines, []controlsEvidence{}, plan, nil
 	}
 	// Each configured check a wrong implementation names also runs once with the correct
@@ -2424,6 +2438,8 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 		wi int
 	}
 	var starved []starvedRun
+	var allPatchLines []string
+	badWrong := make([]bool, len(cf.wrong))
 	// batched is the time the batches of wrong implementations used.
 	var batched time.Duration
 	// extra counts the completed runs of the configured checks with the correct implementation.
@@ -2560,6 +2576,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 				// A wrong implementation that cannot be set up was not rejected by the
 				// acceptance, so it is not evidence; the shaper must choose another one.
 				patchLines = append(patchLines, controlsSetupLine(a.impl, setup))
+				badWrong[index-1] = true
 				runs = append(runs, result)
 				continue
 			}
@@ -2580,6 +2597,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 				who, tail := "the correct implementation", ""
 				if index > 0 {
 					who, tail = a.impl, " with the correct implementation applied"
+					badWrong[index-1] = true
 				}
 				patchLines = append(patchLines, fmt.Sprintf("- controls.json: %s: %s: the patch does not apply to the candidate tree%s: %s%s", who, result.patch.path, tail, result.patch.reason, result.patch.failed))
 				runs = append(runs, result)
@@ -2619,10 +2637,13 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			}
 		}
 		if cutOff {
-			return append(append(timeLine(completed), missing...), patchLines...), evidence, plan, nil
+			return append(append(timeLine(completed), missing...), append(allPatchLines, patchLines...)...), evidence, plan, nil
 		}
 		if len(patchLines) > 0 {
-			return patchLines, evidence, plan, nil
+			if i == 0 {
+				return patchLines, evidence, plan, nil
+			}
+			allPatchLines = append(allPatchLines, patchLines...)
 		}
 		i += width
 	}
@@ -2630,7 +2651,7 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 	// only the solo result counts. The time the batches used does not count against a repeat.
 	soloDeadline := deadline.Add(batched)
 	for j, r := range starved {
-		if !sh.controlsPutsLine(r.wi, props, cf, scenarios, feature, runs, stepFiles) {
+		if badWrong[r.wi] || !sh.controlsPutsLine(r.wi, props, cf, scenarios, feature, runs, stepFiles) {
 			continue
 		}
 		var result controlsRunResult
@@ -2655,11 +2676,18 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			evidence[at].Batch = &batch
 			continue
 		}
+		if err != nil {
+			runs[r.wi+1] = controlsRunResult{}
+			evidence = slices.DeleteFunc(evidence, func(e controlsEvidence) bool { return e.Name == cf.wrong[r.wi].name })
+			allPatchLines = append(allPatchLines, controlsSetupLine(r.impl, setup))
+			badWrong[r.wi] = true
+			continue
+		}
 		// The check ends here. This run and those still awaiting their repeat have no solo
 		// result, so their batch results count for nothing.
 		awaiting := []starvedRun{r}
 		for _, next := range starved[j+1:] {
-			if sh.controlsPutsLine(next.wi, props, cf, scenarios, feature, runs, stepFiles) {
+			if !badWrong[next.wi] && sh.controlsPutsLine(next.wi, props, cf, scenarios, feature, runs, stepFiles) {
 				awaiting = append(awaiting, next)
 			}
 		}
@@ -2669,16 +2697,16 @@ func (sh *shaping) controlsCheck(ctx context.Context, intent *project.Intent, sc
 			evidence = slices.DeleteFunc(evidence, func(e controlsEvidence) bool { return e.Name == cf.wrong[a.wi].name })
 			missing = append(missing, fmt.Sprintf("- %s: no completed result before the deadline", a.impl))
 		}
-		if err != nil {
-			return []string{controlsSetupLine(r.impl, setup)}, evidence, plan, nil
-		}
-		return append(timeLine(n-len(awaiting)), missing...), evidence, plan, nil
+		return append(append(timeLine(n-len(awaiting)), missing...), allPatchLines...), evidence, plan, nil
 	}
-	lines = controlsJudgeAll(props, cf, scenarios, feature, runs, stepFiles)
+	lines = append(allPatchLines, controlsJudgeAllSkipping(props, cf, scenarios, feature, runs, stepFiles, badWrong)...)
 	for _, req := range sh.requiredControls {
 		qualified := false
 		for wi, w := range cf.wrong {
 			if len(req.names) > 0 && !slices.Contains(req.names, w.name) {
+				continue
+			}
+			if badWrong[wi] {
 				continue
 			}
 			if controlsQualifies(w, scenarios, feature, runs[wi+1], stepFiles) {
