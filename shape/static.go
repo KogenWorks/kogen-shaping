@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -34,6 +35,7 @@ const (
 	staticAttributable = "attributable"
 	staticPreexisting  = "preexisting"
 	staticUnavailable  = "unavailable"
+	staticNotRun       = "not_run"
 
 	staticChecked = "checked"
 	staticUnknown = "unknown"
@@ -916,18 +918,80 @@ func staticCheckEnv(s *sys.Session, tools verify.Tools) (map[string]string, *sys
 	return env, sys.NewWith(keyEnv, s.Cwd)
 }
 
+var repoSuiteCheck = regexp.MustCompile(`(?:^|[\s;&|(\x60])(?:(?:go|cargo|dotnet|mix|deno|bun)\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:test|spec)|g?make(?:\s+(?:-C\s+[^\s;&|()\x60]+|-(?:[^\sC;&|()\x60][^\s;&|()\x60]*|C[^\s;&|()\x60]+)?|[^\s;&|()\x60-][^\s;&|()\x60]*))*\s+(?:tests?|specs?|check|ci|verify)|pytest|jest|vitest|mocha|rspec|(?:\./)?(?:bin/)?(?:rails|rake)\s+test(?::[\w:.-]+)?|(?:(?:sh|bash)\s+)?(?:\./)?spec/check\.sh|(?:[^\s;&|()\x60]*/)?validate_(?:repo|release|all)\.py)(?:$|[\s;&|)\x60])`)
+
+func isStandaloneSuiteCommand(command string) bool {
+	trimmed := strings.TrimSpace(command)
+	return trimmed == "sh test/suite.sh" || trimmed == "bash test/suite.sh" || trimmed == "./test/suite.sh"
+}
+
+func onlyAcceptanceStepFiles(paths []string, intentDir, stepsDir string) bool {
+	if stepsDir == "" {
+		return false
+	}
+	stepsPrefix := strings.TrimSuffix(filepath.ToSlash(stepsDir), "/") + "/"
+	intentPrefix := strings.TrimSuffix(filepath.ToSlash(intentDir), "/") + "/"
+	sawStep := false
+	for _, p := range paths {
+		p = filepath.ToSlash(p)
+		switch {
+		case strings.HasPrefix(p, stepsPrefix):
+			sawStep = true
+		case strings.HasPrefix(p, intentPrefix):
+		default:
+			return false
+		}
+	}
+	return sawStep
+}
+
+func commandReferencesShaped(command, stepsDir string, shapedPaths []string) bool {
+	stepsPrefix := strings.TrimSuffix(filepath.ToSlash(stepsDir), "/") + "/"
+	if strings.Contains(command, stepsPrefix) {
+		return true
+	}
+	if named, _ := occurrence(command, strings.TrimSuffix(stepsPrefix, "/")); named {
+		return true
+	}
+	for _, p := range shapedPaths {
+		if named, _ := occurrence(command, p); named {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnrelatedRepoSuiteCheck(command, stepsDir string, shapedPaths []string) bool {
+	if commandReferencesShaped(command, stepsDir, shapedPaths) {
+		return false
+	}
+	return isStandaloneSuiteCommand(command) || repoSuiteCheck.MatchString(command)
+}
+
+const staticSkippedReason = "repository-wide test or spec suite does not exercise shaped acceptance step files"
+
 // run checks the candidate tree: sha is the hash of the package it holds.
 func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*staticRun, error) {
 	run := &staticRun{Head: head, Tree: tree, SHA256: sha, Files: []staticFile{}, Checks: []staticCheck{}}
-	var selected []string
-	for _, c := range g.cfg.Checks {
-		sc := staticCheck{Name: c.Name, Run: c.Run, Paths: []string{}}
-		selected = append(selected, c.Name)
-		run.Checks = append(run.Checks, sc)
-	}
 	paths, err := g.shapedFiles()
 	if err != nil {
 		return nil, err
+	}
+	stepsDir := ""
+	if g.cfg.Acceptance != nil {
+		stepsDir = g.cfg.Acceptance.StepsDir
+	}
+	skipUnrelated := onlyAcceptanceStepFiles(paths, project.IntentDir(g.slug), stepsDir)
+	var selected []string
+	for _, c := range g.cfg.Checks {
+		sc := staticCheck{Name: c.Name, Run: c.Run, Paths: []string{}}
+		if skipUnrelated && isUnrelatedRepoSuiteCheck(c.Run, stepsDir, paths) {
+			sc.Status = staticNotRun
+			sc.Reason = staticSkippedReason
+		} else {
+			selected = append(selected, c.Name)
+		}
+		run.Checks = append(run.Checks, sc)
 	}
 	if len(selected) == 0 {
 		g.progress("kogen: no configured static check applies to the shaped files")
@@ -937,6 +1001,11 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		}
 		for _, f := range shaped {
 			run.Files = append(run.Files, staticFile{f.path, f.sum})
+		}
+		for _, c := range run.Checks {
+			if c.Status == staticNotRun {
+				g.progress(fmt.Sprintf("kogen: static check %s skipped: %s", c.Name, c.Reason))
+			}
 		}
 		run.Outcome = staticNone
 		return run, nil
@@ -977,7 +1046,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	if hostHome != "" {
 		for i := range run.Checks {
 			c := &run.Checks[i]
-			if c.Reused {
+			if c.Status == staticNotRun || c.Reused {
 				continue
 			}
 			key := verify.CheckKey(c.Name, c.Run, tree, hostEnvs[i])
@@ -1003,7 +1072,9 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 	}
 	selected = selected[:0]
 	for _, c := range run.Checks {
-		if !c.Reused {
+		if c.Status == staticNotRun {
+			g.progress(fmt.Sprintf("kogen: static check %s skipped: %s", c.Name, c.Reason))
+		} else if !c.Reused {
 			selected = append(selected, c.Name)
 		}
 	}
@@ -1231,7 +1302,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 		shapingStart := g.shapingNow()
 		for i := first; i < next; i++ {
 			c := run.Checks[i]
-			if _, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; c.Reused || skipped {
+			if _, skipped := g.timeouts[staticTimeoutKey{c.Name, c.Run, lockDig}]; c.Status == staticNotRun || c.Reused || skipped {
 				continue
 			}
 			run.executed = true
@@ -1261,7 +1332,7 @@ func (g *staticGateRunner) run(ctx context.Context, head, tree, sha string) (*st
 
 		for i := first; i < next; i++ {
 			c := &run.Checks[i]
-			if c.Reused {
+			if c.Status == staticNotRun || c.Reused {
 				continue
 			}
 			r := started[i-first]

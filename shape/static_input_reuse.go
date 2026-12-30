@@ -20,6 +20,9 @@ func (g *staticGateRunner) reusePasses(run *staticRun) []staticPassKey {
 	}
 	for i := range run.Checks {
 		c := &run.Checks[i]
+		if c.Status == staticNotRun {
+			continue
+		}
 		keys[i] = staticPassKey{c.Name, c.Run, run.Tree}
 		if pass, ok := g.passes[keys[i]]; ok && pass.round < g.round {
 			*c = pass.check

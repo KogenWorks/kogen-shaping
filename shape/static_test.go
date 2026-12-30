@@ -521,3 +521,265 @@ func TestStaticChecksRecordTimes(t *testing.T) {
 		t.Errorf("the recorded result %s does not carry the timings of the run", b)
 	}
 }
+
+func TestOnlyAcceptanceStepFiles(t *testing.T) {
+	parallel(t)
+	for _, tc := range []struct {
+		name      string
+		paths     []string
+		intentDir string
+		stepsDir  string
+		want      bool
+	}{
+		{
+			name:      "step file and intent metadata",
+			paths:     []string{".kogen/intents/demo/intent.md", ".kogen/intents/demo/acceptance.feature", "features/steps/demo__steps.js"},
+			intentDir: ".kogen/intents/demo",
+			stepsDir:  "features/steps",
+			want:      true,
+		},
+		{
+			name:      "step file and driver program",
+			paths:     []string{".kogen/intents/demo/intent.md", "features/steps/demo__steps.js", "features/steps/demo__driver/main.go", "features/steps/demo__driver/observe_test.go"},
+			intentDir: ".kogen/intents/demo",
+			stepsDir:  "features/steps",
+			want:      true,
+		},
+		{
+			name:      "trailing slash normalized",
+			paths:     []string{".kogen/intents/demo/intent.md", "features/steps/demo__steps.js"},
+			intentDir: ".kogen/intents/demo/",
+			stepsDir:  "features/steps/",
+			want:      true,
+		},
+		{
+			name:      "includes source file",
+			paths:     []string{".kogen/intents/demo/intent.md", "features/steps/demo__steps.js", "shape/static.go"},
+			intentDir: ".kogen/intents/demo",
+			stepsDir:  "features/steps",
+			want:      false,
+		},
+		{
+			name:      "no step files",
+			paths:     []string{".kogen/intents/demo/intent.md", ".kogen/intents/demo/acceptance.feature"},
+			intentDir: ".kogen/intents/demo",
+			stepsDir:  "features/steps",
+			want:      false,
+		},
+		{
+			name:      "empty steps dir",
+			paths:     []string{".kogen/intents/demo/intent.md", "features/steps/demo__steps.js"},
+			intentDir: ".kogen/intents/demo",
+			stepsDir:  "",
+			want:      false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := onlyAcceptanceStepFiles(tc.paths, tc.intentDir, tc.stepsDir); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsUnrelatedRepoSuiteCheck(t *testing.T) {
+	parallel(t)
+	shaped := []string{".kogen/intents/demo/intent.md", "features/steps/demo__steps.js", "features/steps/demo__driver/main.go"}
+	for _, tc := range []struct {
+		name string
+		cmd  string
+		want bool
+	}{
+		{"go test repo", "GOFLAGS=-trimpath go test ./...", true},
+		{"go test plain", "go test ./...", true},
+		{"spec check sh", "sh spec/check.sh", true},
+		{"spec check bash", "bash spec/check.sh", true},
+		{"spec check dot slash", "./spec/check.sh", true},
+		{"test suite sh", "sh test/suite.sh", true},
+		{"mix test", "mix test", true},
+		{"cargo test", "cargo test", true},
+		{"npm test", "npm test", true},
+		{"npm run spec", "npm run spec", true},
+		{"make test", "make test", true},
+		{"make spec", "make spec", true},
+		{"pytest", "pytest", true},
+		{"rails test", "bin/rails test", true},
+		{"validate repo", "python3 scripts/validate_repo.py", true},
+		{"gofmt check", `test -z "$(gofmt -l .)"`, false},
+		{"go build", "go build ./...", false},
+		{"go vet", "go vet ./...", false},
+		{"lint script", "sh scripts/lint.sh", false},
+		{"targeted driver go test", "go test ./features/steps/demo__driver/...", false},
+		{"targeted steps dir", "go test ./features/steps", false},
+		{"grep shaped file", "! grep -q BAD features/steps/demo__steps.js", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isUnrelatedRepoSuiteCheck(tc.cmd, "features/steps", shaped); got != tc.want {
+				t.Errorf("%q: got %v, want %v", tc.cmd, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStaticChecksSkipUnrelatedForAcceptanceOnly(t *testing.T) {
+	parallel(t)
+	const step = "features/steps/fixture_steps.js"
+	const driver = "features/steps/fixture__driver/main.go"
+	log := filepath.Join(t.TempDir(), "ran")
+	f := newApproveFx(t)
+	f.write(project.IntentMDPath(approveSlug), "# Fixture\n\nSlug: "+approveSlug+"\nAcceptance:\n- "+project.FeaturePath(approveSlug)+"\n- "+step+"\n- "+driver+"\n\nFixture.\n")
+	f.write(step, "module.exports = {};\n")
+	f.write(driver, "package main\nfunc main() {}\n")
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks:\n"+
+		"    - name: format\n      run: 'echo format >> "+log+"'\n"+
+		"    - name: compile\n      run: 'echo compile >> "+log+"'\n"+
+		"    - name: vet\n      run: 'echo vet >> "+log+" && if [ -f "+driver+" ]; then echo "+driver+":2:1: bad; exit 1; fi'\n"+
+		"    - name: go-test\n      run: 'echo go-test >> "+log+" && GOFLAGS=-trimpath go test ./...'\n"+
+		"    - name: spec\n      run: 'echo spec >> "+log+" && sh spec/check.sh'\n"+
+		"    - name: driver-test\n      run: 'echo driver-test >> "+log+" && true || go test ./features/steps/fixture__driver/...'\n"+
+		"  acceptance:\n    run: sh accept.sh\n    steps_dir: features/steps\n")
+	f.write("go.mod", "module example.com/fx\n\ngo 1.24\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "acceptance only")
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := f.session()
+	var progress []string
+	head := f.Repo.Head()
+	tree, err := f.Repo.Tree(head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(l string) { progress = append(progress, l) })
+	run, err := g.run(context.Background(), head, tree, "package")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Outcome != staticRefused {
+		t.Fatalf("outcome: got %s, want %s", run.Outcome, staticRefused)
+	}
+	wantStatus := map[string]string{
+		"format":      staticPassed,
+		"compile":     staticPassed,
+		"vet":         staticAttributable,
+		"go-test":     staticNotRun,
+		"spec":        staticNotRun,
+		"driver-test": staticPassed,
+	}
+	for _, c := range run.Checks {
+		if c.Status != wantStatus[c.Name] {
+			t.Errorf("check %s: got status %s, want %s", c.Name, c.Status, wantStatus[c.Name])
+		}
+		if c.Status == staticNotRun {
+			if c.Exit != nil || c.WallMS != 0 || c.BaseWallMS != 0 || c.Reason == "" {
+				t.Errorf("skipped check %s: got exit=%v wall=%d base=%d reason=%q", c.Name, c.Exit, c.WallMS, c.BaseWallMS, c.Reason)
+			}
+		} else if c.Exit == nil {
+			t.Errorf("executed check %s: got nil exit", c.Name)
+		}
+	}
+	ran, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ranText := string(ran)
+	if strings.Contains(ranText, "go-test") || strings.Contains(ranText, "spec") {
+		t.Errorf("unrelated checks executed:\n%s", ranText)
+	}
+	for _, name := range []string{"format", "compile", "vet", "driver-test"} {
+		if !strings.Contains(ranText, name) {
+			t.Errorf("expected check %s to execute, ran:\n%s", name, ranText)
+		}
+	}
+}
+
+func TestStaticChecksRunAllWhenNonStepFileShaped(t *testing.T) {
+	parallel(t)
+	const step = "features/steps/fixture_steps.js"
+	const nonStep = "app.txt"
+	log := filepath.Join(t.TempDir(), "ran")
+	f := newApproveFx(t)
+	f.write(project.IntentMDPath(approveSlug), "# Fixture\n\nSlug: "+approveSlug+"\nAcceptance:\n- "+project.FeaturePath(approveSlug)+"\n- "+step+"\n- "+nonStep+"\n\nFixture.\n")
+	f.write(step, "module.exports = {};\n")
+	f.write(nonStep, "ok\n")
+	f.write("spec/check.sh", "#!/bin/sh\nexit 0\n")
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks:\n"+
+		"    - name: go-test\n      run: 'echo go-test >> "+log+" && true || GOFLAGS=-trimpath go test ./...'\n"+
+		"    - name: spec\n      run: 'echo spec >> "+log+" && sh spec/check.sh'\n"+
+		"  acceptance:\n    run: sh accept.sh\n    steps_dir: features/steps\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "includes non-step")
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := f.session()
+	head := f.Repo.Head()
+	tree, err := f.Repo.Tree(head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(string) {})
+	run, err := g.run(context.Background(), head, tree, "package")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Outcome != staticChecked {
+		t.Fatalf("outcome: got %s, want %s", run.Outcome, staticChecked)
+	}
+	for _, c := range run.Checks {
+		if c.Status != staticPassed {
+			t.Errorf("check %s: got status %s, want %s", c.Name, c.Status, staticPassed)
+		}
+	}
+	ran, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(ran), "go-test") || !strings.Contains(string(ran), "spec") {
+		t.Errorf("expected both checks to execute, got:\n%s", ran)
+	}
+}
+
+func TestStaticChecksAllSkippedIsNotPassed(t *testing.T) {
+	parallel(t)
+	const step = "features/steps/fixture_steps.js"
+	f := newApproveFx(t)
+	f.write(project.IntentMDPath(approveSlug), "# Fixture\n\nSlug: "+approveSlug+"\nAcceptance:\n- "+project.FeaturePath(approveSlug)+"\n- "+step+"\n\nFixture.\n")
+	f.write(step, "module.exports = {};\n")
+	f.write(".kogen/project.yaml", "version: 1\ncommands:\n  checks:\n"+
+		"    - name: go-test\n      run: 'GOFLAGS=-trimpath go test ./...'\n"+
+		"    - name: spec\n      run: 'sh spec/check.sh'\n"+
+		"  acceptance:\n    run: sh accept.sh\n    steps_dir: features/steps\n")
+	f.git("add", "-A")
+	f.git("commit", "-qm", "all skipped")
+	cfg, err := project.LoadConfig(f.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _, _ := f.session()
+	var progress []string
+	head := f.Repo.Head()
+	tree, err := f.Repo.Tree(head, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newStaticGateRunner(s, f.Repo, &verify.Readiness{Root: f.Root, Repo: f.Repo, Config: cfg}, cfg, f.Root, approveSlug, func(l string) { progress = append(progress, l) })
+	run, err := g.run(context.Background(), head, tree, "package")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Outcome != staticNone {
+		t.Fatalf("outcome: got %s, want %s", run.Outcome, staticNone)
+	}
+	if run.Dir != "" {
+		t.Errorf("copy dir: got %q, want empty", run.Dir)
+	}
+	for _, c := range run.Checks {
+		if c.Status != staticNotRun || c.Exit != nil || c.Reason == "" {
+			t.Errorf("check %s: got status=%s exit=%v reason=%q, want %s nil non-empty", c.Name, c.Status, c.Exit, c.Reason, staticNotRun)
+		}
+	}
+}
