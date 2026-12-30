@@ -7,7 +7,7 @@ import "testing"
 // the preparation tools. Require progress without choosing the terminal tool.
 func TestShapeToolFreePreparationKeepsToolsSelectable(t *testing.T) {
 	parallel(t)
-	for _, w := range []*forceWire{responsesWire, chatWire} {
+	for _, w := range []*forceWire{responsesWire} {
 		t.Run(w.name, func(t *testing.T) {
 			parallel(t)
 			f := w.newShape(t,

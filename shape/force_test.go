@@ -106,7 +106,7 @@ func forceHasReminder(t *testing.T, raws []shpRaw, i int, reminder string) {
 
 func TestShapeForceRecovery(t *testing.T) {
 	parallel(t)
-	for _, w := range []*forceWire{responsesWire, chatWire} {
+	for _, w := range []*forceWire{responsesWire} {
 		t.Run(w.name+"/shape", func(t *testing.T) {
 			parallel(t)
 			f := w.newShape(t, w.prose("The package is described above."), w.shapeSubmit("c1", shpFiles()), w.shapeAck("c2"))
@@ -478,7 +478,7 @@ func TestShapeForceWireCompatibility(t *testing.T) {
 	golden := forceGolden(t)
 	seen := 0
 	actual := make(map[string][]forceCapture)
-	for _, w := range []*forceWire{responsesWire, chatWire} {
+	for _, w := range []*forceWire{responsesWire} {
 		for _, owner := range []string{"shape", "refine"} {
 			key := owner + "/" + w.name
 			want, ok := golden[key]
@@ -502,7 +502,7 @@ func TestShapeForceWireCompatibility(t *testing.T) {
 
 	// Only the inference after a tool-free answer requires a tool call; discovery without
 	// a submission does not, and the answer to a forced request restores the automatic choice.
-	for _, w := range []*forceWire{responsesWire, chatWire} {
+	for _, w := range []*forceWire{responsesWire} {
 		t.Run(w.name+"/shape", func(t *testing.T) {
 			parallel(t)
 			f := w.newShape(t, w.readReadme("r"), w.prose("Thinking out loud."), w.shapeSubmit("c1", shpFiles()), w.shapeAck("c2"))

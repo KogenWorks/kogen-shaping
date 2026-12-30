@@ -1,22 +1,4 @@
 {
-  "refine/chat": [
-    {
-      "bytes": 34947,
-      "body_sha256": "ebbb63536922a9e069092930cd2e7ade8f3634ea5d88465c1c45e7126998e605",
-      "headers": {
-        "Accept": "text/event-stream",
-        "Content-Type": "application/json"
-      }
-    },
-    {
-      "bytes": 35992,
-      "body_sha256": "c7e5ee146b29df1251543b2989f9e1e032976cc511f9468c9ed17e5e6ce1f252",
-      "headers": {
-        "Accept": "text/event-stream",
-        "Content-Type": "application/json"
-      }
-    }
-  ],
   "refine/responses": [
     {
       "bytes": 34900,
@@ -38,24 +20,6 @@
         "Content-Type": "application/json",
         "Conversation_id": "conversation-\u003cCACHE\u003e",
         "Session_id": "conversation-\u003cCACHE\u003e"
-      }
-    }
-  ],
-  "shape/chat": [
-    {
-      "bytes": 73074,
-      "body_sha256": "c09784dc618d35b09da05fb12d6d419505517571b4ed8ebdfc2cf9438dba647f",
-      "headers": {
-        "Accept": "text/event-stream",
-        "Content-Type": "application/json"
-      }
-    },
-    {
-      "bytes": 77133,
-      "body_sha256": "5e6b53fab78238bc66d68f60ee9c120c17f312f0e5d28666713fda0f5c0faf6f",
-      "headers": {
-        "Accept": "text/event-stream",
-        "Content-Type": "application/json"
       }
     }
   ],

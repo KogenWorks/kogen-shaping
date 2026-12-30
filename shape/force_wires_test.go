@@ -38,39 +38,6 @@ var (
 		auto:   "auto",
 		forced: func(tool string) any { return map[string]any{"type": "function", "name": tool} },
 	}
-	chatWire = &forceWire{
-		name: "chat", provider: "openai-compatible",
-		configure: func(f *shpFx) {
-			f.t.Helper()
-			f.writeLineup(f.read(".kogen/project.yaml"), "shape: {provider: openai-compatible, model: local-model, effort: high, base_url: '"+f.Prov.srv.URL+"/v1'}\n")
-			f.git("commit", "-qm", "chat completions shape role")
-		},
-		answer: func(text string, calls ...map[string]any) shpStep {
-			message := map[string]any{"role": "assistant", "content": nil}
-			finish := "stop"
-			if text != "" {
-				message["content"] = text
-			}
-			if len(calls) > 0 {
-				finish = "tool_calls"
-				var wire []any
-				for _, c := range calls {
-					wire = append(wire, map[string]any{"id": c["call_id"], "type": "function", "function": map[string]any{"name": c["name"], "arguments": c["arguments"]}})
-				}
-				message["tool_calls"] = wire
-			}
-			body := map[string]any{"id": "chatcmpl-fixture", "model": "local-model", "choices": []any{map[string]any{"message": message, "finish_reason": finish}},
-				"usage": map[string]any{"prompt_tokens": 100, "completion_tokens": 10}}
-			return shpStep{handler: func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(body)
-			}}
-		},
-		auto: "auto",
-		forced: func(tool string) any {
-			return map[string]any{"type": "function", "function": map[string]any{"name": tool}}
-		},
-	}
 	// anthropicWire is the adaptive-thinking Messages route: it cannot force a tool.
 	anthropicWire = &forceWire{
 		name: "anthropic", provider: "anthropic",

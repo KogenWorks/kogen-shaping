@@ -161,7 +161,7 @@ func TestAgentBudgetEvent(t *testing.T) {
 // send a saved key to another origin gains the line that names the login command; every
 // other error is returned as it was.
 func TestAgentWithOriginHint(t *testing.T) {
-	const relogin = "log in again for that origin with: kogen provider login openai-compatible"
+	relogin := agent.OriginRelogin
 	refused := &sys.Error{Class: "provider", Reason: "refused", Detail: "the saved key belongs to https://a.example, not https://b.example", Lines: []string{"first"}, Exit: 4}
 
 	got := agent.WithOriginHint(refused)

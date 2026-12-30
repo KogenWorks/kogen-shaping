@@ -53,7 +53,7 @@ func readmeBody(root string) (string, bool) {
 
 // ProviderRole is a project role as the provider package takes it.
 func ProviderRole(r project.Role) provider.Role {
-	return provider.Role{Provider: r.Provider, Model: r.Model, Effort: r.Effort, BaseURL: r.BaseURL}
+	return provider.Role{Provider: r.Provider, Model: r.Model, Effort: r.Effort}
 }
 
 // ShapeRoles are the roles shaping may use: `models.shape` of a native shaper, and none for an

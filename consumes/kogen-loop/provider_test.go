@@ -175,9 +175,9 @@ func TestRoleRoutesBody(t *testing.T) {
 	if _, ok := anthropic["messages"]; !ok || anthropic["model"] != "claude-opus-5-5" || anthropic["system"] == nil {
 		t.Errorf("provider.Role.Provider: anthropic body %v is not a Messages body", anthropic)
 	}
-	compatible := c.Body(req(provider.Role{Provider: "openai-compatible", Model: "local", BaseURL: "http://127.0.0.1:1"}))
-	if msgs, _ := compatible["messages"].([]any); len(msgs) != 2 || compatible["model"] != "local" || compatible["stream"] != true {
-		t.Errorf("provider.Role.BaseURL: openai-compatible body %v is not a Chat Completions body", compatible)
+	chat := c.Body(req(provider.Role{Provider: "opencode-go", Model: "local"}))
+	if msgs, _ := chat["messages"].([]any); len(msgs) != 2 || chat["model"] != "local" || chat["stream"] != true {
+		t.Errorf("provider.Role.Provider: opencode-go body %v is not a Chat Completions body", chat)
 	}
 }
 
@@ -259,12 +259,6 @@ func TestClientRespondRefusals(t *testing.T) {
 		t.Errorf("provider.Client.Respond: unknown provider gave %v, %q", resp, e.Detail)
 	}
 
-	_, err = respond(provider.Request{Role: provider.Role{Provider: "openai-compatible", Model: "m"}, Input: userInput})
-	e = wantProviderFailure(t, "provider.Client.Respond (no base URL)", err, "refused", 4)
-	if !strings.Contains(e.Detail, "base_url") {
-		t.Errorf("provider.Role.BaseURL: openai-compatible without a base URL was refused as %q, which does not name base_url", e.Detail)
-	}
-
 	_, err = respond(provider.Request{
 		Role:  provider.Role{Provider: "anthropic", Model: "claude-opus-5-5"},
 		Input: userInput, Tools: []any{map[string]any{"type": "function", "name": "f"}}, ToolChoice: "f",
@@ -295,7 +289,7 @@ func TestRequireLogin(t *testing.T) {
 		t.Errorf("provider.RequireLogin: roles of one provider must refuse once, as %q, got %v", err, again)
 	}
 
-	err = provider.RequireLogin(home, []provider.Role{{Provider: "openai-compatible", BaseURL: "http://127.0.0.1:1"}, {Provider: "anthropic", Model: "claude-opus-5-5"}})
+	err = provider.RequireLogin(home, []provider.Role{{Provider: "anthropic", Model: "claude-opus-5-5"}})
 	e = wantProviderFailure(t, "provider.RequireLogin (anthropic)", err, "login", 4)
 	if !strings.HasSuffix(e.Detail, "run kogen provider login anthropic") {
 		t.Errorf("provider.RequireLogin: detail %q does not name the login command of anthropic", e.Detail)
@@ -303,7 +297,6 @@ func TestRequireLogin(t *testing.T) {
 
 	for name, roles := range map[string][]provider.Role{
 		"no roles":                 nil,
-		"keyless openai-compat.":   {{Provider: "openai-compatible", Model: "m", BaseURL: "http://127.0.0.1:1"}},
 		"unknown provider ignored": {{Provider: "no-such-provider"}},
 	} {
 		if err := provider.RequireLogin(home, roles); err != nil {
@@ -322,9 +315,7 @@ func TestSupportsToolChoice(t *testing.T) {
 		want bool
 	}{
 		{provider.Role{Provider: "chatgpt", Model: "gpt-x"}, true},
-		{provider.Role{Provider: "supergrok", Model: "grok-4.7"}, true},
 		{provider.Role{Provider: "opencode-go", Model: "kimi-k3"}, true},
-		{provider.Role{Provider: "openai-compatible", Model: "m", BaseURL: "http://127.0.0.1:1"}, true},
 		{provider.Role{Provider: "anthropic", Model: "claude-opus-5-5"}, false},
 		{provider.Role{Provider: "anthropic", Model: "claude-sonnet-5-5", Effort: "low"}, false},
 		{provider.Role{Provider: "no-such-provider"}, false},

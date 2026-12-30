@@ -56,3 +56,12 @@ func TestClaudeLineupNativeCompatibility(t *testing.T) {
 		t.Fatalf("no executor: %v", err)
 	}
 }
+
+func TestProviderRoleDropsBaseURL(t *testing.T) {
+	parallel(t)
+	role := project.Role{Provider: "chatgpt", Model: "gpt-6.1-sol", Effort: "high", BaseURL: "http://127.0.0.1:9999/v1"}
+	got := ProviderRole(role)
+	if got.Provider != "chatgpt" || got.Model != "gpt-6.1-sol" || got.Effort != "high" || got.BaseURL != "" {
+		t.Fatalf("ProviderRole = %+v, want BaseURL dropped", got)
+	}
+}

@@ -41,8 +41,7 @@ const modelsYAML = `models:
     model: m-build
     effort: medium
   review:
-    provider: openai-compatible
-    base_url: http://localhost:11434/v1/
+    provider: chatgpt
     model: m-review
     effort: low
 `

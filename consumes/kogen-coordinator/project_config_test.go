@@ -78,8 +78,8 @@ func TestConfigModels(t *testing.T) {
 	eq(t, "project.Role.Model of build", build.Model, "m-build")
 	eq(t, "project.Role.Effort of build", build.Effort, "medium")
 	eq(t, "project.Role.Provider of build", build.Provider, "")
-	eq(t, "project.Role.Provider of review", review.Provider, "openai-compatible")
-	eq(t, "project.Role.BaseURL of review (trailing slash dropped)", review.BaseURL, "http://localhost:11434/v1")
+	eq(t, "project.Role.Provider of review", review.Provider, "chatgpt")
+	eq(t, "project.Role.BaseURL of review", review.BaseURL, "")
 	eq(t, "project.Role.Model of review", review.Model, "m-review")
 	eq(t, "project.Role.Effort of review", review.Effort, "low")
 	if shape.External() || !build.External() || review.External() {
