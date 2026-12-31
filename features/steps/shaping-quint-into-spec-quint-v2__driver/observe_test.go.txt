@@ -1,0 +1,132 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/KogenAI/kogen-loop/sys"
+)
+
+const (
+	sqsqModel   = "spec/quint/counter.qnt"
+	sqsqFeature = "spec/features/counter.feature"
+)
+
+var (
+	sqsqOldModel   = "module counter {\n  var count: int\n  action init = count' = 0\n  action step = count' = count + 1\n}\n"
+	sqsqNewModel   = "module counter {\n  var count: int\n  action init = count' = 0\n  action step = count' = count + 2\n  val positive = count >= 0\n}\n"
+	sqsqOldFeature = "Feature: Counter\n  Scenario: Counts by one\n    Then the count grows by 1\n"
+	sqsqNewFeature = "Feature: Counter\n  Scenario: Counts by two\n    Then the count grows by 2\n"
+)
+
+type sqsqRun struct {
+	Exit     int    `json:"exit"`
+	Error    string `json:"error"`
+	Stdout   string `json:"stdout"`
+	Stderr   string `json:"stderr"`
+	Feedback string `json:"feedback"`
+}
+
+type sqsqObs struct {
+	Run        sqsqRun           `json:"run"`
+	BadModel   sqsqRun           `json:"bad_model"`
+	BadFeature sqsqRun           `json:"bad_feature"`
+	Files      map[string]string `json:"files"`
+	Submitted  map[string]string `json:"submitted"`
+	Acceptance bool              `json:"acceptance"`
+	Staged     string            `json:"staged"`
+	HeadBefore string            `json:"head_before"`
+	HeadAfter  string            `json:"head_after"`
+	Requests   map[string]string `json:"requests"`
+}
+
+func sqsqObserved(f *shpFx, exit int, err error) sqsqRun {
+	run := sqsqRun{Exit: exit, Stdout: f.Stdout.String(), Stderr: f.Stderr.String()}
+	if err != nil {
+		run.Error = err.Error()
+		if e, ok := sys.AsError(err); ok {
+			run.Error, run.Exit = e.Render(), e.Exit
+		}
+	}
+	var all []string
+	for _, request := range f.Prov.requests() {
+		for _, output := range shpOutputs(request) {
+			all = append(all, output)
+		}
+	}
+	run.Feedback = strings.Join(all, "\n")
+	return run
+}
+
+func sqsqCommitSpecs(f *shpFx, files map[string]string) {
+	for path, content := range files {
+		f.write(path, content)
+	}
+	f.git("add", "spec")
+	f.git("commit", "-qm", "canonical specs")
+}
+
+func sqsqSubmission(model, feature string) map[string]any {
+	files := shpFiles()
+	files["files"] = append(files["files"].([]any),
+		map[string]any{"path": sqsqModel, "content": model},
+		map[string]any{"path": sqsqFeature, "content": feature})
+	return files
+}
+
+func sqsqShape(t *testing.T, model, feature string) (*shpFx, sqsqRun, string) {
+	f := newShpFx(t, shpSubmit("c1", sqsqSubmission(model, feature)), shpAck("c2"))
+	sqsqCommitSpecs(f, map[string]string{sqsqModel: sqsqOldModel})
+	head := f.head()
+	exit, err := f.shape("Count by two. Non-integers raise TypeError.")
+	return f, sqsqObserved(f, exit, err), head
+}
+
+func sqsqSpecFiles(f *shpFx) map[string]string {
+	out := map[string]string{}
+	for _, path := range []string{sqsqModel, sqsqFeature} {
+		if f.exists(path) {
+			out[path] = f.read(path)
+		}
+	}
+	return out
+}
+
+func sqsqRefine(t *testing.T) (*refFx, sqsqRun) {
+	f := newRefFx(t, refOpts{}, refSubmit("c1", sqsqModel, sqsqNewModel, sqsqFeature, sqsqNewFeature))
+	sqsqCommitSpecs(f.shpFx, map[string]string{sqsqModel: sqsqOldModel, sqsqFeature: sqsqOldFeature})
+	exit, err := f.refine(f.hash0)
+	return f, sqsqObserved(f.shpFx, exit, err)
+}
+
+func TestSQSQObserve(t *testing.T) {
+	o := sqsqObs{Submitted: map[string]string{sqsqModel: sqsqNewModel, sqsqFeature: sqsqNewFeature}}
+	switch mode := os.Getenv("SQSQ_MODE"); mode {
+	case "shape":
+		f, run, head := sqsqShape(t, sqsqNewModel, sqsqNewFeature)
+		o.Run, o.Files = run, sqsqSpecFiles(f)
+		o.Acceptance = f.exists(".kogen/intents/is-even/acceptance.feature")
+		o.Staged = strings.TrimSpace(f.git("diff", "--cached", "--name-only"))
+		o.HeadBefore, o.HeadAfter = head, f.head()
+		_, o.BadModel, _ = sqsqShape(t, "module counter {\n  val count: int = \"text\"\n}\n", sqsqNewFeature)
+		_, o.BadFeature, _ = sqsqShape(t, sqsqNewModel, "Scenario without a feature\n  Then nothing\n\"\"\"\n")
+	case "refine":
+		f, run := sqsqRefine(t)
+		o.Run, o.Files = run, sqsqSpecFiles(f.shpFx)
+	case "prompts":
+		f, _, _ := sqsqShape(t, sqsqNewModel, sqsqNewFeature)
+		r, _ := sqsqRefine(t)
+		o.Requests = map[string]string{"shaping": shpBody(f.Prov.requests()[0]), "refinement": shpBody(r.Prov.requests()[0])}
+	default:
+		t.Fatalf("unknown SQSQ_MODE %q", mode)
+	}
+	data, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("SQSQ_OUT"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

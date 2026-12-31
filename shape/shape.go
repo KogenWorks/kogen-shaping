@@ -2739,6 +2739,11 @@ func (sh *shaping) checkSubmission(ctx context.Context, files []string) (string,
 	if err != nil {
 		return "", outcome{}, err
 	}
+	specProblems, err := specFileProblems(ctx, sh.s.Env, sh.root, sh.rd.Tools, files)
+	if err != nil {
+		return "", outcome{}, err
+	}
+	problems = append(problems, specProblems...)
 	if len(problems) > 0 {
 		sh.contractLines = problems
 		sh.refused(contractGate, problems)
@@ -3716,7 +3721,7 @@ func (sh *shaping) validateFiles(list []any) (submission, []string, error) {
 			hardProblems = append(hardProblems, p+": paths must be relative and normal")
 		case p == project.IntentDir(slug)+"/protected-changes.json":
 			hardProblems = append(hardProblems, p+": protected-changes.json is retired; declare protected file edits in intent.md with `This change edits protected file <path>: <reason>.`")
-		case slices.Contains(own, p):
+		case slices.Contains(own, p), isSpecFile(p):
 		case intentFolderFile(slug, own, p):
 			if len(c) > maxIntentFolderFileBytes {
 				hardProblems = append(hardProblems, fmt.Sprintf("%s: a file under %s/ may hold at most %d bytes", p, project.IntentDir(slug), maxIntentFolderFileBytes))

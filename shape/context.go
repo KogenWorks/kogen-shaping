@@ -215,8 +215,8 @@ func contextBlocks(p promptInput) ([]any, error) {
 		b.WriteString(p.ledger.contextText(p.current))
 	}
 	b.WriteString("\n# The Intent to write\n\n")
-	fmt.Fprintf(&b, "Slug: %s\nWrite `%s`, `%s`, optionally `%s`, and step files under `%s/`.\n\n", p.slug,
-		project.IntentMDPath(p.slug), project.FeaturePath(p.slug), project.ModelPath(p.slug), stepsText)
+	fmt.Fprintf(&b, "Slug: %s\nWrite `%s`, `%s`, and step files under `%s/`. Update `%s` and `%s` in place.\n\n", p.slug,
+		project.IntentMDPath(p.slug), project.FeaturePath(p.slug), stepsText, specModelGlob, specFeatureGlob)
 	fmt.Fprintf(&b, "New step files must be named `%s__<suffix>.js` (nonempty suffix) directly under the steps directory. Prefix every step sentence and definition with `%s: `; do not use other Intents' step files or bindings.\n\n", p.slug, p.slug)
 	if stepsDir != "" {
 		fmt.Fprintf(&b, "Acceptance helpers in other languages belong under `%s/%s__<suffix>/`, for example `%s/%s__driver/main.go` or `%s/%s__driver/check.exs`. List each helper under Acceptance and submit its contents with the step files. Files under the Intent directory may hold data, but cannot be listed as Acceptance step artifacts.\n\n", stepsDir, p.slug, stepsDir, p.slug, stepsDir, p.slug)

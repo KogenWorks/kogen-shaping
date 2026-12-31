@@ -130,7 +130,7 @@ func (r *refine) initRevision(files []string) error {
 		if !frozen[p] || !revisionPath(p) || slices.Contains(rev.protected, p) {
 			continue
 		}
-		if !strings.HasPrefix(p, project.IntentDir(r.slug)+"/") &&
+		if !isSpecFile(p) && !strings.HasPrefix(p, project.IntentDir(r.slug)+"/") &&
 			(!slices.Contains(r.allowed, p) || !scopedStepPath(r.cfg.Acceptance.StepsDir, r.slug, p)) {
 			continue
 		}
@@ -201,6 +201,9 @@ func (r *refine) canRevisePath(p string, remove bool) bool {
 	if !revisionPath(p) || slices.Contains(rev.protected, p) {
 		return false
 	}
+	if remove && isSpecFile(p) {
+		return false
+	}
 	if rev.owned[p].present {
 		return true
 	}
@@ -208,7 +211,7 @@ func (r *refine) canRevisePath(p string, remove bool) bool {
 		_, added := r.proposed[p]
 		return added
 	}
-	if !strings.HasPrefix(p, project.IntentDir(r.slug)+"/") && !scopedStepPath(r.cfg.Acceptance.StepsDir, r.slug, p) {
+	if !isSpecFile(p) && !strings.HasPrefix(p, project.IntentDir(r.slug)+"/") && !scopedStepPath(r.cfg.Acceptance.StepsDir, r.slug, p) {
 		return false
 	}
 	if _, tracked := r.repo.Show(r.head, p); tracked || rev.indexed[p] {
@@ -271,7 +274,9 @@ func (r *refine) revisionProposal(args map[string]any) (map[string]string, map[s
 	if hasReplace {
 		proposed, removed = map[string]string{}, map[string]bool{}
 		for p := range r.revision.owned {
-			removed[p] = true
+			if !isSpecFile(p) {
+				removed[p] = true
+			}
 		}
 	}
 	for p := range deletions {

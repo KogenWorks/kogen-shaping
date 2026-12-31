@@ -26,12 +26,14 @@ func TestCoverageAndModel(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			dir := filepath.Join(root, ".kogen/intents/demo")
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				t.Fatal(err)
+			for _, created := range []string{dir, filepath.Join(root, "spec/quint")} {
+				if err := os.MkdirAll(created, 0755); err != nil {
+					t.Fatal(err)
+				}
 			}
 			files := map[string]string{filepath.Join(root, ".kogen/project.yaml"): "version: 1\n", filepath.Join(dir, "intent.md"): tt.intent, filepath.Join(dir, "acceptance.feature"): tt.feature}
 			if tt.model != "" {
-				files[filepath.Join(dir, "model.qnt")] = tt.model
+				files[filepath.Join(root, "spec/quint/demo.qnt")] = tt.model
 			}
 			for p, s := range files {
 				if err := os.WriteFile(p, []byte(s), 0644); err != nil {

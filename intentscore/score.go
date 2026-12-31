@@ -277,13 +277,17 @@ func Score(root, slug, node, quint string) ([]Miss, error) {
 		}
 	}
 	pos = featureOffset + len(strings.Split(feature, "\n")) + 2
-	model := filepath.Join(dir, "model.qnt")
-	if _, err := os.Stat(model); err == nil {
-		cmd := exec.Command(node, quint, "typecheck", "model.qnt")
-		cmd.Dir = dir
+	models, err := filepath.Glob(filepath.Join(root, "spec", "quint", "*.qnt"))
+	if err != nil {
+		return nil, err
+	}
+	for _, model := range models {
+		name := "spec/quint/" + filepath.Base(model)
+		cmd := exec.Command(node, quint, "typecheck", name)
+		cmd.Dir = root
 		output, err := cmd.CombinedOutput()
 		if err != nil {
-			add("model-typecheck", fmt.Sprintf("model.qnt: %s %s", err, output))
+			add("model-typecheck", fmt.Sprintf("%s: %s %s", name, err, output))
 		}
 	}
 	sort.SliceStable(pending, func(i, j int) bool {

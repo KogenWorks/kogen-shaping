@@ -223,6 +223,15 @@ func refineLocked(ctx context.Context, s *sys.Session, in refineInput, repo *git
 			files = append(files, p)
 		}
 	}
+	specFiles, err := existingSpecFiles(root)
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range specFiles {
+		if !slices.Contains(files, p) {
+			files = append(files, p)
+		}
+	}
 	originals := map[string][]byte{}
 	for _, p := range files {
 		b, err := os.ReadFile(filepath.Join(root, p))
@@ -516,7 +525,7 @@ func refineEditable(repo *git.Repo, root, slug string, cfg *project.Config, file
 			_, inHead := repo.Show("HEAD", p)
 			step = !inHead
 		}
-		if (slices.Contains(owned, p) || step) && !slices.Contains(protected, p) && refineRegularPath(root, p) {
+		if (slices.Contains(owned, p) || step || isSpecFile(p)) && !slices.Contains(protected, p) && refineRegularPath(root, p) {
 			allowed = append(allowed, p)
 		}
 	}
@@ -829,6 +838,9 @@ func (r *refine) context(inputs *[]inputEntry) ([]any, error) {
 	}
 	r.measure = ContextMeasure{}
 	for _, p := range sortedKeys(r.originals) {
+		if isSpecFile(p) {
+			continue
+		}
 		content := r.originals[p]
 		r.measure.Included += len(content)
 		r.measure.Selection = append(r.measure.Selection, ContextSelection{
@@ -845,6 +857,9 @@ func (r *refine) context(inputs *[]inputEntry) ([]any, error) {
 	}
 	var originals []string
 	for _, p := range sortedKeys(r.originals) {
+		if isSpecFile(p) {
+			continue
+		}
 		body := string(r.originals[p])
 		originals = append(originals, "--- "+p+"\n"+body)
 		if inputs != nil {
@@ -1509,6 +1524,13 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 		if key, known := refineModelKey(candidate.Model); known && key != refineOriginalModel(r.intent.Model) {
 			return "", refineOutcome{}, refineConstraint(refineTopology)
 		}
+	}
+	specProblems, err := specFileProblems(ctx, r.s.Env, r.scratch, r.tools, paths)
+	if err != nil {
+		return "", refineOutcome{}, err
+	}
+	if len(specProblems) > 0 {
+		return r.refused(attempt, "spec_files", "invalid submission:\n"+strings.Join(specProblems, "\n"))
 	}
 	bound, err := r.contractReviewSource()
 	if err != nil {

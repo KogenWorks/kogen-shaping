@@ -628,7 +628,7 @@ Build the home screen as pictured.
 # The Intent to write
 
 Slug: is-even
-Write ` + "`" + `.kogen/intents/is-even/intent.md` + "`" + `, ` + "`" + `.kogen/intents/is-even/acceptance.feature` + "`" + `, optionally ` + "`" + `.kogen/intents/is-even/model.qnt` + "`" + `, and step files under ` + "`" + `features/steps/` + "`" + `.
+Write ` + "`" + `.kogen/intents/is-even/intent.md` + "`" + `, ` + "`" + `.kogen/intents/is-even/acceptance.feature` + "`" + `, and step files under ` + "`" + `features/steps/` + "`" + `. Update ` + "`" + `spec/quint/*.qnt` + "`" + ` and ` + "`" + `spec/features/*.feature` + "`" + ` in place.
 
 New step files must be named ` + "`" + `is-even__<suffix>.js` + "`" + ` (nonempty suffix) directly under the steps directory. Prefix every step sentence and definition with ` + "`" + `is-even: ` + "`" + `; do not use other Intents' step files or bindings.
 
