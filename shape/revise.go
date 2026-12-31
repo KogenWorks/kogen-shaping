@@ -93,7 +93,6 @@ func checkRevisionHash(root, slug, expected string, cfg *project.Config) error {
 type shapeRevision struct {
 	owned     map[string]revisionFile
 	protected []string
-	shared    []string
 	indexed   map[string]bool
 	records   map[string]revisionFile
 	removed   map[string]bool
@@ -122,13 +121,13 @@ func (r *refine) initRevision(files []string) error {
 	}
 	rev := &shapeRevision{
 		owned: map[string]revisionFile{}, removed: map[string]bool{},
-		protected: protected, shared: otherIntentAcceptance(r.root, r.slug), indexed: map[string]bool{},
+		protected: protected, indexed: map[string]bool{},
 	}
 	for _, p := range strings.Split(indexed, "\x00") {
 		rev.indexed[p] = true
 	}
 	for _, p := range files {
-		if !frozen[p] || !revisionPath(p) || slices.Contains(rev.protected, p) || slices.Contains(rev.shared, p) {
+		if !frozen[p] || !revisionPath(p) || slices.Contains(rev.protected, p) {
 			continue
 		}
 		if !strings.HasPrefix(p, project.IntentDir(r.slug)+"/") &&
@@ -199,7 +198,7 @@ func revisionPath(p string) bool {
 
 func (r *refine) canRevisePath(p string, remove bool) bool {
 	rev := r.revision
-	if !revisionPath(p) || slices.Contains(rev.protected, p) || slices.Contains(rev.shared, p) {
+	if !revisionPath(p) || slices.Contains(rev.protected, p) {
 		return false
 	}
 	if rev.owned[p].present {

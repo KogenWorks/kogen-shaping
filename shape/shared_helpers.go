@@ -66,7 +66,6 @@ func sharedHelperCardFiles(root, slug string, cfg *project.Config, repo *git.Rep
 		return out
 	}
 	stepsDir := acceptanceStepsDir(cfg)
-	otherOwned := otherIntentStepFiles(root, slug)
 	inBaseline := make(map[string]bool, len(baseline))
 	for _, p := range baseline {
 		inBaseline[p] = true
@@ -76,7 +75,7 @@ func sharedHelperCardFiles(root, slug string, cfg *project.Config, repo *git.Rep
 		if inBaseline[p] || protectedSet[p] {
 			continue
 		}
-		if !isSharedHelperPath(p, stepsDir, slug, otherOwned) {
+		if !isSharedHelperPath(p, stepsDir, slug) {
 			continue
 		}
 		if namesPath(intentText, p) {
@@ -120,31 +119,9 @@ func acceptanceStepsDir(cfg *project.Config) string {
 	return strings.TrimSuffix(filepath.ToSlash(filepath.Clean(cfg.Acceptance.StepsDir)), "/")
 }
 
-func otherIntentStepFiles(root, slug string) map[string]bool {
-	owned := map[string]bool{}
-	others, _ := filepath.Glob(filepath.Join(root, ".kogen/intents/*/intent.md"))
-	for _, op := range others {
-		otherSlug := filepath.Base(filepath.Dir(op))
-		if otherSlug == slug {
-			continue
-		}
-		other, err := project.LoadIntent(root, otherSlug)
-		if err != nil {
-			continue
-		}
-		for _, sf := range other.StepFiles() {
-			owned[filepath.ToSlash(filepath.Clean(sf))] = true
-		}
-	}
-	return owned
-}
-
-func isSharedHelperPath(p, stepsDir, slug string, otherOwned map[string]bool) bool {
+func isSharedHelperPath(p, stepsDir, slug string) bool {
 	p = filepath.ToSlash(filepath.Clean(p))
 	if p == "" || p == "." || strings.HasPrefix(p, ".kogen/") {
-		return false
-	}
-	if otherOwned[p] {
 		return false
 	}
 	parts := strings.Split(p, "/")
@@ -196,10 +173,9 @@ func findAffectedSharedHelpers(root, slug string, cfg *project.Config, repo *git
 		return nil, err
 	}
 	stepsDir := acceptanceStepsDir(cfg)
-	otherOwned := otherIntentStepFiles(root, slug)
 	paths := make([]string, 0, len(tracked))
 	for p := range tracked {
-		if protectedSet[p] || !isSharedHelperPath(p, stepsDir, slug, otherOwned) {
+		if protectedSet[p] || !isSharedHelperPath(p, stepsDir, slug) {
 			continue
 		}
 		paths = append(paths, p)

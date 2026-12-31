@@ -368,22 +368,12 @@ func (sh *shaping) lintStepOwnership(intent *project.Intent, merged map[string]s
 	if sh.cfg.Acceptance != nil {
 		stepsDir = sh.cfg.Acceptance.StepsDir
 	}
-	others, _ := filepath.Glob(filepath.Join(sh.root, ".kogen/intents/*/intent.md"))
 	var problems []string
 	for _, p := range intent.StepFiles() {
 		if !scopedStepPath(stepsDir, sh.slug, p) {
 			problems = append(problems, p+": use "+stepsDir+"/"+sh.slug+"__<suffix>.js with a nonempty suffix; put helper files in "+stepsDir+"/"+sh.slug+"__<suffix>/ (for example "+stepsDir+"/"+sh.slug+"__driver/main.go), list them under Acceptance and submit their contents")
 		} else if _, ok := merged[p]; !ok {
 			problems = append(problems, p+": submit this Intent's own step artifact; do not adopt existing step files")
-		}
-		for _, op := range others {
-			slug := filepath.Base(filepath.Dir(op))
-			if slug == sh.slug {
-				continue
-			}
-			if other, err := project.LoadIntent(sh.root, slug); err == nil && slices.Contains(other.StepFiles(), p) {
-				problems = append(problems, fmt.Sprintf("%s belongs to Intent %s; %s must use its own step file", p, slug, sh.slug))
-			}
 		}
 	}
 	return problems

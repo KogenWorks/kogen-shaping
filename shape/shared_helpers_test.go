@@ -261,7 +261,6 @@ func TestRemovedRequestValues(t *testing.T) {
 
 func TestIsSharedHelperPath(t *testing.T) {
 	parallel(t)
-	other := map[string]bool{"features/steps/other.js": true}
 	cases := []struct {
 		name string
 		path string
@@ -273,13 +272,12 @@ func TestIsSharedHelperPath(t *testing.T) {
 		{name: "unscoped step file", path: "features/steps/shared.js", want: true},
 		{name: "own scoped step file", path: "features/steps/feat-drop__step.js", want: false},
 		{name: "other scoped step file", path: "features/steps/other-feat__step.js", want: false},
-		{name: "other intent owned step", path: "features/steps/other.js", want: false},
 		{name: "kogen intent file", path: ".kogen/intents/other/intent.md", want: false},
 		{name: "production source", path: "src/support/providers.js", want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := isSharedHelperPath(tc.path, "features/steps", "feat-drop", other)
+			got := isSharedHelperPath(tc.path, "features/steps", "feat-drop")
 			if got != tc.want {
 				t.Fatalf("path %q: got %v, want %v", tc.path, got, tc.want)
 			}

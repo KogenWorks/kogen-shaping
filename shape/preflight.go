@@ -18,7 +18,6 @@ import (
 	"github.com/KogenAI/kogen-coordinator/git"
 	"github.com/KogenAI/kogen-coordinator/project"
 	"github.com/KogenAI/kogen-loop/sys"
-	"github.com/KogenAI/kogen-verification/verify"
 )
 
 // PreflightInput is one `kogen intent preflight <slug> [--json]`.
@@ -69,12 +68,6 @@ func Preflight(ctx context.Context, s *sys.Session, in PreflightInput) (int, err
 	}{
 		{"configuration", func() error { return nil }},
 		{"package", func() error {
-			if err := sharedStepCollision(root, slug, cfg); err != nil {
-				return err
-			}
-			if err := bindingCollision(ctx, root, slug, s, verify.Tools{}); err != nil {
-				return err
-			}
 			return preflightPackage(root, slug)
 		}},
 		{"approval", func() error { return preflightApproval(repo, root, slug, cfg) }},
@@ -168,8 +161,8 @@ func preflightApproval(repo *git.Repo, root, slug string, cfg *project.Config) e
 	return e
 }
 
-// preflightClean is GIT-1: only this Intent's folder and acceptance files, and other
-// Intents' own folders, may be uncommitted.
+// preflightClean is GIT-1: only this Intent's folder and acceptance files, and files under
+// .kogen/runs/, may be uncommitted.
 func preflightClean(repo *git.Repo, root, slug string) error {
 	provided, err := loadProvidedFiles(repo, slug)
 	if err != nil {
@@ -186,9 +179,9 @@ func preflightClean(repo *git.Repo, root, slug string) error {
 	own := project.IntentDir(slug) + "/"
 	var dirty []string
 	for _, p := range changed {
-		other := strings.HasPrefix(p, ".kogen/intents/") && !strings.HasPrefix(p, own)
+		isRun := strings.HasPrefix(p, ".kogen/runs/")
 		_, isProvided := provided[p]
-		if !other && !slices.Contains(intent.Acceptance, p) && !strings.HasPrefix(p, own) && !isProvided {
+		if !isRun && !slices.Contains(intent.Acceptance, p) && !strings.HasPrefix(p, own) && !isProvided {
 			dirty = append(dirty, p)
 		}
 	}

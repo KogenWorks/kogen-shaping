@@ -1,6 +1,7 @@
 package shape
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,7 +71,6 @@ func TestShapeRecoveryContextKeepsFrozenProtectionSeparate(t *testing.T) {
 			t.Fatalf("recovery context omits %q: %s", want, text)
 		}
 	}
-	// The same filename cannot be borrowed from another Intent during recovery.
 	other := strings.Replace(f.read(".kogen/intents/is-even/intent.md"), "Slug: is-even", "Slug: other-one", 1)
 	f.write(".kogen/intents/other-one/intent.md", other)
 	if _, err := project.LoadIntent(f.Root, "other-one"); err != nil {
@@ -80,8 +80,17 @@ func TestShapeRecoveryContextKeepsFrozenProtectionSeparate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owned["features/steps/is-even__steps.js"] {
-		t.Fatal("a step declared by another Intent became recovery-owned")
+	if !owned["features/steps/is-even__steps.js"] {
+		t.Fatal("got the step file not recovery-owned, want another Intent's list to leave it owned")
+	}
+}
+
+func TestDraftRecoveryAdviceNamesTheRunsFolder(t *testing.T) {
+	parallel(t)
+	got := draftRecovery("is-even")
+	want := []string{"Retry Shape on the retained draft, or delete .kogen/runs/is-even/ and shape again.", "Next: kogen intent shape is-even <request-file>"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 

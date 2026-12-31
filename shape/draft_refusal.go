@@ -100,24 +100,9 @@ func draftOwnedPaths(root, slug string, cfg *project.Config) (map[string]bool, e
 	if cfg.Acceptance != nil {
 		steps = cfg.Acceptance.StepsDir
 	}
-	shared := map[string]bool{}
-	others, err := filepath.Glob(filepath.Join(root, ".kogen/intents/*/intent.md"))
-	if err != nil {
-		return nil, err
-	}
-	for _, path := range others {
-		other := filepath.Base(filepath.Dir(path))
-		if other != slug {
-			if intent, err := project.LoadIntent(root, other); err == nil {
-				for _, step := range intent.StepFiles() {
-					shared[step] = true
-				}
-			}
-		}
-	}
 	owned := map[string]bool{}
 	for _, path := range baseline {
-		if !shared[path] && !slices.Contains(explicit, path) && ((strings.HasPrefix(path, project.IntentDir(slug)+"/") && normalPath(path)) || (steps != "" && scopedStepPath(steps, slug, path))) {
+		if !slices.Contains(explicit, path) && ((strings.HasPrefix(path, project.IntentDir(slug)+"/") && normalPath(path)) || (steps != "" && scopedStepPath(steps, slug, path))) {
 			owned[path] = true
 		}
 	}
@@ -151,7 +136,7 @@ func readDraftRefusal(root, slug string) (*draftRefusal, error) {
 }
 
 func draftRecovery(slug string) []string {
-	return []string{"Retry Shape on the retained draft, or delete .kogen/intents/" + slug + "/ and shape again.", "Next: kogen intent shape " + slug + " <request-file>"}
+	return []string{"Retry Shape on the retained draft, or delete .kogen/runs/" + slug + "/ and shape again.", "Next: kogen intent shape " + slug + " <request-file>"}
 }
 
 func draftFiles(root, slug string, extra []string) []string {

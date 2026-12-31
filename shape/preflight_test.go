@@ -215,8 +215,9 @@ func TestPreflightDirtyTree(t *testing.T) {
 	f := newApproveFx(t)
 	f.approved()
 	f.write("stray.txt", "x\n")
-	f.write(".kogen/intents/other/draft.md", "another Intent's draft\n") // allowed
-	f.write(".kogen/intents/fixture/notes.md", "own folder\n")           // allowed (changes the baseline)
+	f.write(".kogen/runs/other/draft.md", "run draft\n") // allowed
+	f.write(".kogen/intents/other/draft.md", "another Intent's draft\n")
+	f.write(".kogen/intents/fixture/notes.md", "own folder\n") // allowed (changes the baseline)
 	exit, doc := f.preflightJSON(approveSlug)
 	var dirty map[string]any
 	for _, b := range preflightBlockers(doc) {
@@ -225,13 +226,13 @@ func TestPreflightDirtyTree(t *testing.T) {
 		}
 	}
 	if exit != 1 || dirty == nil || dirty["class"] != "environment" ||
-		dirty["detail"] != "1 changed path(s) are not part of an Intent; commit, stash or discard them first" ||
-		!reflect.DeepEqual(dirty["paths"], []any{"stray.txt"}) {
+		dirty["detail"] != "2 changed path(s) are not part of an Intent; commit, stash or discard them first" ||
+		!reflect.DeepEqual(dirty["paths"], []any{".kogen/intents/other/draft.md", "stray.txt"}) {
 		t.Fatalf("exit %d, %v", exit, doc)
 	}
 	_, text := f.preflight(approveSlug, false)
 	if !strings.Contains(text, "  cleanliness: blocked\n") ||
-		!strings.Contains(text, "  environment/dirty_tree: 1 changed path(s) are not part of an Intent; commit, stash or discard them first\n    stray.txt\n") {
+		!strings.Contains(text, "  environment/dirty_tree: 2 changed path(s) are not part of an Intent; commit, stash or discard them first\n    .kogen/intents/other/draft.md\n    stray.txt\n") {
 		t.Fatalf("text:\n%s", text)
 	}
 }

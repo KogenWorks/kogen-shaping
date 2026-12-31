@@ -232,7 +232,7 @@ Feature: Approval and preflight
     When preflight runs in human mode
     Then preflight exits 0
     And the user is told "ready (observations only)"
-    Given an uncommitted file in another Intent folder
+    Given an uncommitted file under the runs folder
     When preflight runs
     Then preflight exits 0
     And preflight reports ready with no blocker
@@ -243,7 +243,7 @@ Feature: Approval and preflight
     And preflight reports ready with no blocker
     Given a ready draft
     And approval runs with the full hash
-    Then preflight is ready with each uncommitted file that belongs to an Intent
+    Then preflight is ready with each uncommitted file that belongs to a run or the package
 
   @PRE-2
   Scenario: An unapproved package is blocked
@@ -301,7 +301,7 @@ Feature: Approval and preflight
     Then preflight is blocked by "approval_changed"
 
   @PRE-5
-  Scenario: An uncommitted file outside Intents is blocked
+  Scenario: An uncommitted file outside the runs folder and the package is blocked
     Given a ready draft
     And approval runs with the full hash
     And an unrelated file is uncommitted
@@ -319,12 +319,15 @@ Feature: Approval and preflight
     Given the non-Intent file is removed and a file under a sibling intents prefix exists
     When preflight runs
     Then preflight is blocked in class "environment" by "dirty_tree" naming ".kogen/intents-other/x.txt"
-    Given the sibling intents file is removed and another Intent step file is uncommitted
+    Given the sibling intents file is removed and a file in another Intent folder is uncommitted
+    When preflight runs
+    Then preflight is blocked in class "environment" by "dirty_tree" naming ".kogen/intents/other-intent/note.txt"
+    Given the other Intent file is removed and another Intent step file is uncommitted
     When preflight runs
     Then preflight is blocked in class "environment" by "dirty_tree" naming "features/steps/other__steps.js"
     Given a ready draft
     And approval runs with the full hash
-    Then preflight names each kind of uncommitted change outside Intents
+    Then preflight names each kind of uncommitted change outside the runs folder and the package
     When preflight runs
     Then preflight exits 0
     And preflight reports ready with no blocker

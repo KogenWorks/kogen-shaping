@@ -14,11 +14,11 @@ Approval is the human decision that authorizes one exact package. `shape.Approve
 
 `shape.Preflight` reports whether a Build could start: `ready`, or blockers with a reason. It exits 0 when ready and 1 when blocked.
 
-- @PRE-1 A checkout with a current approval and no uncommitted file is ready, also when only the approved package itself, or a file in another Intent's folder, is uncommitted.
+- @PRE-1 A checkout with a current approval and no uncommitted file is ready, also when only the approved package itself, or a file under `.kogen/runs/`, is uncommitted.
 - @PRE-2 A package with no approval, or whose approval file is empty, is not a JSON object or lacks the hash, is blocked by `approval_changed`.
 - @PRE-3 A package whose `intent.md`, `acceptance.feature` or step file changed after approval is blocked by `approval_changed`, and so is an approval that holds only the start of the hash.
 - @PRE-4 A new commit after approval is blocked by `approval_changed`, and so is an approval with no base commit or only the start of it.
-- @PRE-5 A file that is modified, staged, deleted, renamed, changed in mode or untracked, and is neither in an Intent's folder nor in the package, is blocked by `dirty_tree`, naming its path. A rename names both paths.
+- @PRE-5 A file that is modified, staged, deleted, renamed, changed in mode or untracked, and is neither under `.kogen/runs/` nor in the package or this Intent's folder, is blocked by `dirty_tree`, naming its path. A rename names both paths.
 - @PRE-6 A checkout held by a Build is blocked by `build_running`, one in the middle of a Git merge by `git_operation_in_progress`.
 - @PRE-7 A project whose `.kogen/project.yaml` is missing or not valid YAML exits 3 with the error and no data.
 - @PRE-8 Preflight, as JSON and as text, creates, changes and removes no file of the checkout or its `.git`, whether ready, blocked or without configuration.

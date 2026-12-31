@@ -37,7 +37,7 @@ func (c *memo) load(key string) ([]byte, bool) {
 
 func (c *memo) store(key string, b []byte) { c.m.Store(key, b) }
 
-var stepScriptMemo, bindingMemo, controlMemo memo
+var stepScriptMemo, controlMemo memo
 
 // loadableFingerprint identifies what a Node run in root can load: the path of every file, and
 // the bytes of the scripts, data and features among them. Git's and the shaping state's own
@@ -104,44 +104,6 @@ func init() {
 			}
 		}
 		return raw, loaded, err
-	}
-
-	bindings := runBindingJobs
-	runBindingJobs = func(ctx context.Context, node, cucumber, root string, env []string, jobs []bindingJob) ([]bindingResult, error) {
-		if !standardNode(node) {
-			return bindings(ctx, node, cucumber, root, env, jobs)
-		}
-		type wire struct{ Files, Texts []string }
-		type recorded struct {
-			Matches [][]string
-			Loaded  bool
-		}
-		var in []wire
-		for _, j := range jobs {
-			in = append(in, wire{j.files, j.texts})
-		}
-		key := memoKey("binding", node, cucumber, loadableFingerprint(root), in)
-		if b, ok := bindingMemo.load(key); ok {
-			var rec []recorded
-			if json.Unmarshal(b, &rec) == nil && len(rec) == len(jobs) {
-				out := make([]bindingResult, len(rec))
-				for i, r := range rec {
-					out[i] = bindingResult{r.Matches, r.Loaded}
-				}
-				return out, nil
-			}
-		}
-		res, err := bindings(ctx, node, cucumber, root, env, jobs)
-		if err == nil {
-			rec := make([]recorded, len(res))
-			for i, r := range res {
-				rec[i] = recorded{r.matches, r.loaded}
-			}
-			if b, merr := json.Marshal(rec); merr == nil && !bytes.Contains(b, []byte(root)) {
-				bindingMemo.store(key, b)
-			}
-		}
-		return res, err
 	}
 
 	control := unpassableRunCommand

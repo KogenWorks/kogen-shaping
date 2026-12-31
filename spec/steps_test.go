@@ -1149,12 +1149,16 @@ func bindings() []binding {
 			os.Remove(filepath.Join(w.f.Root, ".kogen/stray.txt"))
 			w.f.write(".kogen/intents-other/x.txt", "sibling\n")
 		}),
-		bind(`the sibling intents file is removed and another Intent step file is uncommitted`, func(w *world, _ []string) {
+		bind(`the sibling intents file is removed and a file in another Intent folder is uncommitted`, func(w *world, _ []string) {
 			os.RemoveAll(filepath.Join(w.f.Root, ".kogen/intents-other"))
+			w.f.write(".kogen/intents/other-intent/note.txt", "in-progress\n")
+		}),
+		bind(`the other Intent file is removed and another Intent step file is uncommitted`, func(w *world, _ []string) {
+			os.RemoveAll(filepath.Join(w.f.Root, ".kogen/intents/other-intent"))
 			w.f.write("features/steps/other__steps.js", "Given('other: step', function () {});\n")
 		}),
-		bind(`an uncommitted file in another Intent folder`, func(w *world, _ []string) {
-			w.f.write(".kogen/intents/other-intent/note.txt", "in-progress\n")
+		bind(`an uncommitted file under the runs folder`, func(w *world, _ []string) {
+			w.f.write(".kogen/runs/other-intent/note.txt", "in-progress\n")
 		}),
 		bind(`valid provided files are modified and untracked`, func(w *world, _ []string) {
 			trackedContent := "provided-tracked\n"

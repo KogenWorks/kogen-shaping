@@ -495,27 +495,11 @@ func refineRegularPath(root, path string) bool {
 	return true
 }
 
-func otherIntentAcceptance(root, slug string) []string {
-	var shared []string
-	others, _ := filepath.Glob(filepath.Join(root, ".kogen/intents/*/intent.md"))
-	slices.Sort(others)
-	for _, p := range others {
-		if p == filepath.Join(root, project.IntentMDPath(slug)) {
-			continue
-		}
-		if other, err := project.LoadIntent(root, filepath.Base(filepath.Dir(p))); err == nil {
-			shared = append(shared, other.Acceptance...)
-		}
-	}
-	return shared
-}
-
 // refineEditable are the files of the package a correction may replace: the Intent's own
 // `intent.md`, `acceptance.feature`, `model.qnt` and `controls.json`, and its step files under `steps_dir`
-// that HEAD does not have and no other Intent lists. Protected and non-regular paths are
+// that HEAD does not have. Protected and non-regular paths are
 // never editable.
 func refineEditable(repo *git.Repo, root, slug string, cfg *project.Config, files []string) ([]string, error) {
-	shared := otherIntentAcceptance(root, slug)
 	protected, err := project.Protected(root, cfg)
 	if err != nil {
 		return nil, err
@@ -528,7 +512,7 @@ func refineEditable(repo *git.Repo, root, slug string, cfg *project.Config, file
 	allowed := []string{}
 	for _, p := range files {
 		step := false
-		if stepsDir != "" && strings.HasPrefix(p, stepsDir+"/") && !slices.Contains(shared, p) {
+		if stepsDir != "" && strings.HasPrefix(p, stepsDir+"/") {
 			_, inHead := repo.Show("HEAD", p)
 			step = !inHead
 		}
@@ -1513,15 +1497,10 @@ func (r *refine) check(ctx context.Context, attempt int, paths, touched []string
 	if err != nil {
 		return "", refineOutcome{}, err
 	}
-	if r.revision == nil {
-		if err := sharedStepCollision(r.scratch, r.slug, r.cfg); err != nil {
+	if r.revision != nil {
+		if err := r.checkRevisionPackage(candidate, touched); err != nil {
 			return "", refineOutcome{}, err
 		}
-	} else if err := r.checkRevisionPackage(candidate, touched); err != nil {
-		return "", refineOutcome{}, err
-	}
-	if err := bindingCollision(ctx, r.scratch, r.slug, r.s, r.scratchD.Tools); err != nil {
-		return "", refineOutcome{}, err
 	}
 	if r.revision == nil {
 		if !slices.Equal(candidate.Acceptance, r.intent.Acceptance) {

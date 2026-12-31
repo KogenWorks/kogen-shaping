@@ -1132,18 +1132,13 @@ func TestRefineInvalidUnsupportedProviderAndNotReadyResultsPreserveTheReadyDraft
 	}
 }
 
-func TestRefineRejectsProtectedAndSharedStepEditsWithoutChangingThePackage(t *testing.T) {
+func TestRefineRejectsProtectedAndTrackedStepEditsWithoutChangingThePackage(t *testing.T) {
 	parallel(t)
-	for _, target := range []string{".kogen/project.yaml", "features/steps/calc_steps.js", refStepPath} {
+	for _, target := range []string{".kogen/project.yaml", "features/steps/calc_steps.js"} {
 		t.Run(target, func(t *testing.T) {
 			parallel(t)
 			f := newRefFx(t, refOpts{},
 				refSubmit("c1", target, "changed"), refSubmit("c2", target, "changed"), refSubmit("c3", target, "changed"))
-			switch target {
-			case refStepPath: // another Intent lists the step: shared
-				f.write(".kogen/intents/other/intent.md", "# Other\nAcceptance:\n- .kogen/intents/other/acceptance.feature\n- "+refStepPath+"\n")
-			case "features/steps/calc_steps.js": // tracked: absent from HEAD is required
-			}
 			before := f.pkg()
 			original := f.read(target)
 			exit, err := f.refine(f.hash0)

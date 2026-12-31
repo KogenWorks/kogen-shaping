@@ -81,8 +81,12 @@ func TestShapeRestoresOnlyExactOwnedDraftHelpers(t *testing.T) {
 				if err == nil || exit == 0 {
 					t.Fatalf("unproven helper was adopted: %s", mode)
 				}
-				if len(shpNamed(f.events(), "draft_helpers_restored")) != 0 {
-					t.Fatalf("unproven custody was restored: %s", mode)
+				wantRestored := 0
+				if mode == "shared helper" {
+					wantRestored = 1
+				}
+				if got := len(shpNamed(f.events(), "draft_helpers_restored")); got != wantRestored {
+					t.Fatalf("%s: got %d custody restorations, want %d", mode, got, wantRestored)
 				}
 			}
 		})

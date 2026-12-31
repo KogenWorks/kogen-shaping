@@ -830,16 +830,16 @@ func caseBindings() []binding {
 			}
 			w.remove(approvalFile)
 		}),
-		bind(`preflight is ready with each uncommitted file that belongs to an Intent`, func(w *world, _ []string) {
+		bind(`preflight is ready with each uncommitted file that belongs to a run or the package`, func(w *world, _ []string) {
 			ok := func(label string) {
 				w.preflight(w.f.Root)
 				w.equal(label+": exit status", w.exit, 0)
 				w.settled(label)
 			}
-			w.f.write(".kogen/intents/other-intent/intent.md", "# Other\n")
-			ok("untracked file of another Intent")
+			w.f.write(".kogen/runs/other-intent/state.json", "{}\n")
+			ok("untracked file of a run")
 			w.f.git("add", "-A")
-			ok("staged file of another Intent")
+			ok("staged file of a run")
 			for _, c := range []struct{ path, text string }{{intentPath, strings.Replace(intentMD, "even integers.", "even whole numbers.", 1)}, {featurePath, feature + "\n"}, {stepFilePath, steps + "\n"}} {
 				w.f.write(c.path, c.text)
 				w.approve(w.f.hash(), approver)
@@ -950,7 +950,7 @@ func caseBindings() []binding {
 			w.equal("record", []any{doc["slug"], doc["sha256"], doc["approver"], doc["base"]}, []any{slug, w.f.hash(), approver, w.f.head()})
 		}),
 
-		bind(`preflight names each kind of uncommitted change outside Intents`, func(w *world, _ []string) {
+		bind(`preflight names each kind of uncommitted change outside the runs folder and the package`, func(w *world, _ []string) {
 			for _, c := range []struct {
 				label  string
 				change func()
@@ -972,6 +972,7 @@ func caseBindings() []binding {
 				{"sibling of intents", func() { w.f.write(".kogen/intents-other/x.txt", "x\n") }, []string{".kogen/intents-other/x.txt"}},
 				{"another Intent's step file", func() { w.f.write("features/steps/other__steps.js", "x\n") }, []string{"features/steps/other__steps.js"}},
 				{"shared step file", func() { w.f.write("features/steps/calc_steps.js", w.f.read("features/steps/calc_steps.js")+"\n") }, []string{"features/steps/calc_steps.js"}},
+				{"another Intent's folder", func() { w.f.write(".kogen/intents/other-intent/intent.md", "# Other\n") }, []string{".kogen/intents/other-intent/intent.md"}},
 				{"two at once", func() { w.f.write("calc.js", "changed\n"); w.f.write("stray.txt", "x\n") }, []string{"calc.js", "stray.txt"}},
 			} {
 				w.cleanTree()
