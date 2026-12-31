@@ -372,7 +372,8 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 		}
 	}
 	if moved && !oneTimeOnly && !picture && ready.AcceptanceExit == 0 {
-		approveCard(s, slug, sha, approver, ready, false, baseline, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
+		cardFiles := sharedHelperCardFiles(root, slug, cfg, repo, ready.Intent.Text, baseline)
+		approveCard(s, slug, sha, approver, ready, false, cardFiles, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
 		return 0, sys.Fail("intent", "not_ready", "scenarios already pass on the new base; correct the obsolete contract with kogen intent shape "+slug+" <correction-file> --revise "+sha+"", 1)
 	}
 	if prefix == "" {
@@ -390,7 +391,8 @@ func approveLocked(ctx context.Context, s *sys.Session, in ApproveInput, repo *g
 			return 0, err
 		}
 		s.Puts(card)
-		approveCard(s, slug, sha, approver, ready, picture, baseline, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
+		cardFiles := sharedHelperCardFiles(root, slug, cfg, repo, ready.Intent.Text, baseline)
+		approveCard(s, slug, sha, approver, ready, picture, cardFiles, assumptionLines(ready.Intent.Text), inventedDroppedLines(root, slug), protectedLines, unresolvedLines(root, slug)...)
 		return 5, nil
 	}
 

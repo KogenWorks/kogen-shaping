@@ -289,6 +289,11 @@ func (sh *shaping) lintPackageWith(args map[string]any, checkLiterals bool) (*pa
 		out.add("protected_history", histProblems...)
 		out.undeclared = undeclared
 	}
+	if shProblems, err := sh.sharedHelperProblems(text); err != nil {
+		return nil, err
+	} else {
+		out.add("shared_helpers", shProblems...)
+	}
 	if drProblems, err := judgeDesignReferences(sh.root, text, literalSources(sh.request, sh.rounds)); err != nil {
 		return nil, err
 	} else {
