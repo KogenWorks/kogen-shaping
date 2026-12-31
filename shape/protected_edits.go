@@ -14,6 +14,8 @@ var (
 	protectedTouchRe  = regexp.MustCompile(`(?i)\b(?:edit|edits|editing|modify|modifies|modifying|change|changes|changing|update|updates|updating|rewrite|rewrites|rewriting|overwrite|overwrites|overwriting|replace|replaces|replacing|delete|deletes|deleting|remove|removes|removing|patch|patches|patching|alter|alters|altering|write|writes|writing|touch|touches|touching|untouched|unchanged)\b`)
 	configChangeRe    = regexp.MustCompile(`(?i)\b(?:edit|modify|change|update|rewrite|overwrite|replace|patch|alter|add|remove|set)\b`)
 	configWordRe      = regexp.MustCompile(`(?i)\b(?:config|configuration|project\.yaml|models\.yaml|model\s+lineup|checks?)\b`)
+	keptRestRe        = regexp.MustCompile(`(?i)(?:\b(?:keep|keeps|keeping|leave|leaves|leaving)\s+)?(?:\b(?:all|every|each)\s+)?(?:\b(?:the|of\s+the)\s+)?\b(?:other|existing|remaining)\s+(?:check\s+)?(?:lines?|checks?|settings?)(?:(?:\s*,\s*|\s+(?:and|or)\s+)(?:lines?|checks?|settings?))*(?:\s+(?:is|are|stays?|remains?))?\s+(?:unchanged|untouched)\b`)
+	askedChangeRe     = regexp.MustCompile(`(?i)\b(?:add|adds|gain|gains|edit|edits|change|changes|update|updates|replace|replaces|remove|removes|set|sets)\b`)
 )
 
 func protectedEditsRequestProblems(root, slug string, cfg *project.Config, intent *project.Intent, request string, rounds []map[string]any) ([]string, error) {
@@ -82,10 +84,11 @@ func pathForbiddenBySources(p string, sources []string) (string, bool) {
 				if !namesPath(sentence, p) {
 					continue
 				}
-				if protectedForbidRe.MatchString(sentence) && protectedTouchRe.MatchString(sentence) {
+				judged := withoutKeptRest(p, sentence)
+				if protectedForbidRe.MatchString(judged) && protectedTouchRe.MatchString(judged) {
 					return sentence, true
 				}
-				if strings.Contains(strings.ToLower(sentence), "is protected") && protectedForbidRe.MatchString(sentence) {
+				if strings.Contains(strings.ToLower(judged), "is protected") && protectedForbidRe.MatchString(judged) {
 					return sentence, true
 				}
 			}
@@ -98,7 +101,7 @@ func configChangeRequested(p string, sources []string) bool {
 	for _, src := range sources {
 		for _, line := range strings.Split(src, "\n") {
 			for _, sentence := range splitProtectedSentences(line) {
-				if protectedForbidRe.MatchString(sentence) {
+				if protectedForbidRe.MatchString(withoutKeptRest(p, sentence)) {
 					continue
 				}
 				if namesPath(sentence, p) && configChangeRe.MatchString(sentence) {
@@ -111,6 +114,17 @@ func configChangeRequested(p string, sources []string) bool {
 		}
 	}
 	return false
+}
+
+func withoutKeptRest(p, sentence string) string {
+	if p != project.ConfigPath && p != project.ModelsPath {
+		return sentence
+	}
+	asked := keptRestRe.ReplaceAllString(sentence, "")
+	if !askedChangeRe.MatchString(asked) || protectedForbidRe.MatchString(asked) {
+		return sentence
+	}
+	return asked
 }
 
 func splitProtectedSentences(line string) []string {
