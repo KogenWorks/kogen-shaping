@@ -1298,6 +1298,15 @@ func (sh *shaping) shape(ctx context.Context, st *state) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if sh.ext != nil || len(st.Rounds) == 0 {
+		prelude, files, err := repositoryPrelude(sh.repo)
+		if err != nil {
+			return 0, err
+		}
+		sh.ev.Record(map[string]any{"event": "prelude", "files": files, "bytes": len(prelude)})
+		sh.s.Progress(fmt.Sprintf("kogen: prelude listed %d tracked files", files))
+		blocks = append(blocks, map[string]any{"type": "input_text", "text": prelude})
+	}
 	if sh.setupBroken != "" {
 		blocks = append(blocks, map[string]any{"type": "input_text", "text": sh.setupBroken})
 	}

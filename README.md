@@ -78,6 +78,12 @@ manifest path and digest, verified again. One flag without the other, or a diges
 64 lowercase hex characters, is a usage error (exit 2) naming both flags; a bad bundle is a
 typed `shape/evidence_*` refusal (exit 1). Without the two flags nothing changes.
 
+## Repository prelude
+
+Before the first model turn of a shaping, Shape adds a prelude to the model's input: the tracked root files
+and the tracked directories to depth 2 with their file counts. Progress prints
+`kogen: prelude listed <n> tracked files` and `events.ndjson` records a `prelude` event.
+
 ## Checking a request on its own
 
 `shape.CheckRequestText` takes a project folder and a request text, for a caller such as a

@@ -1,0 +1,38 @@
+package shape
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestAdoptKogenShapeDeterministicPreludeObservation(t *testing.T) {
+	f := newShpFx(t, shpSubmit("prelude-submit", shpFiles()), shpAck("prelude-ack"))
+	f.setReport("PASSED", 0)
+	f.write("src/widgets/gear.txt", "gear\n")
+	f.git("add", "src/widgets/gear.txt")
+	f.git("commit", "-qm", "widgets")
+	f.write("scratch/untracked.txt", "scratch\n")
+	exit, runErr := f.shape("Add calc.is_even(n).")
+	diagnostic := ""
+	if runErr != nil {
+		diagnostic = runErr.Error()
+	}
+	var input any
+	if requests := f.Prov.requests(); len(requests) > 0 {
+		input = requests[0]["input"]
+	}
+	intent, _ := os.ReadFile(f.Root + "/.kogen/intents/is-even/intent.md")
+	feature, _ := os.ReadFile(f.Root + "/.kogen/intents/is-even/acceptance.feature")
+	b, err := json.Marshal(map[string]any{
+		"exit": exit, "error": diagnostic, "input": input,
+		"progress": f.Stdout.String() + f.Stderr.String(),
+		"intent":   string(intent), "feature": string(feature),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("AKSDP_OUTPUT"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -666,6 +666,21 @@ Full contract inclusions: exact request, Q&A, README, testing rules and protecti
 
 Context navigation: (navigation)`
 
+const designFixturePrelude = `
+
+
+# Repository prelude
+
+Tracked files, already listed for you: root files by name, then directories to depth 2 with their file counts.
+.gitignore
+README.md
+accept.sh
+app.txt
+calc.js
+.kogen/ 2
+features/ 1
+features/steps/ 1`
+
 func TestShapeTaskTextWithoutCitedImages(t *testing.T) {
 	parallel(t)
 	navigation := regexp.MustCompile(`Context navigation: \{.*\}`)
@@ -686,8 +701,8 @@ func TestShapeTaskTextWithoutCitedImages(t *testing.T) {
 			got := designTaskText(t, f, "native")
 			got = strings.Replace(got, agent.Prompt(agent.TestingRules), "(testing rules)", 1)
 			got = navigation.ReplaceAllLiteralString(got, "Context navigation: (navigation)")
-			if got := strings.TrimRight(got, "\n"); got != designTaskTextWithoutImages {
-				t.Fatalf("got task text\n%s\nwant\n%s", got, designTaskTextWithoutImages)
+			if got := strings.TrimRight(got, "\n"); got != designTaskTextWithoutImages+designFixturePrelude {
+				t.Fatalf("got task text\n%s\nwant\n%s", got, designTaskTextWithoutImages+designFixturePrelude)
 			}
 		})
 	}
