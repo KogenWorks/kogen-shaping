@@ -12,11 +12,11 @@
     "sha256": "abd7b82e7a9449dac2ab4d0a71b31dada456d8840625d7012d8dfaac4da4d76f"
   },
   "shaper": {
-    "bytes": 38007,
-    "sha256": "966e40f9c8dd4bda0b42d897d171fc76810d87a34a94226baff521bc5f3ccb10"
+    "bytes": 24546,
+    "sha256": "b269a054d970ad9a362ac263b589e4537424f12ff40be5d504324caaafea5dff"
   },
   "shaper-context-guidance": {
-    "bytes": 1125,
-    "sha256": "c0bda74e53ef14de7a5f26fefa8eef83d2bf08a33225269bab739475e19cc4b3"
+    "bytes": 780,
+    "sha256": "c2d53fa4b8a963f42affaf11da8125e3ed456125da87093cda36930e08c03b6b"
   }
 }

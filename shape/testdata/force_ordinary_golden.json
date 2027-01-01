@@ -1,8 +1,8 @@
 {
   "refine/responses": [
     {
-      "bytes": 35097,
-      "body_sha256": "fe16321f98110365fd6ca3b29396c23d074c359133ec7a784ad41b2b8daf11e4",
+      "bytes": 34752,
+      "body_sha256": "ae287e35b435ce58bd60028d4e7c602c226bd14f77b9a0ea857f27bd4083f28a",
       "headers": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer access",
@@ -12,8 +12,8 @@
       }
     },
     {
-      "bytes": 36098,
-      "body_sha256": "732ebf0df341424395c273afb4993154df89947741e82fcc0d492923211d34e8",
+      "bytes": 35753,
+      "body_sha256": "830f6ba7f7eafe3e3f4787c8ddc51c0bd15aea2987804a7c397b5757a4921381",
       "headers": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer access",
@@ -25,8 +25,8 @@
   ],
   "shape/responses": [
     {
-      "bytes": 73156,
-      "body_sha256": "0487617da95a979ecd6bc95e4ccae259433146ed3fa776099c8cb877c41d3ec9",
+      "bytes": 59382,
+      "body_sha256": "16efecd70de63bc438b65a85c60824c167b9a7ba1ac797c08c2db3be270ff398",
       "headers": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer access",
@@ -36,8 +36,8 @@
       }
     },
     {
-      "bytes": 77178,
-      "body_sha256": "df84fa2a800e4b5d4090305a94c1306a665f2f7c8a2d89b70544034f501ace75",
+      "bytes": 63404,
+      "body_sha256": "c30c1e787ad1e3a2884d27b8c8a5ee20a875ce054bf33e5e1af51dfc7e4f3230",
       "headers": {
         "Accept": "text/event-stream",
         "Authorization": "Bearer access",
