@@ -3,6 +3,7 @@ package shape
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -787,6 +788,13 @@ func writeRequestIntent(ctx context.Context, s *sys.Session, in ShapeInput, repo
 				return 0, draftDiagnostic(root, slug, "exists", slug+" is already shaped", 5, nil, nil)
 			}
 		}
+	}
+	if in.Revise == "" && !namesProvenCommit(in.Request) {
+		checksPath, checks, err := validateChecksFirst(root, slug, in.Request)
+		if err != nil {
+			return 0, err
+		}
+		s.Progress(fmt.Sprintf("kogen: checks-first validated %d acceptance check(s) (%s)", len(checks), checksPath))
 	}
 	origin, err := project.CaptureOrigin(root, cfg)
 	if err != nil {

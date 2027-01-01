@@ -115,6 +115,22 @@ func shapeRun(ctx context.Context, s *sys.Session, in ShapeInput) (exit int, err
 	if useRequest {
 		return writeRequestIntent(ctx, s, in, repo)
 	}
+	if in.Revise == "" && !hasLiveQuestionCheckpoint(root, slug) && !namesProvenCommit(in.Request) && !answersOnly(in.Request) {
+		if exists, existsErr := intentFolderExists(root, slug); existsErr == nil && !exists && requiresChecksFirst(in.Request) {
+			if err := requestRefusal(root, in.Request); err != nil {
+				return 0, err
+			}
+			cfg, cfgErr := project.LoadConfig(root)
+			if cfgErr == nil {
+				matched, matchErr := matchedProtectedPaths(repo, root, slug, cfg, in.Request)
+				if matchErr == nil && len(matched) == 0 {
+					if _, err := checksFirstRefusal(in.Request); err != nil {
+						return 0, err
+					}
+				}
+			}
+		}
+	}
 	lock, err := lockShapeRecovery(repo, s, slug)
 	if err != nil {
 		return 0, err
